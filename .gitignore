@@ -1,0 +1,24 @@
+# Rust
+/target/
+**/target/
+**/*.rs.bk
+
+# Nuxt / Node
+web/node_modules/
+web/.nuxt/
+web/.output/
+web/.nitro/
+web/.cache/
+web/dist/
+npm-debug.log*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

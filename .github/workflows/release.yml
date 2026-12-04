@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  docker:
+    name: Build & Push Multi-Arch Images
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - image: alekto
+            context: .
+            dockerfile: Dockerfile
+          - image: alekto-web
+            context: web
+            dockerfile: web/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute release metadata inputs
+        id: meta_inputs
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          TAG_REF="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG_REF#v}"
+          MAJOR_MINOR=$(echo "$VERSION" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "major_minor=${MAJOR_MINOR}" >> "$GITHUB_OUTPUT"
+      - name: Compute image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.meta_inputs.outputs.owner }}/${{ matrix.image }}
+          tags: |
+            type=raw,value=${{ steps.meta_inputs.outputs.version }}
+            type=raw,value=${{ steps.meta_inputs.outputs.major_minor }}
+            type=raw,value=latest
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  helm:
+    name: Publish OCI Helm Chart
+    runs-on: ubuntu-latest
+    needs: docker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Derive chart version and registry owner
+        id: ver
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          RAW="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+          echo "version=${RAW#v}" >> "$GITHUB_OUTPUT"
+      - name: Lint and package chart
+        run: |
+          helm lint --strict deploy/charts/alekto --set auth.sessionSecret=release-lint-placeholder-secret
+          helm package deploy/charts/alekto \
+            --version "${{ steps.ver.outputs.version }}" \
+            --app-version "${{ steps.ver.outputs.version }}"
+      - name: Login to GHCR OCI registry
+        env:
+          HELM_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$HELM_PASSWORD" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Push chart to OCI registry
+        run: helm push "alekto-${{ steps.ver.outputs.version }}.tgz" "oci://ghcr.io/${{ steps.ver.outputs.owner }}/charts"

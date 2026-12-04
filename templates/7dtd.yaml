@@ -1,0 +1,96 @@
+apiVersion: alekto.io/v1alpha1
+kind: GameTemplate
+metadata:
+  id: 7dtd
+  name: 7 Days to Die
+  category: survival
+  source: native
+  description: 7 Days to Die dedicated server with serverconfig.xml patching and multi-port UDP/TCP routing.
+spec:
+  runtime: k8s-pod
+  image:
+    default: vinanrra/7dtd-server:latest
+    alternatives:
+      - ghcr.io/pterodactyl/games:source
+  startup:
+    command: "/home/sdtdserver/server/startserver.sh -configfile=/home/container/serverconfig.xml"
+    stop:
+      method: stdin
+      command: "shutdown"
+      timeoutSeconds: 45
+    doneMarker: "GameServer.Init successful"
+  ports:
+    - name: game-tcp
+      port: 26900
+      protocol: TCP
+      exposure: loadbalancer
+    - name: game-udp
+      port: 26900
+      protocol: UDP
+      exposure: loadbalancer
+    - name: query-1
+      port: 26901
+      protocol: UDP
+      exposure: loadbalancer
+    - name: query-2
+      port: 26902
+      protocol: UDP
+      exposure: loadbalancer
+    - name: query-3
+      port: 26903
+      protocol: UDP
+      exposure: loadbalancer
+    - name: telnet
+      port: 8081
+      protocol: TCP
+      exposure: internal
+  storage:
+    storageClass: longhorn-game-fast
+    sizeGi: 25
+    mountPath: /home/container
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "4Gi"
+    limits:
+      cpu: "4000m"
+      memory: "10Gi"
+  scheduling:
+    defaultMode: preferred
+    nodeSelectorLabels: {}
+  variables:
+    - key: SERVER_NAME
+      label: Server Name
+      description: Public name shown in the server browser.
+      default: Alekto 7DTD
+      rules: "required|string"
+    - key: GAME_WORLD
+      label: World Name
+      description: World map (e.g. Navezgane or RWG).
+      default: Navezgane
+      rules: "required|string"
+    - key: SERVER_MAX_PLAYERS
+      label: Max Players
+      description: Maximum concurrent survivors.
+      default: "8"
+      rules: "required|integer"
+    - key: TELNET_PASSWORD
+      label: Telnet Password
+      description: Internal RCON/Telnet password.
+      default: changeme
+      rules: "required|string"
+  configFiles:
+    - path: serverconfig.xml
+      parser: xml
+      find:
+        ServerPort: "{{PORT_GAME_TCP}}"
+        ServerName: "{{SERVER_NAME}}"
+        GameWorld: "{{GAME_WORLD}}"
+        ServerMaxPlayerCount: "{{SERVER_MAX_PLAYERS}}"
+        TelnetEnabled: "true"
+        TelnetPort: "{{PORT_TELNET}}"
+        TelnetPassword: "{{TELNET_PASSWORD}}"
+  query:
+    protocol: a2s
+  mods:
+    providers: []

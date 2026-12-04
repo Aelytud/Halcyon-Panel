@@ -1,0 +1,303 @@
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeKind {
+    K8sPod,
+    #[serde(rename = "kubevirt")]
+    KubeVirt,
+    Proxmox,
+}
+
+impl RuntimeKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::K8sPod => "k8s-pod",
+            Self::KubeVirt => "kubevirt",
+            Self::Proxmox => "proxmox",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "k8s-pod" => Some(Self::K8sPod),
+            "kubevirt" => Some(Self::KubeVirt),
+            "proxmox" => Some(Self::Proxmox),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SchedulingMode {
+    #[default]
+    Preferred,
+    Pinned,
+}
+
+impl SchedulingMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Preferred => "preferred",
+            Self::Pinned => "pinned",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "preferred" => Some(Self::Preferred),
+            "pinned" => Some(Self::Pinned),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum PortProtocol {
+    #[serde(alias = "tcp")]
+    Tcp,
+    #[serde(alias = "udp")]
+    Udp,
+}
+
+impl PortProtocol {
+    pub fn as_k8s_str(&self) -> &'static str {
+        match self {
+            Self::Tcp => "TCP",
+            Self::Udp => "UDP",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_uppercase().as_str() {
+            "TCP" => Some(Self::Tcp),
+            "UDP" => Some(Self::Udp),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PortExposure {
+    #[default]
+    LoadBalancer,
+    NodePort,
+    HostPort,
+    Internal,
+}
+
+impl PortExposure {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::LoadBalancer => "loadbalancer",
+            Self::NodePort => "nodeport",
+            Self::HostPort => "hostport",
+            Self::Internal => "internal",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "loadbalancer" => Some(Self::LoadBalancer),
+            "nodeport" => Some(Self::NodePort),
+            "hostport" => Some(Self::HostPort),
+            "internal" => Some(Self::Internal),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OwnerType {
+    User,
+    Group,
+}
+
+impl OwnerType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Group => "group",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "user" => Some(Self::User),
+            "group" => Some(Self::Group),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerStatus {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    Degraded,
+    Failed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerAction {
+    Start,
+    Stop,
+    Restart,
+    Kill,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceLimits {
+    pub cpu_request: String,
+    pub memory_request: String,
+    pub cpu_limit: String,
+    pub memory_limit: String,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            cpu_request: "1000m".to_string(),
+            memory_request: "2Gi".to_string(),
+            cpu_limit: "4000m".to_string(),
+            memory_limit: "4Gi".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerPort {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub port: i32,
+    pub protocol: PortProtocol,
+    pub exposure: PortExposure,
+    pub external_ip: Option<String>,
+    pub external_port: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Server {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub template_id: Uuid,
+    pub template_slug: String,
+    pub runtime: RuntimeKind,
+    pub owner_type: OwnerType,
+    pub owner_user_id: Option<Uuid>,
+    pub owner_group_id: Option<Uuid>,
+    pub owner_name: Option<String>,
+    pub preferred_node: Option<String>,
+    pub scheduling_mode: SchedulingMode,
+    pub k8s_namespace: String,
+    pub storage_class: String,
+    pub storage_size_gi: i32,
+    pub env_vars: HashMap<String, String>,
+    pub resource_limits: ResourceLimits,
+    pub status: ServerStatus,
+    pub active_node: Option<String>,
+    pub ports: Vec<ServerPort>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: Uuid,
+    pub authentik_uid: String,
+    pub username: String,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub last_login_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Group {
+    pub id: Uuid,
+    pub authentik_group_name: String,
+    pub display_name: String,
+    pub synced_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Role {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthentikRoleMapping {
+    pub id: Uuid,
+    pub authentik_group_name: String,
+    pub role_id: Uuid,
+    pub role_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClusterNode {
+    pub name: String,
+    pub ready: bool,
+    pub roles: Vec<String>,
+    pub labels: HashMap<String, String>,
+    pub cpu_capacity: String,
+    pub memory_capacity: String,
+    pub kubelet_version: Option<String>,
+    pub os_image: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: Option<String>,
+}
+
+/// Converts an arbitrary name into a Kubernetes-safe DNS label slug.
+pub fn slugify(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_dash = false;
+    for ch in input.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.len() > 48 {
+        out.truncate(48);
+        while out.ends_with('-') {
+            out.pop();
+        }
+    }
+    if out.is_empty() {
+        "server".to_string()
+    } else {
+        out
+    }
+}

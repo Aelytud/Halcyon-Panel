@@ -1,0 +1,69 @@
+apiVersion: alekto.io/v1alpha1
+kind: GameTemplate
+metadata:
+  id: satisfactory
+  name: Satisfactory Dedicated Server
+  category: factory
+  source: native
+  description: Satisfactory 1.0+ dedicated server via SteamCMD with TCP+UDP game and HTTPS query ports.
+spec:
+  runtime: k8s-pod
+  image:
+    default: wolveix/satisfactory-server:latest
+    alternatives:
+      - ghcr.io/pterodactyl/games:source
+  startup:
+    command: "/config/init.sh"
+    stop:
+      method: signal
+      command: ""
+      timeoutSeconds: 60
+    doneMarker: "Engine Initialization"
+  ports:
+    - name: game-tcp
+      port: 7777
+      protocol: TCP
+      exposure: loadbalancer
+    - name: game-udp
+      port: 7777
+      protocol: UDP
+      exposure: loadbalancer
+    - name: messaging
+      port: 8888
+      protocol: TCP
+      exposure: loadbalancer
+  storage:
+    storageClass: longhorn-game-fast
+    sizeGi: 25
+    mountPath: /config
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "4Gi"
+    limits:
+      cpu: "6000m"
+      memory: "12Gi"
+  scheduling:
+    defaultMode: preferred
+    nodeSelectorLabels: {}
+  variables:
+    - key: MAXPLAYERS
+      label: Max Players
+      description: Maximum concurrent pioneers.
+      default: "4"
+      rules: "required|integer"
+    - key: AUTOPAUSE
+      label: Auto Pause
+      description: Pause simulation when zero players are connected.
+      default: "true"
+      rules: "required|string"
+    - key: STEAMBETA
+      label: Experimental Branch
+      description: Use experimental Steam branch when true.
+      default: "false"
+      rules: "required|string"
+  configFiles: []
+  query:
+    protocol: satisfactory-https
+  mods:
+    providers: []

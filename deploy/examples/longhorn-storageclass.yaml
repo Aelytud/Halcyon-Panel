@@ -1,0 +1,16 @@
+# High-performance Longhorn StorageClass for game worlds (Minecraft chunks, 7DTD, Satisfactory).
+# Uses 1 local replica + strict-local locality to avoid synchronous network write amplification,
+# paired with Longhorn recurring S3 backups for durability.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-game-fast
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  numberOfReplicas: "1"
+  staleReplicaTimeout: "2880"
+  dataLocality: "strict-local"
+  fsType: "ext4"

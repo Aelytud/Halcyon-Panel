@@ -1,0 +1,89 @@
+apiVersion: alekto.io/v1alpha1
+kind: GameTemplate
+metadata:
+  id: minecraft-paper
+  name: Minecraft (Paper)
+  category: minecraft
+  source: native
+  description: High-performance PaperMC server with RCON and Modrinth/Hangar metadata.
+spec:
+  runtime: k8s-pod
+  image:
+    default: ghcr.io/pterodactyl/yolks:java_21
+    alternatives:
+      - ghcr.io/pterodactyl/yolks:java_17
+  startup:
+    command: "java -Xms128M -Xmx{{SERVER_MEMORY}}M -Dterminal.jline=false -Dterminal.ansi=true -jar {{SERVER_JARFILE}} nogui"
+    stop:
+      method: stdin
+      command: "stop"
+      timeoutSeconds: 45
+    doneMarker: "Done ("
+  ports:
+    - name: game
+      port: 25565
+      protocol: TCP
+      exposure: loadbalancer
+    - name: rcon
+      port: 25575
+      protocol: TCP
+      exposure: internal
+  storage:
+    storageClass: longhorn-game-fast
+    sizeGi: 20
+    mountPath: /home/container
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "2Gi"
+    limits:
+      cpu: "4000m"
+      memory: "6Gi"
+  scheduling:
+    defaultMode: preferred
+    nodeSelectorLabels: {}
+  variables:
+    - key: SERVER_JARFILE
+      label: Server JAR
+      description: Name of the Paper JAR inside /home/container.
+      default: server.jar
+      rules: "required|string"
+    - key: MINECRAFT_VERSION
+      label: Minecraft Version
+      description: Paper version (e.g. 1.21.4 or latest).
+      default: latest
+      rules: "required|string"
+    - key: SERVER_MEMORY
+      label: JVM Heap (MB)
+      description: Maximum JVM heap size in megabytes.
+      default: "4096"
+      rules: "required|integer"
+    - key: EULA
+      label: Accept Minecraft EULA
+      description: Must be true to start the server.
+      default: "TRUE"
+      rules: "required|string"
+  configFiles:
+    - path: server.properties
+      parser: properties
+      find:
+        server-port: "{{PORT_GAME}}"
+        enable-rcon: "true"
+        rcon.port: "{{PORT_RCON}}"
+  install:
+    image: ghcr.io/pterodactyl/yolks:java_21
+    entrypoint: ash
+    script: |
+      #!/bin/ash
+      set -e
+      cd /mnt/server
+      echo "eula=${EULA:-TRUE}" > eula.txt
+      if [ ! -f "${SERVER_JARFILE:-server.jar}" ]; then
+        echo "Download PaperMC ${MINECRAFT_VERSION:-latest} into /mnt/server/${SERVER_JARFILE:-server.jar}"
+      fi
+  query:
+    protocol: minecraft
+  mods:
+    providers:
+      - modrinth
+      - hangar

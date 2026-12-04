@@ -1,0 +1,16 @@
+# CloudNativePG PostgreSQL 17 cluster for Alekto
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: alekto-db
+  namespace: alekto
+spec:
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:17
+  storage:
+    size: 10Gi
+    storageClass: longhorn
+  bootstrap:
+    initdb:
+      database: alekto
+      owner: alekto
