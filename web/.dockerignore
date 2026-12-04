@@ -1,5 +1,5 @@
-.git
 node_modules
-.nuxt
-.output
+.svelte-kit
+build
 dist
+.npmrc

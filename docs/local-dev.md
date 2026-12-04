@@ -30,4 +30,6 @@ npm install
 npm run dev
 ```
 
-`nuxt.config.ts` proxies `/api` (including WebSocket console streams) to `http://127.0.0.1:8080`. Set `NUXT_API_PROXY_TARGET` at runtime in production.
+`vite.config.ts` proxies `/api` (including WebSocket console streams) to `http://127.0.0.1:8080` (`HALCYON_API_TARGET`).
+
+> **Local KronosUI development:** `web/package.json` references the packed `@aelytud/kronos-ui` tarball in `../../KronosUI/.local-pkgs/` so installs work without symlinks across drives. Run `npm run pack:local` in `KronosUI` after updating Kronos components, or switch to `"^0.1.0"` with `web/.npmrc` once published to your GitLab npm registry.

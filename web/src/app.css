@@ -1,7 +1,6 @@
-/* Halcyon application extensions built strictly on Kronos tokens & rules */
-:root, [data-theme] {
-  --focus: var(--accent);
-}
+@import "@aelytud/kronos-ui/styles.css";
+@import "tailwindcss";
+@import "@aelytud/kronos-ui/tailwind.css";
 
 .a-split {
   display: grid;

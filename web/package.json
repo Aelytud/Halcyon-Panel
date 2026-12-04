@@ -3,20 +3,25 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "nuxt dev",
-    "build": "nuxt build",
-    "preview": "nuxt preview",
-    "typecheck": "nuxt typecheck",
-    "postinstall": "nuxt prepare"
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "lint:kronos": "kronos-lint src"
   },
   "dependencies": {
-    "@aelytud/kronos": "file:vendor/aelytud-kronos.tgz",
-    "nuxt": "^4.0.0",
-    "vue": "^3.5.13",
-    "vue-router": "^4.5.0"
+    "@aelytud/kronos-ui": "file:../../KronosUI/.local-pkgs/aelytud-kronos-ui-0.1.0.tgz"
   },
   "devDependencies": {
-    "typescript": "^5.8.0",
-    "vue-tsc": "^2.2.0"
+    "@sveltejs/adapter-static": "^3.0.8",
+    "@sveltejs/kit": "^2.21.0",
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/node": "^22.15.0",
+    "svelte": "^5.28.0",
+    "svelte-check": "^4.1.6",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
   }
 }

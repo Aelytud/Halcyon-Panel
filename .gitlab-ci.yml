@@ -1,0 +1,41 @@
+stages:
+  - verify
+
+rust:
+  stage: verify
+  image: rust:1.95-bookworm
+  before_script:
+    - rustup component add rustfmt clippy
+  script:
+    - cargo fmt --all -- --check
+    - cargo clippy --workspace --all-targets -- -D warnings
+    - cargo test --workspace
+    - cargo run --bin halcyon -- validate-config --templates-dir templates
+    - cargo run --bin halcyon -- schema --output docs/halcyon.schema.json
+    - git diff --exit-code docs/halcyon.schema.json
+
+web:
+  stage: verify
+  image: node:24-alpine
+  script:
+    - cd web
+    - npm ci
+    - npm run check
+    - npm run build
+    - npm run lint:kronos
+
+helm:
+  stage: verify
+  image: alpine/helm:3.17.3
+  script:
+    - helm lint --strict deploy/charts/halcyon --set auth.sessionSecret=ci-placeholder-32-bytes-minimum-key
+    - helm template halcyon deploy/charts/halcyon --set auth.sessionSecret=ci-placeholder-32-bytes-minimum-key > /dev/null
+    - >
+      helm template halcyon deploy/charts/halcyon
+      --set auth.mode=oidc
+      --set auth.existingSecret=halcyon-secrets
+      --set ingress.enabled=true
+      --set gatewayApi.enabled=true
+      --set networkPolicy.enabled=true
+      --set metrics.serviceMonitor.enabled=true
+      > /dev/null

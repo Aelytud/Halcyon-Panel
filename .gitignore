@@ -3,13 +3,12 @@
 **/target/
 **/*.rs.bk
 
-# Nuxt / Node
+# SvelteKit / Node
 web/node_modules/
-web/.nuxt/
-web/.output/
-web/.nitro/
-web/.cache/
+web/.svelte-kit/
+web/build/
 web/dist/
+web/.npmrc
 npm-debug.log*
 
 # Environment & secrets
