@@ -1,16 +1,16 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/alekto-core",
-    "crates/alekto-runtime",
-    "crates/alekto-server",
+    "crates/halcyon-core",
+    "crates/halcyon-runtime",
+    "crates/halcyon-server",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/Aelytud/Alekto"
+repository = "https://github.com/Aelytud/Halcyon-Panel"
 rust-version = "1.95"
 
 [workspace.dependencies]

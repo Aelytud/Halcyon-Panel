@@ -1,4 +1,4 @@
-apiVersion: alekto.io/v1alpha1
+apiVersion: halcyon.io/v1alpha1
 kind: GameTemplate
 metadata:
   id: 7dtd
@@ -62,7 +62,7 @@ spec:
     - key: SERVER_NAME
       label: Server Name
       description: Public name shown in the server browser.
-      default: Alekto 7DTD
+      default: Halcyon 7DTD
       rules: "required|string"
     - key: GAME_WORLD
       label: World Name

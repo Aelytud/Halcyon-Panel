@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { Server } from '~/composables/useAlektoApi'
-import { statusTone } from '~/composables/useAlektoApi'
+import type { Server } from '~/composables/useHalcyonApi'
+import { statusTone } from '~/composables/useHalcyonApi'
 
-const { apiFetch } = useAlektoApi()
+const { apiFetch } = useHalcyonApi()
 const { pushToast } = useToast()
 
 const servers = ref<Server[]>([])

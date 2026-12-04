@@ -1,4 +1,4 @@
-apiVersion: alekto.io/v1alpha1
+apiVersion: halcyon.io/v1alpha1
 kind: GameTemplate
 metadata:
   id: minecraft-paper

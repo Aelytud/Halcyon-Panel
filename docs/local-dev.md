@@ -9,18 +9,18 @@
 ## Backend
 
 ```bash
-export ALEKTO_DATABASE_URL="postgres://alekto:alekto@127.0.0.1:5432/alekto"
-export ALEKTO_AUTH_MODE="dev"
-export ALEKTO_TEMPLATES_DIR="./templates"
+export HALCYON_DATABASE_URL="postgres://halcyon:halcyon@127.0.0.1:5432/halcyon"
+export HALCYON_AUTH_MODE="dev"
+export HALCYON_TEMPLATES_DIR="./templates"
 
-cargo run --bin alekto -- validate-config --templates-dir ./templates
-cargo run --bin alekto -- serve
+cargo run --bin halcyon -- validate-config --templates-dir ./templates
+cargo run --bin halcyon -- serve
 ```
 
 CLI subcommands:
-- `alekto serve` (default): Start HTTP/WebSocket control plane (`/healthz`, `/readyz`, `/metrics`, `/api/v1/*`)
-- `alekto validate-config [--templates-dir ./templates]`: Validate YAML templates & environment config
-- `alekto schema [--output docs/alekto.schema.json]`: Export JSON Schema for `GameTemplate`
+- `halcyon serve` (default): Start HTTP/WebSocket control plane (`/healthz`, `/readyz`, `/metrics`, `/api/v1/*`)
+- `halcyon validate-config [--templates-dir ./templates]`: Validate YAML templates & environment config
+- `halcyon schema [--output docs/halcyon.schema.json]`: Export JSON Schema for `GameTemplate`
 
 ## Frontend
 

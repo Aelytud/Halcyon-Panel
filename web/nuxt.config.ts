@@ -5,7 +5,7 @@ export default defineNuxtConfig({
     compatibilityVersion: 4
   },
   ssr: false,
-  css: ['~/assets/css/alekto.css'],
+  css: ['~/assets/css/halcyon.css'],
   typescript: {
     strict: true
   },
@@ -26,7 +26,7 @@ export default defineNuxtConfig({
   },
   app: {
     head: {
-      title: 'Alekto',
+      title: 'Halcyon',
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         {

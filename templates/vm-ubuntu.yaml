@@ -1,4 +1,4 @@
-apiVersion: alekto.io/v1alpha1
+apiVersion: halcyon.io/v1alpha1
 kind: GameTemplate
 metadata:
   id: vm-ubuntu
@@ -41,7 +41,7 @@ spec:
     - key: CLOUD_INIT_USER
       label: Default User
       description: Initial SSH username provisioned via cloud-init.
-      default: alekto
+      default: halcyon
       rules: "required|string"
     - key: SSH_PUBLIC_KEY
       label: SSH Public Key

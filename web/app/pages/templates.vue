@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { TemplateRecord } from '~/composables/useAlektoApi'
+import type { TemplateRecord } from '~/composables/useHalcyonApi'
 
-const { apiFetch } = useAlektoApi()
+const { apiFetch } = useHalcyonApi()
 const { pushToast } = useToast()
 
 const templates = ref<TemplateRecord[]>([])
@@ -106,7 +106,7 @@ function handleEggFileUpload(ev: Event) {
       <KPageHeader
         :breadcrumbs="[{ label: 'Workloads' }]"
         title="Templates & eggs"
-        description="Declarative Alekto YAML definitions and converted Pterodactyl eggs."
+        description="Declarative Halcyon YAML definitions and converted Pterodactyl eggs."
         :meta="[{ value: templates.length, label: 'templates' }]"
       >
         <template #actions>
@@ -158,7 +158,7 @@ function handleEggFileUpload(ev: Event) {
       <KDialog
         :open="showEggModal"
         title="Import Pterodactyl Egg (.json)"
-        description="Upload or paste a Pterodactyl Egg v1/v2 JSON export. Alekto converts Docker images, install scripts, startup commands, variables, and config files into a native YAML template."
+        description="Upload or paste a Pterodactyl Egg v1/v2 JSON export. Halcyon converts Docker images, install scripts, startup commands, variables, and config files into a native YAML template."
         wide
         @close="showEggModal = false"
       >
@@ -166,7 +166,7 @@ function handleEggFileUpload(ev: Event) {
           <input type="file" accept=".json,application/json" @change="handleEggFileUpload" />
           <KIcon name="upload" />
           <span class="u-drop-strong">Drop Pterodactyl egg JSON or browse</span>
-          <span class="u-drop-hint">Parsed on the backend into alekto.io/v1alpha1 YAML</span>
+          <span class="u-drop-hint">Parsed on the backend into halcyon.io/v1alpha1 YAML</span>
         </label>
 
         <label class="u-field">
@@ -189,8 +189,8 @@ function handleEggFileUpload(ev: Event) {
 
       <KDialog
         :open="showYamlModal"
-        title="Add Alekto YAML Template"
-        description="Paste an alekto.io/v1alpha1 GameTemplate YAML document."
+        title="Add Halcyon YAML Template"
+        description="Paste an halcyon.io/v1alpha1 GameTemplate YAML document."
         wide
         @close="showYamlModal = false"
       >

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { AuthentikRoleMapping, Group, Role } from '~/composables/useAlektoApi'
+import type { AuthentikRoleMapping, Group, Role } from '~/composables/useHalcyonApi'
 
-const { apiFetch } = useAlektoApi()
+const { apiFetch } = useHalcyonApi()
 const { pushToast } = useToast()
 
 const activeTab = ref('mappings')
@@ -107,7 +107,7 @@ function togglePerm(perm: string) {
     <KPageHeader
       :breadcrumbs="[{ label: 'System' }]"
       title="Access, RBAC & Appearance"
-      description="Synchronize Authentik groups to Alekto roles, inspect permissions, and select your theme."
+      description="Synchronize Authentik groups to Halcyon roles, inspect permissions, and select your theme."
       :meta="[
         { value: mappings.length, label: 'mappings' },
         { value: roles.length, label: 'roles' },
@@ -159,7 +159,7 @@ function togglePerm(perm: string) {
             <thead>
               <tr>
                 <th>Authentik Group</th>
-                <th>Alekto Role</th>
+                <th>Halcyon Role</th>
                 <th class="is-num">Action</th>
               </tr>
             </thead>
@@ -255,7 +255,7 @@ function togglePerm(perm: string) {
     <KConfirmDialog
       :open="Boolean(removeMappingTarget)"
       title="Remove role mapping?"
-      :description="`Group ${removeMappingTarget?.authentik_group_name || ''} will lose its mapped Alekto role.`"
+      :description="`Group ${removeMappingTarget?.authentik_group_name || ''} will lose its mapped Halcyon role.`"
       confirm-label="Remove"
       tone="danger"
       @close="removeMappingTarget = null"

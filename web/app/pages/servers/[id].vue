@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { ClusterNode, FileEntry, NodesResponse, Server } from '~/composables/useAlektoApi'
-import { statusTone } from '~/composables/useAlektoApi'
+import type { ClusterNode, FileEntry, NodesResponse, Server } from '~/composables/useHalcyonApi'
+import { statusTone } from '~/composables/useHalcyonApi'
 
 const route = useRoute()
 const serverId = computed(() => String(route.params.id))
-const { apiFetch, consoleWsUrl } = useAlektoApi()
+const { apiFetch, consoleWsUrl } = useHalcyonApi()
 const { pushToast } = useToast()
 
 const server = ref<Server | null>(null)

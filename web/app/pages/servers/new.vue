@@ -7,11 +7,11 @@ import type {
   Server,
   TemplateRecord,
   UserSummary
-} from '~/composables/useAlektoApi'
+} from '~/composables/useHalcyonApi'
 
-const { apiFetch } = useAlektoApi()
+const { apiFetch } = useHalcyonApi()
 const { pushToast } = useToast()
-const me = useState<AuthMe | null>('alekto-me')
+const me = useState<AuthMe | null>('halcyon-me')
 
 const templates = ref<TemplateRecord[]>([])
 const nodes = ref<ClusterNode[]>([])
@@ -185,7 +185,7 @@ async function submit() {
   <div class="u-main-col">
     <KPageHeader
       title="New server"
-      description="Deploy a game server or virtual machine from an Alekto YAML template or imported Pterodactyl egg."
+      description="Deploy a game server or virtual machine from an Halcyon YAML template or imported Pterodactyl egg."
       :breadcrumbs="[{ label: 'Servers', to: '/' }, { label: 'New server' }]"
     />
 

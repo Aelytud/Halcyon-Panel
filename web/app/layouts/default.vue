@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import type { AuthMe, NodesResponse } from '~/composables/useAlektoApi'
+import type { AuthMe, NodesResponse } from '~/composables/useHalcyonApi'
 
 const route = useRoute()
 const router = useRouter()
-const { apiFetch, logout } = useAlektoApi()
+const { apiFetch, logout } = useHalcyonApi()
 const { initTheme, applyTheme } = useTheme()
 const { pushToast } = useToast()
 
-const me = useState<AuthMe | null>('alekto-me', () => null)
-const clusterSummary = useState<string>('alekto-cluster-summary', () => 'k8s')
-const clusterAlert = useState<string | undefined>('alekto-cluster-alert', () => undefined)
-const oidcEnabled = useState<boolean>('alekto-oidc-enabled', () => false)
+const me = useState<AuthMe | null>('halcyon-me', () => null)
+const clusterSummary = useState<string>('halcyon-cluster-summary', () => 'k8s')
+const clusterAlert = useState<string | undefined>('halcyon-cluster-alert', () => undefined)
+const oidcEnabled = useState<boolean>('halcyon-oidc-enabled', () => false)
 
 onMounted(async () => {
   initTheme()
@@ -117,7 +117,7 @@ async function handleLogout() {
 <template>
   <div class="u-app">
     <nav class="u-rail" aria-label="Primary rail">
-      <NuxtLink to="/" class="u-rail-logo" aria-label="Alekto">
+      <NuxtLink to="/" class="u-rail-logo" aria-label="Halcyon">
         <svg class="u-logo" viewBox="0 0 22 22" aria-hidden="true">
           <rect x="2" y="2" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.5" />
           <rect x="2" y="17" width="7" height="3" rx="1" fill="var(--accent)" />
@@ -149,7 +149,7 @@ async function handleLogout() {
     <aside class="u-sidebar">
       <div class="u-sidebar-head">
         <button type="button" class="u-switcher" @click="openCommandMenu">
-          <span class="u-wordmark">alekto</span>
+          <span class="u-wordmark">halcyon</span>
           <span class="u-switcher-sub">k8s</span>
           <KIcon name="chevrons-up-down" />
         </button>
@@ -207,7 +207,7 @@ async function handleLogout() {
       <slot />
     </main>
 
-    <KStatusLine session="alekto" :left="statusLeft" :right="statusRight" />
+    <KStatusLine session="halcyon" :left="statusLeft" :right="statusRight" />
     <KCommandMenu :groups="commandGroups" />
   </div>
 </template>

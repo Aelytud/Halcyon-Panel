@@ -1,0 +1,14 @@
+{{- if .Values.halcyon.customTemplates }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "halcyon.fullname" . }}-templates
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "halcyon.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
+data:
+  {{- range $name, $content := .Values.halcyon.customTemplates }}
+  {{ $name }}: |
+    {{- $content | nindent 4 }}
+  {{- end }}
+{{- end }}

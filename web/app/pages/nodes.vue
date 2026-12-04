@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { ClusterNode, NodesResponse } from '~/composables/useAlektoApi'
+import type { ClusterNode, NodesResponse } from '~/composables/useHalcyonApi'
 
-const { apiFetch } = useAlektoApi()
+const { apiFetch } = useHalcyonApi()
 const nodes = ref<ClusterNode[]>([])
 const connected = ref(false)
 const infoMessage = ref<string | null>(null)
@@ -57,7 +57,7 @@ const selected = computed(
         <div v-if="nodes.length === 0" class="u-empty">
           <p class="u-empty-text">
             <span class="u-empty-title">No Kubernetes nodes visible.</span>
-            Run Alekto inside your cluster or provide a valid kubeconfig to inspect node capacity and select preferred nodes.
+            Run Halcyon inside your cluster or provide a valid kubeconfig to inspect node capacity and select preferred nodes.
           </p>
         </div>
 

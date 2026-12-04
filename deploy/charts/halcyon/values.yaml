@@ -1,0 +1,90 @@
+nameOverride: ""
+fullnameOverride: ""
+
+images:
+  backend:
+    repository: ghcr.io/aelytud/halcyon
+    tag: ""
+    pullPolicy: IfNotPresent
+  web:
+    repository: ghcr.io/aelytud/halcyon-web
+    tag: ""
+    pullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+server:
+  replicas: 1
+  port: 8080
+  corsOrigins: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+
+web:
+  replicas: 1
+  port: 3000
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+
+logging:
+  level: info
+  format: json
+
+halcyon:
+  gamesNamespace: halcyon-games
+  defaultStorageClass: longhorn-game-fast
+  databaseUrl: ""
+  databaseUrlSecretName: halcyon-db-app
+  databaseUrlSecretKey: uri
+  customTemplates: {}
+
+auth:
+  mode: both # outpost | oidc | both | dev
+  existingSecret: ""
+  sessionSecret: ""
+  cookieSecure: true
+  trustedProxyCidrs: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1/32"
+  trustedProxySecret: ""
+  oidc:
+    issuer: ""
+    clientId: ""
+    clientSecret: ""
+    redirectUrl: ""
+
+ingress:
+  enabled: false
+  className: ""
+  host: halcyon.example.com
+  annotations: {}
+  tls: []
+
+gatewayApi:
+  enabled: false
+  host: halcyon.example.com
+  parentRefs: []
+
+networkPolicy:
+  enabled: false
+  ingressNamespaceSelector: {}
+  ingressPodSelector: {}
+  allowKubeApiEgress: true
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}

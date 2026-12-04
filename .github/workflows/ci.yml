@@ -26,11 +26,11 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Validate built-in YAML game templates
-        run: cargo run --bin alekto -- validate-config --templates-dir templates
+        run: cargo run --bin halcyon -- validate-config --templates-dir templates
       - name: Verify JSON Schema is up to date
         run: |
-          cargo run --bin alekto -- schema --output docs/alekto.schema.json
-          git diff --exit-code docs/alekto.schema.json
+          cargo run --bin halcyon -- schema --output docs/halcyon.schema.json
+          git diff --exit-code docs/halcyon.schema.json
 
   web:
     name: Web (Nuxt typecheck & build)
@@ -59,14 +59,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - name: Lint chart
-        run: helm lint --strict deploy/charts/alekto --set auth.sessionSecret=ci-placeholder-32-bytes-minimum-key
+        run: helm lint --strict deploy/charts/halcyon --set auth.sessionSecret=ci-placeholder-32-bytes-minimum-key
       - name: Render default templates
-        run: helm template alekto deploy/charts/alekto --set auth.sessionSecret=ci-placeholder-32-bytes-minimum-key > /dev/null
+        run: helm template halcyon deploy/charts/halcyon --set auth.sessionSecret=ci-placeholder-32-bytes-minimum-key > /dev/null
       - name: Render OIDC, Ingress, Gateway API, NetPol & ServiceMonitor
         run: >
-          helm template alekto deploy/charts/alekto
+          helm template halcyon deploy/charts/halcyon
           --set auth.mode=oidc
-          --set auth.existingSecret=alekto-secrets
+          --set auth.existingSecret=halcyon-secrets
           --set ingress.enabled=true
           --set gatewayApi.enabled=true
           --set networkPolicy.enabled=true

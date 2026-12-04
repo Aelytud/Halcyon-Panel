@@ -22,10 +22,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - image: alekto
+          - image: halcyon
             context: .
             dockerfile: Dockerfile
-          - image: alekto-web
+          - image: halcyon-web
             context: web
             dockerfile: web/Dockerfile
     steps:
@@ -84,8 +84,8 @@ jobs:
           echo "version=${RAW#v}" >> "$GITHUB_OUTPUT"
       - name: Lint and package chart
         run: |
-          helm lint --strict deploy/charts/alekto --set auth.sessionSecret=release-lint-placeholder-secret
-          helm package deploy/charts/alekto \
+          helm lint --strict deploy/charts/halcyon --set auth.sessionSecret=release-lint-placeholder-secret
+          helm package deploy/charts/halcyon \
             --version "${{ steps.ver.outputs.version }}" \
             --app-version "${{ steps.ver.outputs.version }}"
       - name: Login to GHCR OCI registry
@@ -93,4 +93,4 @@ jobs:
           HELM_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$HELM_PASSWORD" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Push chart to OCI registry
-        run: helm push "alekto-${{ steps.ver.outputs.version }}.tgz" "oci://ghcr.io/${{ steps.ver.outputs.owner }}/charts"
+        run: helm push "halcyon-${{ steps.ver.outputs.version }}.tgz" "oci://ghcr.io/${{ steps.ver.outputs.owner }}/charts"

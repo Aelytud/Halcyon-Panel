@@ -1,9 +1,9 @@
-# CloudNativePG PostgreSQL 17 cluster for Alekto
+# CloudNativePG PostgreSQL 17 cluster for Halcyon
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: alekto-db
-  namespace: alekto
+  name: halcyon-db
+  namespace: halcyon
 spec:
   instances: 2
   imageName: ghcr.io/cloudnative-pg/postgresql:17
@@ -12,5 +12,5 @@ spec:
     storageClass: longhorn
   bootstrap:
     initdb:
-      database: alekto
-      owner: alekto
+      database: halcyon
+      owner: halcyon

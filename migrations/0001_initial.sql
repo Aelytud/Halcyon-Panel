@@ -1,4 +1,4 @@
--- Alekto initial PostgreSQL schema
+-- Halcyon initial PostgreSQL schema
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS servers (
     owner_group_id UUID REFERENCES groups(id) ON DELETE SET NULL,
     preferred_node TEXT,
     scheduling_mode TEXT NOT NULL DEFAULT 'preferred' CHECK (scheduling_mode IN ('preferred', 'pinned')),
-    k8s_namespace TEXT NOT NULL DEFAULT 'alekto-games',
+    k8s_namespace TEXT NOT NULL DEFAULT 'halcyon-games',
     storage_class TEXT NOT NULL DEFAULT 'longhorn-game-fast',
     storage_size_gi INTEGER NOT NULL DEFAULT 20,
     env_vars JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -148,13 +148,13 @@ VALUES
 ON CONFLICT (name) DO NOTHING;
 
 INSERT INTO authentik_role_mappings (authentik_group_name, role_id)
-SELECT 'alekto-admins', id FROM roles WHERE name = 'admin'
+SELECT 'halcyon-admins', id FROM roles WHERE name = 'admin'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO authentik_role_mappings (authentik_group_name, role_id)
-SELECT 'alekto-mods', id FROM roles WHERE name = 'moderator'
+SELECT 'halcyon-mods', id FROM roles WHERE name = 'moderator'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO authentik_role_mappings (authentik_group_name, role_id)
-SELECT 'alekto-members', id FROM roles WHERE name = 'member'
+SELECT 'halcyon-members', id FROM roles WHERE name = 'member'
 ON CONFLICT DO NOTHING;
