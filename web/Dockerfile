@@ -4,8 +4,8 @@
 FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-# CI pulls @aelytud/kronos-ui from the GitLab npm registry: --secret id=npmrc,src=.npmrc
-RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --no-audit --no-fund
+# @aelytud/kronos-ui comes from the KronosUI GitHub release (public tarball URL, no token).
+RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 

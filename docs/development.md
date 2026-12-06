@@ -2,10 +2,11 @@
 
 Requirements: the Rust toolchain from `rust-toolchain.toml` (rustup installs it), Node 24,
 Docker (for Postgres) and optionally a local cluster (kind or k3d) for running game servers.
-Until the Kronos crates are consumed via git tag, a KronosUI checkout must sit next to this repo.
+The Kronos crates and `@aelytud/kronos-ui` come from the KronosUI release (git tag / release
+tarball). Changes to the Kronos platform itself: see KronosUI `docs/platform/delivery.md` (local path
+dependencies, never committed).
 
 ```bash
-(cd ../KronosUI/packages/ui && npm ci && npm run pack:local)          # local kronos-ui package
 docker compose -f deploy/compose/postgres.yaml up -d
 cargo run --bin halcyon -- serve --config examples/halcyon.dev.yaml   # API :8080, admin :9090
 (cd web && npm install && npm run dev)                                # http://localhost:5173

@@ -2100,6 +2100,7 @@ dependencies = [
 [[package]]
 name = "kronos-auth"
 version = "0.1.0"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.1.0#3e20fb163d00396b82249f7026b1817cad01293b"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2132,6 +2133,7 @@ dependencies = [
 [[package]]
 name = "kronos-config"
 version = "0.1.0"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.1.0#3e20fb163d00396b82249f7026b1817cad01293b"
 dependencies = [
  "figment",
  "schemars 1.2.3",
@@ -2143,6 +2145,7 @@ dependencies = [
 [[package]]
 name = "kronos-db"
 version = "0.1.0"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.1.0#3e20fb163d00396b82249f7026b1817cad01293b"
 dependencies = [
  "anyhow",
  "kronos-config",
@@ -2156,6 +2159,7 @@ dependencies = [
 [[package]]
 name = "kronos-http"
 version = "0.1.0"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.1.0#3e20fb163d00396b82249f7026b1817cad01293b"
 dependencies = [
  "anyhow",
  "axum",
@@ -2179,6 +2183,7 @@ dependencies = [
 [[package]]
 name = "kronos-telemetry"
 version = "0.1.0"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.1.0#3e20fb163d00396b82249f7026b1817cad01293b"
 dependencies = [
  "metrics-exporter-prometheus",
  "schemars 1.2.3",

@@ -10,7 +10,7 @@
     "lint:kronos": "kronos-lint src"
   },
   "dependencies": {
-    "@aelytud/kronos-ui": "file:../../KronosUI/packages/ui/.local-pkgs/aelytud-kronos-ui-0.1.0.tgz"
+    "@aelytud/kronos-ui": "https://github.com/Aelytud/KronosUI/releases/download/v0.1.0/aelytud-kronos-ui-0.1.0.tgz"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^3.0.8",

@@ -2,15 +2,8 @@
 stages: [verify]
 
 variables:
-  # Kronos platform commit the path dependencies (../KronosUI) are built against.
-  KRONOS_REF: 3ce318d47120b0e3130cba950c393a2f750c9b4e
   APP: halcyon
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
-
-.kronos: &kronos
-  - git init -q ../KronosUI
-  - git -C ../KronosUI fetch -q --depth 1 https://github.com/Aelytud/KronosUI "$KRONOS_REF"
-  - git -C ../KronosUI checkout -q FETCH_HEAD
 
 rust:
   stage: verify
@@ -22,7 +15,6 @@ rust:
     HALCYON_AUTH__SESSION__SECRET: ci-placeholder-secret-ci-placeholder-secret
     HALCYON_DATABASE__URL: postgres://ci:ci@localhost:5432/ci
   before_script:
-    - *kronos
     - rustup component add rustfmt clippy
   script:
     - cargo fmt --all -- --check
@@ -37,8 +29,6 @@ rust:
 deny:
   stage: verify
   image: rust:1.100-bookworm
-  before_script:
-    - *kronos
   script:
     - cargo install --locked cargo-deny
     - cargo deny check
@@ -47,11 +37,7 @@ web:
   stage: verify
   image: node:24-alpine
   before_script:
-    - apk add --no-cache git
-    - *kronos
-    - (cd ../KronosUI/packages/ui && npm ci && npm run pack:local)
     - cd web
-    - '[ -n "$NPMRC" ] && cp "$NPMRC" .npmrc || true'
   script:
     - npm ci
     - npm run check

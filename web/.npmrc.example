@@ -1,6 +1,0 @@
-# GitLab Group npm Package Registry configuration for @aelytud/kronos-ui.
-# Copy to .npmrc (or ~/.npmrc) when switching package.json from the local
-# tarball to "@aelytud/kronos-ui": "^0.1.0". Never commit real tokens.
-
-@aelytud:registry=https://gitlab.example.com/api/v4/groups/<GROUP_ID>/-/packages/npm/
-//gitlab.example.com/api/v4/groups/<GROUP_ID>/-/packages/npm/:_authToken=${GITLAB_NPM_TOKEN}
