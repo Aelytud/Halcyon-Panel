@@ -5,6 +5,15 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Every ignore needs a reason and is reviewed when the dependency changes.
+ignore = [
+    # rsa "Marvin" timing side channel: affects private-key decryption/signing. rsa only comes in
+    # through openidconnect, which uses it to verify ID-token signatures with public keys. No
+    # fixed rsa release exists yet.
+    { id = "RUSTSEC-2023-0071", reason = "public-key verification only (openidconnect); no fix released" },
+    # chrono unmaintained: no vulnerability; required transitively by sqlx, oauth2, openidconnect.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained notice only; transitive via sqlx/oauth2/openidconnect" },
+]
 
 [licenses]
 version = 2
@@ -20,6 +29,8 @@ allow = [
     "Unicode-3.0",
     "CDLA-Permissive-2.0",
     "MPL-2.0",
+    "CC0-1.0",   # notify
+    "BSL-1.0",   # xxhash-rust (via figment)
 ]
 
 [bans]

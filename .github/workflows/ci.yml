@@ -7,6 +7,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Kronos platform commit the path dependencies (../KronosUI) are built against.
+  # Replaced by a git tag dependency once KronosUI is released.
+  KRONOS_REF: 3ce318d47120b0e3130cba950c393a2f750c9b4e
   APP: halcyon
 
 jobs:
@@ -15,6 +18,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Kronos platform (../KronosUI)
+        working-directory: .
+        run: |
+          git init -q ../KronosUI
+          git -C ../KronosUI fetch -q --depth 1 https://github.com/Aelytud/KronosUI "$KRONOS_REF"
+          git -C ../KronosUI checkout -q FETCH_HEAD
       - uses: actions-rust-lang/setup-rust-toolchain@v1 # reads rust-toolchain.toml
         with:
           components: rustfmt, clippy
@@ -40,7 +49,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - name: Kronos platform (../KronosUI)
+        working-directory: .
+        run: |
+          git init -q ../KronosUI
+          git -C ../KronosUI fetch -q --depth 1 https://github.com/Aelytud/KronosUI "$KRONOS_REF"
+          git -C ../KronosUI checkout -q FETCH_HEAD
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check
 
   web:
     name: Web (check, lint, build)
@@ -50,11 +68,20 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
+      - name: Kronos platform (../KronosUI)
+        working-directory: .
+        run: |
+          git init -q ../KronosUI
+          git -C ../KronosUI fetch -q --depth 1 https://github.com/Aelytud/KronosUI "$KRONOS_REF"
+          git -C ../KronosUI checkout -q FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Pack @aelytud/kronos-ui
+        working-directory: ../KronosUI/packages/ui
+        run: npm ci && npm run pack:local
       - run: npm ci
       - run: npm run check
       - run: npm run lint:kronos
