@@ -15,7 +15,7 @@
     type MetaItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
-  import { apiFetch } from '$lib/api/halcyon.js';
+  import { api } from '$lib/api/client.js';
   import { statusTone, type Server } from '$lib/types/halcyon.js';
 
   type ServerRow = Server & Record<string, unknown>;
@@ -32,7 +32,7 @@
     loading = true;
     error = null;
     try {
-      servers = await apiFetch<Server[]>('/api/v1/servers');
+      servers = await api.get<Server[]>('/servers');
       if (!selectedId && servers[0]) {
         selectedId = servers[0].id;
       }
@@ -53,9 +53,9 @@
     return servers.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
-        s.template_slug.toLowerCase().includes(q) ||
-        (s.owner_name || '').toLowerCase().includes(q) ||
-        (s.preferred_node || '').toLowerCase().includes(q)
+        s.templateSlug.toLowerCase().includes(q) ||
+        (s.ownerName || '').toLowerCase().includes(q) ||
+        (s.preferredNode || '').toLowerCase().includes(q)
     );
   });
 
@@ -109,8 +109,8 @@
   }
 
   function formatNode(srv: Server): string {
-    if (srv.active_node) return srv.active_node;
-    if (srv.preferred_node) return `${srv.preferred_node} (${srv.scheduling_mode})`;
+    if (srv.activeNode) return srv.activeNode;
+    if (srv.preferredNode) return `${srv.preferredNode} (${srv.schedulingMode})`;
     return 'auto';
   }
 
@@ -120,10 +120,7 @@
   ): Promise<void> {
     busyId = srv.id;
     try {
-      const res = await apiFetch<Server>(`/api/v1/servers/${srv.id}/power`, {
-        method: 'POST',
-        body: JSON.stringify({ action })
-      });
+      const res = await api.post<Server>(`/servers/${srv.id}/power`, { action });
       const idx = servers.findIndex((item) => item.id === srv.id);
       if (idx >= 0) {
         servers[idx] = res;
@@ -141,12 +138,12 @@
 
   const columns: TableColumn<ServerRow>[] = [
     { key: 'name', label: 'Name', sortable: true, render: nameCell },
-    { key: 'template_slug', label: 'Template', mono: true },
+    { key: 'templateSlug', label: 'Template', mono: true },
     { key: 'runtime', label: 'Runtime', mono: true },
     {
       key: 'owner',
       label: 'Owner',
-      text: (r) => `${r.owner_name || r.owner_type} (${r.owner_type})`
+      text: (r) => `${r.ownerName || r.ownerType} (${r.ownerType})`
     },
     { key: 'node', label: 'Node', mono: true, text: (r) => formatNode(r) },
     { key: 'ports', label: 'Ports', mono: true, text: (r) => formatPorts(r) },
@@ -232,7 +229,7 @@
   {#if selected}
     <Inspector
       title={selected.name}
-      subtitle={`${selected.runtime} · ${selected.template_slug} · ${selected.k8s_namespace}`}
+      subtitle={`${selected.runtime} · ${selected.templateSlug} · ${selected.k8sNamespace}`}
     >
       {#snippet status()}
         <Status tone={statusTone(selected.status)}>{selected.status}</Status>
@@ -290,18 +287,18 @@
         <h2 class="u-section-title">Placement &amp; Storage</h2>
         <dl class="u-kv">
           <dt>Owner</dt>
-          <dd>{selected.owner_name || selected.owner_type} ({selected.owner_type})</dd>
+          <dd>{selected.ownerName || selected.ownerType} ({selected.ownerType})</dd>
           <dt>Scheduling</dt>
-          <dd class="is-mono">{selected.scheduling_mode}</dd>
+          <dd class="is-mono">{selected.schedulingMode}</dd>
           <dt>Preferred node</dt>
-          <dd class="is-mono">{selected.preferred_node || 'auto'}</dd>
+          <dd class="is-mono">{selected.preferredNode || 'auto'}</dd>
           <dt>Active node</dt>
-          <dd class="is-mono">{selected.active_node || 'pending'}</dd>
+          <dd class="is-mono">{selected.activeNode || 'pending'}</dd>
           <dt>Storage</dt>
-          <dd class="is-mono">{selected.storage_size_gi} GiB · {selected.storage_class}</dd>
+          <dd class="is-mono">{selected.storageSizeGi} GiB · {selected.storageClass}</dd>
           <dt>Limits</dt>
           <dd class="is-mono">
-            {selected.resource_limits.cpu_limit} / {selected.resource_limits.memory_limit}
+            {selected.resourceLimits.cpuLimit} / {selected.resourceLimits.memoryLimit}
           </dd>
         </dl>
       </div>
@@ -312,7 +309,7 @@
           {#each selected.ports as p (p.id)}
             <dt>{p.name} ({p.exposure})</dt>
             <dd class="is-mono">
-              {p.external_ip ? `${p.external_ip}:` : ''}{p.external_port || p.port}/{p.protocol}
+              {p.externalIp ? `${p.externalIp}:` : ''}{p.externalPort || p.port}/{p.protocol}
             </dd>
           {/each}
         </dl>

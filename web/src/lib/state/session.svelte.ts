@@ -1,50 +1,42 @@
-import { apiFetch } from '../api/halcyon.js';
-import type { AuthMe, NodesResponse } from '../types/halcyon.js';
+import { createSession } from "@aelytud/kronos-ui";
+import { api } from "../api/client.js";
+import type { Access, NodesResponse } from "../types/halcyon.js";
 
-let me = $state<AuthMe | null>(null);
-let oidcEnabled = $state<boolean>(false);
-let clusterSummary = $state<string>('k8s');
+/** The signed-in user (`/api/v1/auth/*`, shared by every Kronos app). */
+export const session = createSession(api);
+
+let access = $state<Access | null>(null);
+let clusterSummary = $state<string>("k8s");
 let clusterAlert = $state<string | undefined>(undefined);
 
+/** Halcyon RBAC of the current user (`GET /api/v1/access`): roles, permissions, groups. */
+export function getAccess(): Access | null {
+  return access;
+}
+
 export async function loadShellState(): Promise<void> {
+  const user = await session.load();
+  if (!user) return;
+
   try {
-    const cfg = await apiFetch<{ oidc_enabled?: boolean }>('/api/v1/auth/config');
-    oidcEnabled = Boolean(cfg.oidc_enabled);
+    access = await api.get<Access>("/access");
   } catch {
-    oidcEnabled = false;
+    access = null;
   }
 
   try {
-    me = await apiFetch<AuthMe>('/api/v1/auth/me');
-  } catch {
-    me = null;
-  }
-
-  try {
-    const nodes = await apiFetch<NodesResponse>('/api/v1/nodes');
-    if (nodes.cluster_connected) {
+    const nodes = await api.get<NodesResponse>("/nodes");
+    if (nodes.clusterConnected) {
       const ready = nodes.nodes.filter((n) => n.ready).length;
       clusterSummary = `${ready}/${nodes.nodes.length} nodes ready`;
-      clusterAlert = ready < nodes.nodes.length ? 'node degraded' : undefined;
+      clusterAlert = ready < nodes.nodes.length ? "node degraded" : undefined;
     } else {
-      clusterSummary = 'cluster offline';
+      clusterSummary = "cluster offline";
       clusterAlert = undefined;
     }
   } catch {
-    clusterSummary = 'api unreachable';
+    clusterSummary = "api unreachable";
   }
-}
-
-export function getMeState(): AuthMe | null {
-  return me;
-}
-
-export function clearMeState(): void {
-  me = null;
-}
-
-export function isOidcEnabled(): boolean {
-  return oidcEnabled;
 }
 
 export function getClusterSummary(): string {

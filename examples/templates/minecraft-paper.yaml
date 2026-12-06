@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../docs/game-template.schema.json
 apiVersion: halcyon.io/v1alpha1
 kind: GameTemplate
 metadata:

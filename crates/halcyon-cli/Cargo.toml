@@ -1,0 +1,32 @@
+[package]
+name = "halcyon-cli"
+description = "Halcyon binary: serve | validate-config | schema | template-schema | hash-password"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "halcyon"
+path = "src/main.rs"
+
+[dependencies]
+halcyon-core.workspace = true
+halcyon-runtime.workspace = true
+halcyon-server.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+kronos-auth.workspace = true
+kronos-config.workspace = true
+kronos-db.workspace = true
+kronos-http.workspace = true
+kronos-telemetry.workspace = true
+schemars.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

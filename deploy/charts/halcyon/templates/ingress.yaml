@@ -2,17 +2,17 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "halcyon.fullname" . }}
+  name: {{ include "app.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "halcyon.labels" . | nindent 4 }}
+    {{- include "app.labels" . | nindent 4 }}
   {{- with .Values.ingress.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- if .Values.ingress.className }}
-  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
   {{- end }}
   {{- with .Values.ingress.tls }}
   tls:
@@ -26,14 +26,12 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "halcyon.fullname" . }}-server
-                port:
-                  number: {{ .Values.server.port }}
+                name: {{ include "app.fullname" . }}-server
+                port: { name: http }
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: {{ include "halcyon.fullname" . }}-web
-                port:
-                  number: {{ .Values.web.port }}
+                name: {{ include "app.fullname" . }}-web
+                port: { name: http }
 {{- end }}

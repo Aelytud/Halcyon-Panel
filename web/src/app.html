@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="graphite">
+<html lang="en" data-theme="true-dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,23 +8,7 @@
       name="description"
       content="Kubernetes-native game server and virtual machine control plane"
     />
-    <script>
-      (function () {
-        try {
-          var v = null;
-          var m = document.cookie.match(/(?:^|; )aelytud_theme=([^;]+)/);
-          if (m && m[1]) v = decodeURIComponent(m[1]);
-          if (!v) v = localStorage.getItem('aelytud_theme');
-          if (!v && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-            v = 'paper';
-          }
-          var ok = ['graphite', 'ink', 'coal', 'paper', 'ash', 'frost'];
-          document.documentElement.dataset.theme = ok.indexOf(v) >= 0 ? v : 'graphite';
-        } catch (_) {
-          document.documentElement.dataset.theme = 'graphite';
-        }
-      })();
-    </script>
+    <script src="%sveltekit.assets%/theme-init.js"></script>
     %sveltekit.head%
   </head>
   <body>

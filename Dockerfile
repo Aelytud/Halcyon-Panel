@@ -1,26 +1,24 @@
 # syntax=docker/dockerfile:1.7
+# Standard Kronos server image (identical in every app except APP; source: KronosUI/template).
+ARG APP=halcyon
 
-FROM rust:1.95-bookworm AS builder
+FROM rust:1.100-bookworm AS build
+ARG APP
 WORKDIR /src
-
-# Cache crate downloads separately from workspace sources
-COPY Cargo.toml Cargo.lock ./
-COPY crates/halcyon-core/Cargo.toml crates/halcyon-core/Cargo.toml
-COPY crates/halcyon-runtime/Cargo.toml crates/halcyon-runtime/Cargo.toml
-COPY crates/halcyon-server/Cargo.toml crates/halcyon-server/Cargo.toml
-RUN cargo fetch --locked
-
-COPY migrations migrations
-COPY templates templates
-COPY crates crates
-RUN cargo build --release --locked --bin halcyon
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked --bin ${APP} \
+ && install -D target/release/${APP} /out/app
 
 FROM gcr.io/distroless/cc-debian12:nonroot
-WORKDIR /app
-COPY --from=builder /src/target/release/halcyon /usr/local/bin/halcyon
-COPY --from=builder /src/templates /app/templates
-ENV HALCYON_TEMPLATES_DIR=/app/templates
+ARG APP
+COPY --from=build /out/app /usr/local/bin/app
+# Built-in game templates (config: templates.dir).
+COPY examples/templates /usr/share/halcyon/templates
+ENV HALCYON_CONFIG=/etc/halcyon/halcyon.yaml
 USER 65532:65532
-EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/halcyon"]
+EXPOSE 8080 9090
+ENTRYPOINT ["/usr/local/bin/app"]
 CMD ["serve"]

@@ -161,6 +161,7 @@ pub enum PowerAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResourceLimits {
     pub cpu_request: String,
     pub memory_request: String,
@@ -180,6 +181,7 @@ impl Default for ResourceLimits {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerPort {
     pub id: Uuid,
     pub server_id: Uuid,
@@ -192,6 +194,7 @@ pub struct ServerPort {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Server {
     pub id: Uuid,
     pub name: String,
@@ -218,6 +221,7 @@ pub struct Server {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: Uuid,
     pub authentik_uid: String,
@@ -228,6 +232,7 @@ pub struct User {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Group {
     pub id: Uuid,
     pub authentik_group_name: String,
@@ -236,6 +241,7 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Role {
     pub id: Uuid,
     pub name: String,
@@ -244,6 +250,7 @@ pub struct Role {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuthentikRoleMapping {
     pub id: Uuid,
     pub authentik_group_name: String,
@@ -252,6 +259,7 @@ pub struct AuthentikRoleMapping {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClusterNode {
     pub name: String,
     pub ready: bool,
@@ -264,6 +272,7 @@ pub struct ClusterNode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileEntry {
     pub name: String,
     pub path: String,

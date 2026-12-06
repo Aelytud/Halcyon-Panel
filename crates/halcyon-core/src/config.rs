@@ -1,0 +1,106 @@
+use std::path::PathBuf;
+
+use kronos_auth::AuthConfig;
+use kronos_config::Validator;
+use kronos_db::DatabaseConfig;
+use kronos_http::ServerConfig;
+use kronos_telemetry::TelemetryConfig;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Root configuration (`halcyon.yaml`). See `docs/configuration.md`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub auth: AuthConfig,
+    pub telemetry: TelemetryConfig,
+    pub database: DatabaseConfig,
+    pub kubernetes: KubernetesConfig,
+    pub templates: TemplatesConfig,
+    pub limits: LimitsConfig,
+}
+
+/// Where game servers run.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct KubernetesConfig {
+    /// Default namespace for game server workloads.
+    pub namespace: String,
+    /// `StorageClass` used when neither the request nor the template names one.
+    pub default_storage_class: String,
+}
+
+impl Default for KubernetesConfig {
+    fn default() -> Self {
+        Self {
+            namespace: "halcyon-games".to_string(),
+            default_storage_class: "longhorn-game-fast".to_string(),
+        }
+    }
+}
+
+/// Built-in game templates.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TemplatesConfig {
+    /// Directory with `*.yaml` game templates, upserted into the database on startup
+    /// (the image ships them in `/usr/share/halcyon/templates`).
+    pub dir: Option<PathBuf>,
+}
+
+/// Per-user request limits.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LimitsConfig {
+    /// Server creations per user and minute.
+    pub server_creates_per_min: u32,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            server_creates_per_min: 20,
+        }
+    }
+}
+
+impl kronos_config::AppConfig for Config {
+    const APP: &'static str = "halcyon";
+
+    fn validate(&self, v: &mut Validator) {
+        v.section("server", |v| self.server.validate(v));
+        v.section("auth", |v| {
+            self.auth.validate(v, self.server.public_url.is_some());
+        });
+        v.section("database", |v| self.database.validate(v, true));
+        v.section("kubernetes", |v| {
+            v.check(
+                is_dns_label(&self.kubernetes.namespace),
+                "namespace",
+                "must be a valid Kubernetes namespace name",
+            );
+            v.check(
+                !self.kubernetes.default_storage_class.trim().is_empty(),
+                "default_storage_class",
+                "required",
+            );
+        });
+        v.section("limits", |v| {
+            v.check(
+                self.limits.server_creates_per_min > 0,
+                "server_creates_per_min",
+                "must be > 0",
+            );
+        });
+    }
+}
+
+fn is_dns_label(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}

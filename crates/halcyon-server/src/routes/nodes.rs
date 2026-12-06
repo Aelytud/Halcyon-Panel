@@ -4,11 +4,12 @@ use halcyon_core::{ClusterNode, RuntimeKind};
 use halcyon_runtime::RuntimeError;
 use serde::Serialize;
 
-use crate::auth::AuthPrincipal;
-use crate::error::ApiError;
+use crate::actor::CurrentUser;
+use crate::error::AppError;
 use crate::state::AppState;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NodesResponse {
     pub cluster_connected: bool,
     pub message: Option<String>,
@@ -16,9 +17,9 @@ pub struct NodesResponse {
 }
 
 pub async fn list_nodes(
-    AuthPrincipal(_principal): AuthPrincipal,
+    CurrentUser(_principal): CurrentUser,
     State(state): State<AppState>,
-) -> Result<Json<NodesResponse>, ApiError> {
+) -> Result<Json<NodesResponse>, AppError> {
     let driver = state.drivers.get(RuntimeKind::K8sPod)?;
     match driver.list_nodes().await {
         Ok(nodes) => Ok(Json(NodesResponse {
@@ -31,6 +32,6 @@ pub async fn list_nodes(
             message: Some(msg),
             nodes: Vec::new(),
         })),
-        Err(err) => Err(ApiError::from(err)),
+        Err(err) => Err(AppError::from(err)),
     }
 }

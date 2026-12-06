@@ -1,29 +1,33 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "halcyon.fullname" . }}-server
+  name: {{ include "app.fullname" . }}-server
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "halcyon.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
+    {{- include "app.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
 spec:
   replicas: {{ .Values.server.replicas }}
+  {{- with .Values.server.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
-      {{- include "halcyon.selectorLabels" (dict "root" . "component" "server") | nindent 6 }}
+      {{- include "app.selectorLabels" (dict "root" . "component" "server") | nindent 6 }}
   template:
     metadata:
       annotations:
-        {{- if not .Values.auth.existingSecret }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- end }}
-        {{- if .Values.halcyon.customTemplates }}
-        checksum/templates: {{ include (print $.Template.BasePath "/configmap-templates.yaml") . | sha256sum }}
-        {{- end }}
       labels:
-        {{- include "halcyon.componentLabels" (dict "root" . "component" "server") | nindent 8 }}
+        {{- include "app.componentLabels" (dict "root" . "component" "server") | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "halcyon.fullname" . }}-server
-      {{- with .Values.images.imagePullSecrets }}
+      serviceAccountName: {{ include "app.serviceAccountName" . }}
+      # Only apps that talk to the Kubernetes API (serviceAccount.automountToken) get a token.
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -36,91 +40,64 @@ spec:
           type: RuntimeDefault
       containers:
         - name: server
-          image: {{ include "halcyon.backendImage" . | quote }}
-          imagePullPolicy: {{ .Values.images.backend.pullPolicy }}
+          image: {{ include "app.image" (dict "root" . "image" .Values.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
           env:
-            - name: HALCYON_BIND_ADDR
-              value: "0.0.0.0:{{ .Values.server.port }}"
-            - name: HALCYON_K8S_NAMESPACE
-              value: {{ .Values.halcyon.gamesNamespace | quote }}
-            - name: HALCYON_DEFAULT_STORAGE_CLASS
-              value: {{ .Values.halcyon.defaultStorageClass | quote }}
-            - name: HALCYON_AUTH_MODE
-              value: {{ .Values.auth.mode | quote }}
-            - name: HALCYON_COOKIE_SECURE
-              value: {{ .Values.auth.cookieSecure | quote }}
-            - name: HALCYON_TRUSTED_PROXY_CIDRS
-              value: {{ .Values.auth.trustedProxyCidrs | quote }}
-            - name: HALCYON_CORS_ORIGINS
-              value: {{ join "," .Values.server.corsOrigins | quote }}
-            - name: HALCYON_LOG_LEVEL
-              value: {{ .Values.logging.level | quote }}
-            - name: HALCYON_LOG_FORMAT
-              value: {{ .Values.logging.format | quote }}
-            - name: HALCYON_TEMPLATES_DIR
-              value: {{ if .Values.halcyon.customTemplates }}"/etc/halcyon/templates"{{ else }}"/app/templates"{{ end }}
-            {{- if .Values.auth.oidc.issuer }}
-            - name: HALCYON_OIDC_ISSUER
-              value: {{ .Values.auth.oidc.issuer | quote }}
+            - name: {{ .Chart.Name | upper }}_CONFIG
+              value: /etc/{{ .Chart.Name }}/{{ .Chart.Name }}.yaml
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
-            {{- if .Values.auth.oidc.clientId }}
-            - name: HALCYON_OIDC_CLIENT_ID
-              value: {{ .Values.auth.oidc.clientId | quote }}
-            {{- end }}
-            {{- if .Values.auth.oidc.redirectUrl }}
-            - name: HALCYON_OIDC_REDIRECT_URL
-              value: {{ .Values.auth.oidc.redirectUrl | quote }}
-            {{- end }}
-            {{- if not .Values.halcyon.databaseUrl }}
-            - name: HALCYON_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.halcyon.databaseUrlSecretName | quote }}
-                  key: {{ .Values.halcyon.databaseUrlSecretKey | quote }}
-            {{- end }}
+          {{- if include "app.hasSecret" . }}
           envFrom:
             - secretRef:
-                name: {{ include "halcyon.secretName" . }}
+                name: {{ include "app.secretName" . }}
+          {{- end }}
           ports:
             - name: http
-              containerPort: {{ .Values.server.port }}
+              containerPort: 8080
               protocol: TCP
+            - name: admin
+              containerPort: 9090
+              protocol: TCP
+          startupProbe:
+            httpGet: { path: /healthz, port: admin }
+            periodSeconds: 2
+            failureThreshold: 30
           livenessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-            initialDelaySeconds: 5
+            httpGet: { path: /healthz, port: admin }
             periodSeconds: 15
           readinessProbe:
-            httpGet:
-              path: /readyz
-              port: http
-            initialDelaySeconds: 3
-            periodSeconds: 10
+            httpGet: { path: /readyz, port: admin }
+            periodSeconds: 5
           resources:
             {{- toYaml .Values.server.resources | nindent 12 }}
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-          {{- if .Values.halcyon.customTemplates }}
+            {{- include "app.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
-            - name: templates
-              mountPath: /etc/halcyon/templates
+            - name: config
+              mountPath: /etc/{{ .Chart.Name }}
               readOnly: true
-          {{- end }}
-      {{- if .Values.halcyon.customTemplates }}
+            {{- with .Values.server.extraVolumeMounts }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
+            {{- end }}
       volumes:
-        - name: templates
+        - name: config
           configMap:
-            name: {{ include "halcyon.fullname" . }}-templates
-      {{- end }}
+            name: {{ include "app.fullname" . }}-config
+        {{- with .Values.server.extraVolumes }}
+        {{- tpl (toYaml .) $ | nindent 8 }}
+        {{- end }}
       {{- with .Values.server.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- with .Values.server.tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.affinity }}
+      affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}

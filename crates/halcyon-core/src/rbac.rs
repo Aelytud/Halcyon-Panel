@@ -27,7 +27,7 @@ pub const ALL_PERMISSIONS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone)]
-pub struct Principal {
+pub struct Actor {
     pub user_id: Uuid,
     pub username: String,
     pub email: Option<String>,
@@ -37,7 +37,7 @@ pub struct Principal {
     pub permissions: HashSet<String>,
 }
 
-impl Principal {
+impl Actor {
     pub fn is_admin(&self) -> bool {
         self.permissions.contains("admin.rbac")
             || self.permissions.contains("admin.cluster")
@@ -66,7 +66,7 @@ pub struct ServerPermissionGrant {
 ///    the user must hold `required_perm` in their synced Authentik role permissions.
 /// 4. Otherwise, explicit per-server grants for the user or one of their groups may grant `required_perm`.
 pub fn can_access_server(
-    principal: &Principal,
+    principal: &Actor,
     server: &Server,
     required_perm: &str,
     extra_grants: &[ServerPermissionGrant],
@@ -136,8 +136,8 @@ mod tests {
         }
     }
 
-    fn principal_with(user_id: Uuid, group_ids: Vec<Uuid>, perms: Vec<&str>) -> Principal {
-        Principal {
+    fn principal_with(user_id: Uuid, group_ids: Vec<Uuid>, perms: Vec<&str>) -> Actor {
+        Actor {
             user_id,
             username: "elia".to_string(),
             email: None,

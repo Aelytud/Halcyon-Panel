@@ -10,7 +10,7 @@
     ThemePicker,
     pushToast
   } from '@aelytud/kronos-ui';
-  import { apiFetch } from '$lib/api/halcyon.js';
+  import { api } from '$lib/api/client.js';
   import type { AuthentikRoleMapping, Group, Role } from '$lib/types/halcyon.js';
 
   let activeTab = $state('mappings');
@@ -33,10 +33,10 @@
   async function loadAll(): Promise<void> {
     error = null;
     const [mRes, rRes, gRes, pRes] = await Promise.allSettled([
-      apiFetch<AuthentikRoleMapping[]>('/api/v1/rbac/mappings'),
-      apiFetch<Role[]>('/api/v1/rbac/roles'),
-      apiFetch<Group[]>('/api/v1/rbac/groups'),
-      apiFetch<string[]>('/api/v1/rbac/permissions')
+      api.get<AuthentikRoleMapping[]>('/rbac/mappings'),
+      api.get<Role[]>('/rbac/roles'),
+      api.get<Group[]>('/rbac/groups'),
+      api.get<string[]>('/rbac/permissions')
     ]);
     if (mRes.status === 'fulfilled') mappings = mRes.value;
     if (rRes.status === 'fulfilled') {
@@ -62,13 +62,10 @@
     ev.preventDefault();
     if (!newMappingGroup.trim() || !newMappingRoleId) return;
     try {
-      await apiFetch('/api/v1/rbac/mappings', {
-        method: 'POST',
-        body: JSON.stringify({
-          authentik_group_name: newMappingGroup,
-          role_id: newMappingRoleId
-        })
-      });
+      await api.post('/rbac/mappings', {
+          authentikGroupName: newMappingGroup,
+          roleId: newMappingRoleId
+        });
       newMappingGroup = '';
       await loadAll();
       pushToast({ title: 'Group mapping added', tone: 'success' });
@@ -80,7 +77,7 @@
   async function confirmDeleteMapping(): Promise<void> {
     if (!removeMappingTarget) return;
     try {
-      await apiFetch(`/api/v1/rbac/mappings/${removeMappingTarget.id}`, { method: 'DELETE' });
+      await api.delete(`/rbac/mappings/${removeMappingTarget.id}`);
       removeMappingTarget = null;
       await loadAll();
       pushToast({ title: 'Mapping removed', tone: 'info' });
@@ -94,14 +91,11 @@
     ev.preventDefault();
     if (!newRoleName.trim()) return;
     try {
-      await apiFetch('/api/v1/rbac/roles', {
-        method: 'POST',
-        body: JSON.stringify({
+      await api.post('/rbac/roles', {
           name: newRoleName,
           description: newRoleDescription,
           permissions: newRolePermissions
-        })
-      });
+        });
       newRoleName = '';
       newRoleDescription = '';
       newRolePermissions = [];
@@ -183,8 +177,8 @@
             <tbody>
               {#each mappings as m (m.id)}
                 <tr>
-                  <td class="is-mono">{m.authentik_group_name}</td>
-                  <td><span class="u-name">{m.role_name || m.role_id}</span></td>
+                  <td class="is-mono">{m.authentikGroupName}</td>
+                  <td><span class="u-name">{m.roleName || m.roleId}</span></td>
                   <td class="is-num">
                     <Button size="sm" variant="danger" onclick={() => (removeMappingTarget = m)}>
                       Remove
@@ -262,9 +256,9 @@
             {:else}
               {#each groups as g (g.id)}
                 <tr>
-                  <td class="is-mono">{g.authentik_group_name}</td>
-                  <td>{g.display_name}</td>
-                  <td class="is-mono u-muted">{g.synced_at}</td>
+                  <td class="is-mono">{g.authentikGroupName}</td>
+                  <td>{g.displayName}</td>
+                  <td class="is-mono u-muted">{g.syncedAt}</td>
                 </tr>
               {/each}
             {/if}
@@ -283,7 +277,7 @@
   <ConfirmDialog
     open={Boolean(removeMappingTarget)}
     title="Remove role mapping?"
-    description={`Group ${removeMappingTarget?.authentik_group_name || ''} will lose its mapped Halcyon role.`}
+    description={`Group ${removeMappingTarget?.authentikGroupName || ''} will lose its mapped Halcyon role.`}
     confirmLabel="Remove"
     tone="danger"
     onclose={() => (removeMappingTarget = null)}

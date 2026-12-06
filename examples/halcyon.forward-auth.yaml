@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=../docs/halcyon.schema.json
+# Behind the Authentik proxy outpost (forward auth).
+# Secrets (environment): HALCYON_DATABASE__URL, optional HALCYON_AUTH__FORWARD_AUTH__SHARED_SECRET
+
+server:
+  public_url: "https://halcyon.example.com"
+  trusted_proxies: ["10.42.0.0/16"]
+
+auth:
+  forward_auth:
+    enabled: true
+    trusted_proxies: ["10.42.0.0/16"]
+
+templates:
+  dir: /usr/share/halcyon/templates

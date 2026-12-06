@@ -372,7 +372,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("templates");
+            .join("examples/templates");
         let loaded = load_templates_from_dir(&templates_dir).expect("load builtin templates");
         assert!(
             loaded.len() >= 4,
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn renders_startup_command_with_overrides_and_defaults() {
-        let yaml = include_str!("../../../templates/minecraft-paper.yaml");
+        let yaml = include_str!("../../../examples/templates/minecraft-paper.yaml");
         let tpl = GameTemplate::from_yaml(yaml).unwrap();
         let mut vars = HashMap::new();
         vars.insert("SERVER_MEMORY".to_string(), "6144".to_string());

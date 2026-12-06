@@ -9,8 +9,8 @@
     Select,
     pushToast
   } from '@aelytud/kronos-ui';
-  import { apiFetch } from '$lib/api/halcyon.js';
-  import { getMeState } from '$lib/state/session.svelte.js';
+  import { api } from '$lib/api/client.js';
+  import { getAccess } from '$lib/state/session.svelte.js';
   import type {
     ClusterNode,
     Group,
@@ -20,7 +20,7 @@
     UserSummary
   } from '$lib/types/halcyon.js';
 
-  const me = $derived(getMeState());
+  const access = $derived(getAccess());
 
   let templates = $state<TemplateRecord[]>([]);
   let nodes = $state<ClusterNode[]>([]);
@@ -73,13 +73,13 @@
   const groupOptions = $derived(
     groups.map((g) => ({
       value: g.id,
-      label: g.authentik_group_name
+      label: g.authentikGroupName
     }))
   );
 
   const nodeOptions = $derived([
     { value: '', label: 'Auto (cluster scheduler)' },
-    ...nodes.map((n) => ({ value: n.name, label: `${n.name} (${n.cpu_capacity} CPU)` }))
+    ...nodes.map((n) => ({ value: n.name, label: `${n.name} (${n.cpuCapacity} CPU)` }))
   ]);
 
   const schedulingOptions = [
@@ -118,10 +118,10 @@
   async function loadMetadata(): Promise<void> {
     try {
       const [tplList, nodeRes, grpList, userList] = await Promise.all([
-        apiFetch<TemplateRecord[]>('/api/v1/templates'),
-        apiFetch<NodesResponse>('/api/v1/nodes'),
-        apiFetch<Group[]>('/api/v1/rbac/groups'),
-        apiFetch<UserSummary[]>('/api/v1/rbac/users')
+        api.get<TemplateRecord[]>('/templates'),
+        api.get<NodesResponse>('/nodes'),
+        api.get<Group[]>('/rbac/groups'),
+        api.get<UserSummary[]>('/rbac/users')
       ]);
       templates = tplList;
       nodes = nodeRes.nodes;
@@ -133,8 +133,8 @@
         templateSlug = firstTpl.slug;
         applyTemplateDefaults(firstTpl);
       }
-      if (me) {
-        ownerUserId = me.user_id;
+      if (access) {
+        ownerUserId = access.userId;
       } else if (userList[0]) {
         ownerUserId = userList[0].id;
       }
@@ -161,28 +161,25 @@
     try {
       const payload = {
         name: name.trim(),
-        template_slug: templateSlug,
-        owner_type: ownerType,
-        owner_user_id: ownerType === 'user' ? ownerUserId || undefined : undefined,
-        owner_group_id: ownerType === 'group' ? ownerGroupId || undefined : undefined,
-        preferred_node: preferredNode || null,
-        scheduling_mode: schedulingMode,
-        storage_class: storageClass,
-        storage_size_gi: Math.max(1, Number(storageSizeGi) || 20),
-        port_exposure: portExposure,
-        env_vars: envVars,
-        resource_limits: {
-          cpu_request: cpuRequest,
-          memory_request: memoryRequest,
-          cpu_limit: cpuLimit,
-          memory_limit: memoryLimit
+        templateSlug: templateSlug,
+        ownerType: ownerType,
+        ownerUserId: ownerType === 'user' ? ownerUserId || undefined : undefined,
+        ownerGroupId: ownerType === 'group' ? ownerGroupId || undefined : undefined,
+        preferredNode: preferredNode || null,
+        schedulingMode: schedulingMode,
+        storageClass: storageClass,
+        storageSizeGi: Math.max(1, Number(storageSizeGi) || 20),
+        portExposure: portExposure,
+        envVars: envVars,
+        resourceLimits: {
+          cpuRequest: cpuRequest,
+          memoryRequest: memoryRequest,
+          cpuLimit: cpuLimit,
+          memoryLimit: memoryLimit
         },
-        start_immediately: startImmediately
+        startImmediately: startImmediately
       };
-      const created = await apiFetch<Server>('/api/v1/servers', {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      });
+      const created = await api.post<Server>('/servers', payload);
       pushToast({ title: `Created ${created.name}`, tone: 'success' });
       await goto(`/servers/${created.id}`);
     } catch (err) {

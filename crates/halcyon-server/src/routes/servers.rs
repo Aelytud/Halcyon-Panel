@@ -15,11 +15,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::auth::AuthPrincipal;
-use crate::error::ApiError;
+use crate::actor::CurrentUser;
+use crate::error::AppError;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateServerRequest {
     pub name: String,
     pub template_id: Option<Uuid>,
@@ -42,6 +43,7 @@ pub struct CreateServerRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateServerRequest {
     pub name: Option<String>,
     pub preferred_node: Option<String>,
@@ -54,11 +56,13 @@ pub struct UpdateServerRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PowerRequest {
     pub action: PowerAction,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FilePathQuery {
     #[serde(default)]
     pub path: String,
@@ -67,12 +71,14 @@ pub struct FilePathQuery {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WriteFileRequest {
     pub path: String,
     pub content: String,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerResponse {
     #[serde(flatten)]
     pub server: Server,
@@ -83,7 +89,7 @@ async fn load_template_by_id_or_slug(
     db: &sqlx::PgPool,
     id: Option<Uuid>,
     slug: Option<&str>,
-) -> Result<(Uuid, GameTemplate), ApiError> {
+) -> Result<(Uuid, GameTemplate), AppError> {
     let row = if let Some(tid) = id {
         sqlx::query("SELECT id, parsed_spec FROM templates WHERE id = $1")
             .bind(tid)
@@ -95,23 +101,23 @@ async fn load_template_by_id_or_slug(
             .fetch_optional(db)
             .await?
     } else {
-        return Err(ApiError::BadRequest(
+        return Err(AppError::BadRequest(
             "template_id or template_slug is required".to_string(),
         ));
     }
-    .ok_or_else(|| ApiError::NotFound("template not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("template not found".to_string()))?;
 
     let tid: Uuid = row.get("id");
     let parsed_val: serde_json::Value = row.get("parsed_spec");
     let tpl: GameTemplate = serde_json::from_value(parsed_val)
-        .map_err(|e| ApiError::Internal(format!("invalid template JSON: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("invalid template JSON: {e}")))?;
     Ok((tid, tpl))
 }
 
 async fn load_server_grants(
     db: &sqlx::PgPool,
     server_id: Uuid,
-) -> Result<Vec<ServerPermissionGrant>, ApiError> {
+) -> Result<Vec<ServerPermissionGrant>, AppError> {
     let rows = sqlx::query(
         "SELECT principal_type, principal_id, permissions FROM server_permissions WHERE server_id = $1",
     )
@@ -139,7 +145,7 @@ async fn load_server_grants(
 async fn load_server_ports(
     db: &sqlx::PgPool,
     server_id: Uuid,
-) -> Result<Vec<ServerPort>, ApiError> {
+) -> Result<Vec<ServerPort>, AppError> {
     let rows = sqlx::query(
         "SELECT id, server_id, name, port, protocol, exposure, external_ip, external_port FROM server_ports WHERE server_id = $1 ORDER BY port",
     )
@@ -187,9 +193,9 @@ fn status_to_str(s: ServerStatus) -> &'static str {
     }
 }
 
-async fn load_server_record(db: &sqlx::PgPool, server_id: Uuid) -> Result<Server, ApiError> {
+async fn load_server_record(db: &sqlx::PgPool, server_id: Uuid) -> Result<Server, AppError> {
     let row = sqlx::query(
-        r#"
+        r"
         SELECT s.*,
                t.slug AS template_slug,
                COALESCE(u.username, g.authentik_group_name) AS owner_name
@@ -198,17 +204,17 @@ async fn load_server_record(db: &sqlx::PgPool, server_id: Uuid) -> Result<Server
         LEFT JOIN users u ON u.id = s.owner_user_id
         LEFT JOIN groups g ON g.id = s.owner_group_id
         WHERE s.id = $1
-        "#,
+        ",
     )
     .bind(server_id)
     .fetch_optional(db)
     .await?
-    .ok_or_else(|| ApiError::NotFound("server not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("server not found".to_string()))?;
 
     row_to_server(db, &row).await
 }
 
-async fn row_to_server(db: &sqlx::PgPool, row: &sqlx::postgres::PgRow) -> Result<Server, ApiError> {
+async fn row_to_server(db: &sqlx::PgPool, row: &sqlx::postgres::PgRow) -> Result<Server, AppError> {
     let id: Uuid = row.get("id");
     let runtime_str: String = row.get("runtime");
     let owner_type_str: String = row.get("owner_type");
@@ -267,18 +273,17 @@ async fn enrich_live_status(state: &AppState, server: &mut Server) -> Option<Str
             }
             None
         }
-        Err(RuntimeError::ClusterUnavailable(msg)) => Some(msg),
-        Err(RuntimeError::NotImplemented(msg)) => Some(msg),
+        Err(RuntimeError::ClusterUnavailable(msg) | RuntimeError::NotImplemented(msg)) => Some(msg),
         Err(err) => Some(err.to_string()),
     }
 }
 
 pub async fn list_servers(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<Server>>, ApiError> {
+) -> Result<Json<Vec<Server>>, AppError> {
     let rows = sqlx::query(
-        r#"
+        r"
         SELECT s.*,
                t.slug AS template_slug,
                COALESCE(u.username, g.authentik_group_name) AS owner_name
@@ -287,7 +292,7 @@ pub async fn list_servers(
         LEFT JOIN users u ON u.id = s.owner_user_id
         LEFT JOIN groups g ON g.id = s.owner_group_id
         ORDER BY s.created_at DESC
-        "#,
+        ",
     )
     .fetch_all(&state.db)
     .await?;
@@ -306,14 +311,14 @@ pub async fn list_servers(
 }
 
 pub async fn get_server(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> Result<Json<ServerResponse>, ApiError> {
+) -> Result<Json<ServerResponse>, AppError> {
     let mut server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, server.id).await?;
     if !can_access_server(&principal, &server, "server.view", &grants) {
-        return Err(ApiError::Forbidden("cannot view this server".to_string()));
+        return Err(AppError::Forbidden("cannot view this server".to_string()));
     }
     let cluster_warning = enrich_live_status(&state, &mut server).await;
     Ok(Json(ServerResponse {
@@ -323,17 +328,17 @@ pub async fn get_server(
 }
 
 pub async fn create_server(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Json(req): Json<CreateServerRequest>,
-) -> Result<Json<ServerResponse>, ApiError> {
+) -> Result<Json<ServerResponse>, AppError> {
     if !principal.has_global_permission("server.create") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission server.create".to_string(),
         ));
     }
     if req.name.trim().is_empty() {
-        return Err(ApiError::BadRequest(
+        return Err(AppError::BadRequest(
             "server name must not be empty".to_string(),
         ));
     }
@@ -343,7 +348,7 @@ pub async fn create_server(
         .is_some_and(|n| !n.trim().is_empty())
         && !principal.has_global_permission("node.select")
     {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission node.select".to_string(),
         ));
     }
@@ -352,19 +357,18 @@ pub async fn create_server(
         load_template_by_id_or_slug(&state.db, req.template_id, req.template_slug.as_deref())
             .await?;
 
+    let limit = state.config.limits.server_creates_per_min as usize;
     if !state
-        .check_rate_limit(&format!("create_server:{}", principal.user_id), 20)
+        .check_rate_limit(&format!("create_server:{}", principal.user_id), limit)
         .await
     {
-        return Err(ApiError::BadRequest(
-            "rate limit exceeded for server creation".to_string(),
-        ));
+        return Err(kronos_http::ApiError::too_many_requests(60).into());
     }
     let (owner_user_id, owner_group_id) = match req.owner_type {
         OwnerType::User => {
             let uid = req.owner_user_id.unwrap_or(principal.user_id);
             if !principal.is_admin() && uid != principal.user_id {
-                return Err(ApiError::Forbidden(
+                return Err(AppError::Forbidden(
                     "cannot create a server owned by another user".to_string(),
                 ));
             }
@@ -372,12 +376,12 @@ pub async fn create_server(
         }
         OwnerType::Group => {
             let gid = req.owner_group_id.ok_or_else(|| {
-                ApiError::BadRequest(
+                AppError::BadRequest(
                     "owner_group_id is required when owner_type is group".to_string(),
                 )
             })?;
             if !principal.is_admin() && !principal.group_ids.contains(&gid) {
-                return Err(ApiError::Forbidden(
+                return Err(AppError::Forbidden(
                     "cannot assign server to a group you do not belong to".to_string(),
                 ));
             }
@@ -392,13 +396,13 @@ pub async fn create_server(
     let namespace = req
         .k8s_namespace
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| state.config.k8s_namespace.clone());
+        .unwrap_or_else(|| state.config.kubernetes.namespace.clone());
     let storage_class = req
         .storage_class
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
             if tpl.spec.storage.storage_class.trim().is_empty() {
-                state.config.default_storage_class.clone()
+                state.config.kubernetes.default_storage_class.clone()
             } else {
                 tpl.spec.storage.storage_class.clone()
             }
@@ -429,7 +433,7 @@ pub async fn create_server(
     };
 
     let row = sqlx::query(
-        r#"
+        r"
         INSERT INTO servers (
             name, slug, template_id, runtime, owner_type, owner_user_id, owner_group_id,
             preferred_node, scheduling_mode, k8s_namespace, storage_class, storage_size_gi,
@@ -437,7 +441,7 @@ pub async fn create_server(
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         RETURNING id
-        "#,
+        ",
     )
     .bind(req.name.trim())
     .bind(&slug)
@@ -456,8 +460,8 @@ pub async fn create_server(
     .bind(&namespace)
     .bind(&storage_class)
     .bind(storage_size_gi)
-    .bind(serde_json::to_value(&merged_env).unwrap())
-    .bind(serde_json::to_value(&limits).unwrap())
+    .bind(sqlx::types::Json(&merged_env))
+    .bind(sqlx::types::Json(&limits))
     .bind(status_to_str(initial_status))
     .fetch_one(&state.db)
     .await?;
@@ -471,10 +475,10 @@ pub async fn create_server(
             req.port_exposure.unwrap_or(port.exposure)
         };
         sqlx::query(
-            r#"
+            r"
             INSERT INTO server_ports (server_id, name, port, protocol, exposure)
             VALUES ($1, $2, $3, $4, $5)
-            "#,
+            ",
         )
         .bind(server_id)
         .bind(&port.name)
@@ -502,15 +506,15 @@ pub async fn create_server(
 }
 
 pub async fn update_server(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateServerRequest>,
-) -> Result<Json<ServerResponse>, ApiError> {
+) -> Result<Json<ServerResponse>, AppError> {
     let existing = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &existing, "server.config.edit", &grants) {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission server.config.edit".to_string(),
         ));
     }
@@ -522,7 +526,7 @@ pub async fn update_server(
         && req.preferred_node != existing.preferred_node
         && !principal.has_global_permission("node.select")
     {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission node.select".to_string(),
         ));
     }
@@ -543,7 +547,7 @@ pub async fn update_server(
                 .or(existing.owner_user_id)
                 .unwrap_or(principal.user_id);
             if !principal.is_admin() && uid != principal.user_id {
-                return Err(ApiError::Forbidden(
+                return Err(AppError::Forbidden(
                     "cannot transfer server ownership to another user".to_string(),
                 ));
             }
@@ -553,9 +557,9 @@ pub async fn update_server(
             let gid = req
                 .owner_group_id
                 .or(existing.owner_group_id)
-                .ok_or_else(|| ApiError::BadRequest("owner_group_id is required".to_string()))?;
+                .ok_or_else(|| AppError::BadRequest("owner_group_id is required".to_string()))?;
             if !principal.is_admin() && !principal.group_ids.contains(&gid) {
-                return Err(ApiError::Forbidden(
+                return Err(AppError::Forbidden(
                     "cannot transfer server to a group you do not belong to".to_string(),
                 ));
             }
@@ -569,7 +573,7 @@ pub async fn update_server(
     };
 
     sqlx::query(
-        r#"
+        r"
         UPDATE servers
         SET name = $2,
             preferred_node = $3,
@@ -581,7 +585,7 @@ pub async fn update_server(
             resource_limits = $9,
             updated_at = NOW()
         WHERE id = $1
-        "#,
+        ",
     )
     .bind(id)
     .bind(&name)
@@ -590,8 +594,8 @@ pub async fn update_server(
     .bind(owner_type.as_str())
     .bind(owner_user_id)
     .bind(owner_group_id)
-    .bind(serde_json::to_value(&env_vars).unwrap())
-    .bind(serde_json::to_value(&resource_limits).unwrap())
+    .bind(sqlx::types::Json(&env_vars))
+    .bind(sqlx::types::Json(&resource_limits))
     .execute(&state.db)
     .await?;
 
@@ -613,24 +617,23 @@ pub async fn update_server(
 }
 
 pub async fn delete_server(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<serde_json::Value>, AppError> {
     let server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.delete", &grants) {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission server.delete".to_string(),
         ));
     }
 
     if let Ok(driver) = state.drivers.get(server.runtime) {
         match driver.delete_server(&server).await {
-            Ok(())
-            | Err(RuntimeError::ClusterUnavailable(_))
-            | Err(RuntimeError::NotImplemented(_)) => {}
-            Err(e) => return Err(ApiError::from(e)),
+            Ok(()) | Err(RuntimeError::ClusterUnavailable(_) | RuntimeError::NotImplemented(_)) => {
+            }
+            Err(e) => return Err(AppError::from(e)),
         }
     }
 
@@ -643,15 +646,15 @@ pub async fn delete_server(
 }
 
 pub async fn power_server(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Json(req): Json<PowerRequest>,
-) -> Result<Json<ServerResponse>, ApiError> {
+) -> Result<Json<ServerResponse>, AppError> {
     let mut server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.power", &grants) {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission server.power".to_string(),
         ));
     }
@@ -666,7 +669,7 @@ pub async fn power_server(
     let cluster_warning = match driver.power_action(&server, &tpl, req.action).await {
         Ok(()) => None,
         Err(RuntimeError::ClusterUnavailable(msg)) => Some(msg),
-        Err(err) => return Err(ApiError::from(err)),
+        Err(err) => return Err(AppError::from(err)),
     };
 
     sqlx::query("UPDATE servers SET status = $2, updated_at = NOW() WHERE id = $1")
@@ -685,14 +688,14 @@ pub async fn power_server(
 }
 
 pub async fn get_server_yaml(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<serde_json::Value>, AppError> {
     let server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.view", &grants) {
-        return Err(ApiError::Forbidden("cannot view this server".to_string()));
+        return Err(AppError::Forbidden("cannot view this server".to_string()));
     }
     let (_, tpl) = load_template_by_id_or_slug(&state.db, Some(server.template_id), None).await?;
     let driver = state.drivers.get(server.runtime)?;
@@ -701,15 +704,15 @@ pub async fn get_server_yaml(
 }
 
 pub async fn console_ws(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     ws: WebSocketUpgrade,
-) -> Result<Response, ApiError> {
+) -> Result<Response, AppError> {
     let server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.console.read", &grants) {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission server.console.read".to_string(),
         ));
     }
@@ -806,15 +809,15 @@ pub enum FilesGetResponse {
 }
 
 pub async fn get_files(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Query(query): Query<FilePathQuery>,
-) -> Result<Json<FilesGetResponse>, ApiError> {
+) -> Result<Json<FilesGetResponse>, AppError> {
     let server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.files.read", &grants) {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission server.files.read".to_string(),
         ));
     }
@@ -837,15 +840,15 @@ pub async fn get_files(
 }
 
 pub async fn put_file(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Json(req): Json<WriteFileRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<serde_json::Value>, AppError> {
     let server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.files.write", &grants) {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission server.files.write".to_string(),
         ));
     }
@@ -858,15 +861,15 @@ pub async fn put_file(
 }
 
 pub async fn delete_file(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Query(query): Query<FilePathQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<serde_json::Value>, AppError> {
     let server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.files.write", &grants) {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission server.files.write".to_string(),
         ));
     }

@@ -1,9 +1,12 @@
+# Standard Kronos release (identical in every app except APP; source: KronosUI/template).
 name: Release
+
+env:
+  APP: halcyon
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
@@ -17,15 +20,15 @@ permissions:
 
 jobs:
   docker:
-    name: Build & Push Multi-Arch Images
+    name: Images (multi-arch)
     runs-on: ubuntu-latest
     strategy:
       matrix:
         include:
-          - image: halcyon
+          - suffix: ""
             context: .
             dockerfile: Dockerfile
-          - image: halcyon-web
+          - suffix: "-web"
             context: web
             dockerfile: web/Dockerfile
     steps:
@@ -37,27 +40,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Compute release metadata inputs
-        id: meta_inputs
+      - name: Version
+        id: ver
         run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          TAG_REF="${{ github.event.inputs.tag || github.ref_name }}"
-          VERSION="${TAG_REF#v}"
-          MAJOR_MINOR=$(echo "$VERSION" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')
-          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+          RAW="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${RAW#v}"
+          echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "major_minor=${MAJOR_MINOR}" >> "$GITHUB_OUTPUT"
-      - name: Compute image metadata
-        id: meta
+          echo "major_minor=$(echo "$VERSION" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')" >> "$GITHUB_OUTPUT"
+      - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ steps.meta_inputs.outputs.owner }}/${{ matrix.image }}
+          images: ghcr.io/${{ steps.ver.outputs.owner }}/${{ env.APP }}${{ matrix.suffix }}
           tags: |
-            type=raw,value=${{ steps.meta_inputs.outputs.version }}
-            type=raw,value=${{ steps.meta_inputs.outputs.major_minor }}
+            type=raw,value=${{ steps.ver.outputs.version }}
+            type=raw,value=${{ steps.ver.outputs.major_minor }}
             type=raw,value=latest
-      - name: Build and push
-        uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -65,32 +64,29 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # The web image pulls @aelytud/kronos-ui from the GitLab npm registry.
+          secrets: |
+            npmrc=${{ secrets.NPMRC }}
+          cache-from: type=gha,scope=${{ env.APP }}${{ matrix.suffix }}
+          cache-to: type=gha,mode=max,scope=${{ env.APP }}${{ matrix.suffix }}
 
   helm:
-    name: Publish OCI Helm Chart
+    name: Helm chart (OCI)
     runs-on: ubuntu-latest
     needs: docker
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
-      - name: Derive chart version and registry owner
+      - name: Version
         id: ver
         run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           RAW="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+          echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
           echo "version=${RAW#v}" >> "$GITHUB_OUTPUT"
-      - name: Lint and package chart
-        run: |
-          helm lint --strict deploy/charts/halcyon --set auth.sessionSecret=release-lint-placeholder-secret
-          helm package deploy/charts/halcyon \
-            --version "${{ steps.ver.outputs.version }}" \
-            --app-version "${{ steps.ver.outputs.version }}"
-      - name: Login to GHCR OCI registry
-        env:
+      - run: |
+          helm lint --strict "deploy/charts/$APP"
+          helm package "deploy/charts/$APP" --version "${{ steps.ver.outputs.version }}" --app-version "${{ steps.ver.outputs.version }}"
+      - env:
           HELM_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$HELM_PASSWORD" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Push chart to OCI registry
-        run: helm push "halcyon-${{ steps.ver.outputs.version }}.tgz" "oci://ghcr.io/${{ steps.ver.outputs.owner }}/charts"
+      - run: helm push "$APP-${{ steps.ver.outputs.version }}.tgz" "oci://ghcr.io/${{ steps.ver.outputs.owner }}/charts"

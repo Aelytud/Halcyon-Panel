@@ -187,11 +187,7 @@ pub fn convert_pterodactyl_egg_to_template(
             key: v.env_variable,
             label: v.name,
             description: v.description,
-            default: v
-                .default_value
-                .as_ref()
-                .map(value_to_string)
-                .unwrap_or_default(),
+            default: v.default_value.as_ref().map_or_default(value_to_string),
             rules: v.rules,
             user_editable: v.user_editable,
         })

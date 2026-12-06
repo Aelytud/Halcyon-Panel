@@ -1,175 +1,92 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+#![allow(clippy::unwrap_used)]
+
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
+use halcyon_core::Config;
 use halcyon_runtime::{DriverRegistry, K8sPodDriver};
+use halcyon_server::{AppState, router};
 use serde_json::Value;
 use sqlx::postgres::PgPoolOptions;
-use tokio::sync::Mutex;
-use tower::ServiceExt;
+use tower::ServiceExt as _;
 
-use halcyon_server::auth::oidc::{
-    OidcTxPayload, open_json, seal_json, sign_session_cookie, verify_session_cookie,
-};
-use halcyon_server::config::{AuthMode, Config};
-use halcyon_server::routes;
-use halcyon_server::state::AppState;
-
-fn test_config(auth_mode: AuthMode, session_secret: &str) -> Config {
-    Config {
-        database_url: "postgres://halcyon:halcyon@127.0.0.1:5432/halcyon".into(),
-        bind_addr: "127.0.0.1:8080".parse().unwrap(),
-        auth_mode,
-        trusted_proxy_cidrs: vec!["10.0.0.0/8".parse().unwrap()],
-        trusted_proxy_secret: Some("proxy-secret".into()),
-        session_secret: session_secret.into(),
-        cookie_secure: false,
-        cors_origins: vec!["https://halcyon.example.com".into()],
-        log_level: "info".into(),
-        log_format: "pretty".into(),
-        oidc_issuer: Some("https://auth.example.com/application/o/halcyon".into()),
-        oidc_client_id: Some("halcyon".into()),
-        oidc_client_secret: Some("client-secret".into()),
-        oidc_redirect_url: Some("https://halcyon.example.com/api/v1/auth/oidc/callback".into()),
-        k8s_namespace: "halcyon-games".into(),
-        templates_dir: PathBuf::from("./templates"),
-        default_storage_class: "longhorn".into(),
-    }
-}
-
-fn lazy_router(auth_mode: AuthMode) -> axum::Router {
-    let cfg = test_config(auth_mode, "strong-production-secret-key-32-chars!");
+/// The production stack (Kronos middleware + auth + Halcyon routes) with a lazy, unused pool.
+fn app(cfg: Config) -> axum::Router {
     let db = PgPoolOptions::new()
-        .connect_lazy("postgres://halcyon:halcyon@127.0.0.1:5432/halcyon")
+        .connect_lazy("postgres://halcyon:halcyon@127.0.0.1:1/halcyon")
         .unwrap();
-    let mut registry = DriverRegistry::new();
-    registry.register(Arc::new(K8sPodDriver::new("halcyon-games".into())));
-    let state = AppState {
-        db,
-        cookie_key: cfg.cookie_key(),
-        config: cfg,
-        drivers: Arc::new(registry),
-        http: reqwest::Client::new(),
-        prom_handle: None,
-        rate_limits: Arc::new(Mutex::new(HashMap::new())),
-    };
-    routes::build_router(state)
+    let mut drivers = DriverRegistry::new();
+    drivers.register(Arc::new(K8sPodDriver::new("halcyon-games".into())));
+    let auth = kronos_auth::Auth::builder(cfg.auth.clone(), &cfg.server)
+        .build()
+        .unwrap();
+    let server = kronos_http::Server::new(cfg.server.clone());
+    server.app(auth.install(router(AppState::new(db, Arc::new(cfg), drivers))))
 }
 
-#[test]
-fn non_dev_config_rejects_default_or_short_secret() {
-    let default_cfg = test_config(
-        AuthMode::Outpost,
-        "halcyon-change-me-in-production-32-bytes-minimum",
-    );
-    assert!(default_cfg.validate().is_err());
-
-    let short_cfg = test_config(AuthMode::Outpost, "too-short");
-    assert!(short_cfg.validate().is_err());
-
-    let dev_cfg = test_config(
-        AuthMode::Dev,
-        "halcyon-change-me-in-production-32-bytes-minimum",
-    );
-    assert!(dev_cfg.validate().is_ok());
-
-    let valid_cfg = test_config(AuthMode::Outpost, "a-very-long-and-random-secret-key");
-    assert!(valid_cfg.validate().is_ok());
+fn forward_auth_config() -> Config {
+    let mut cfg = Config::default();
+    cfg.auth.forward_auth.enabled = true;
+    cfg.auth.forward_auth.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()];
+    cfg
 }
 
-#[test]
-fn aead_oidc_tx_and_hmac_session_roundtrip() {
-    let key = test_config(AuthMode::Oidc, "0123456789abcdef0123456789abcdef").cookie_key();
-    let payload = OidcTxPayload {
-        state: "state-1".into(),
-        nonce: "nonce-1".into(),
-        pkce_verifier: "verifier-1".into(),
-        exp: chrono::Utc::now().timestamp() + 300,
-    };
-    let sealed = seal_json(&key, &payload).unwrap();
-    let opened: OidcTxPayload = open_json(&key, &sealed).unwrap();
-    assert_eq!(opened.state, "state-1");
-    assert_eq!(opened.pkce_verifier, "verifier-1");
-
-    let uid = uuid::Uuid::new_v4();
-    let cookie = sign_session_cookie(uid, "0123456789abcdef0123456789abcdef", 3600).unwrap();
-    let verified = verify_session_cookie(&cookie, "0123456789abcdef0123456789abcdef")
-        .unwrap()
+fn request(uri: &str, peer: [u8; 4]) -> Request<Body> {
+    let mut req = Request::get(uri)
+        .header("x-authentik-uid", "u-1")
+        .header("x-authentik-username", "mallory")
+        .header("x-authentik-groups", "halcyon-admins")
+        .body(Body::empty())
         .unwrap();
-    assert_eq!(verified.user_id, uid);
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from((peer, 4000))));
+    req
 }
 
 #[tokio::test]
-async fn unauthenticated_routes_return_flat_error_and_security_headers() {
-    let app = lazy_router(AuthMode::Outpost);
-
-    let health = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/healthz")
-                .body(Body::empty())
-                .unwrap(),
-        )
+async fn identity_headers_from_untrusted_peer_are_rejected_as_problem_json() {
+    let resp = app(forward_auth_config())
+        .oneshot(request("/api/v1/servers", [192, 168, 1, 50]))
         .await
         .unwrap();
-    assert_eq!(health.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
-        health
-            .headers()
-            .get(header::X_CONTENT_TYPE_OPTIONS)
-            .unwrap(),
-        "nosniff"
+        resp.headers()[header::CONTENT_TYPE],
+        "application/problem+json"
     );
-    assert_eq!(
-        health.headers().get(header::X_FRAME_OPTIONS).unwrap(),
-        "DENY"
-    );
-
-    let unauth = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/servers")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
     let body: Value =
-        serde_json::from_slice(&to_bytes(unauth.into_body(), 1024 * 16).await.unwrap()).unwrap();
-    assert_eq!(body["error"], "unauthorized");
-    assert!(body["message"].is_string());
+        serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(body["code"], "unauthenticated");
+}
 
-    // Logout without Origin/Referer must be rejected as cross-origin CSRF
-    let csrf_logout = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/logout")
-                .header(header::HOST, "halcyon.example.com")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(csrf_logout.status(), StatusCode::FORBIDDEN);
+#[tokio::test]
+async fn every_domain_route_requires_authentication() {
+    let app = app(forward_auth_config());
+    for uri in [
+        "/api/v1/access",
+        "/api/v1/nodes",
+        "/api/v1/templates",
+        "/api/v1/servers",
+        "/api/v1/rbac/roles",
+    ] {
+        let mut req = Request::get(uri).body(Body::empty()).unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 5], 4000))));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
 
-    let ok_logout = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/logout")
-                .header(header::HOST, "halcyon.example.com")
-                .header(header::ORIGIN, "https://halcyon.example.com")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+#[tokio::test]
+async fn platform_auth_endpoints_are_mounted() {
+    let mut req = Request::get("/api/v1/auth/config")
+        .body(Body::empty())
         .unwrap();
-    assert_eq!(ok_logout.status(), StatusCode::OK);
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 4000))));
+    let resp = app(forward_auth_config()).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 }

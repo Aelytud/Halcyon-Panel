@@ -1,29 +1,45 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use halcyon_core::Config;
 use halcyon_runtime::DriverRegistry;
-use metrics_exporter_prometheus::PrometheusHandle;
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 
-use crate::config::Config;
+use crate::actor::ActorCache;
 
+/// Shared state of all handlers (cheap to clone).
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
-    pub config: Config,
+    pub config: Arc<Config>,
     pub drivers: Arc<DriverRegistry>,
-    pub http: reqwest::Client,
-    pub cookie_key: [u8; 32],
-    pub prom_handle: Option<PrometheusHandle>,
-    pub rate_limits: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
+    pub actors: ActorCache,
+    rate_limits: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
+}
+
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppState").finish_non_exhaustive()
+    }
 }
 
 impl AppState {
+    pub fn new(db: PgPool, config: Arc<Config>, drivers: DriverRegistry) -> Self {
+        Self {
+            db,
+            config,
+            drivers: Arc::new(drivers),
+            actors: ActorCache::default(),
+            rate_limits: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Sliding one-minute window per `key`; `false` when the limit is reached.
     pub async fn check_rate_limit(&self, key: &str, max_per_min: usize) -> bool {
         let now = Instant::now();
-        let window = std::time::Duration::from_secs(60);
+        let window = Duration::from_secs(60);
         let mut map = self.rate_limits.lock().await;
         if map.len() > 1024 {
             map.retain(|_, hits| hits.iter().any(|t| now.duration_since(*t) < window));

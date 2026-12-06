@@ -1,0 +1,420 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GameTemplate",
+  "type": "object",
+  "properties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/TemplateMetadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/TemplateSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "$defs": {
+    "ConfigFileSpec": {
+      "type": "object",
+      "properties": {
+        "find": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "parser": {
+          "type": "string",
+          "default": "properties"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "ImageSpec": {
+      "type": "object",
+      "properties": {
+        "alternatives": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "default"
+      ]
+    },
+    "InstallSpec": {
+      "type": "object",
+      "properties": {
+        "entrypoint": {
+          "type": "string",
+          "default": "bash"
+        },
+        "image": {
+          "type": "string"
+        },
+        "script": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "image",
+        "script"
+      ]
+    },
+    "ModsSpec": {
+      "type": "object",
+      "properties": {
+        "providers": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "PortExposure": {
+      "type": "string",
+      "enum": [
+        "loadbalancer",
+        "nodeport",
+        "hostport",
+        "internal"
+      ]
+    },
+    "PortProtocol": {
+      "type": "string",
+      "enum": [
+        "TCP",
+        "UDP"
+      ]
+    },
+    "QuerySpec": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "default": "none"
+        }
+      }
+    },
+    "ResourcePair": {
+      "type": "object",
+      "properties": {
+        "cpu": {
+          "type": "string"
+        },
+        "memory": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cpu",
+        "memory"
+      ]
+    },
+    "RuntimeKind": {
+      "type": "string",
+      "enum": [
+        "k8s-pod",
+        "kubevirt",
+        "proxmox"
+      ]
+    },
+    "SchedulingMode": {
+      "type": "string",
+      "enum": [
+        "preferred",
+        "pinned"
+      ]
+    },
+    "StartupSpec": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "doneMarker": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "stop": {
+          "$ref": "#/$defs/StopSpec",
+          "default": {
+            "command": "",
+            "method": "",
+            "timeoutSeconds": 0
+          }
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
+    "StopSpec": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "default": ""
+        },
+        "method": {
+          "type": "string",
+          "default": "signal"
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "minimum": 0
+        }
+      }
+    },
+    "StorageSpec": {
+      "type": "object",
+      "properties": {
+        "mountPath": {
+          "type": "string",
+          "default": "/home/container"
+        },
+        "sizeGi": {
+          "type": "integer",
+          "format": "int32",
+          "default": 20
+        },
+        "storageClass": {
+          "type": "string",
+          "default": "longhorn-game-fast"
+        }
+      }
+    },
+    "TemplateMetadata": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "default": "game"
+        },
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "default": "native"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "TemplatePort": {
+      "type": "object",
+      "properties": {
+        "exposure": {
+          "$ref": "#/$defs/PortExposure",
+          "default": "loadbalancer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "protocol": {
+          "$ref": "#/$defs/PortProtocol"
+        }
+      },
+      "required": [
+        "name",
+        "port",
+        "protocol"
+      ]
+    },
+    "TemplateResources": {
+      "type": "object",
+      "properties": {
+        "limits": {
+          "$ref": "#/$defs/ResourcePair",
+          "default": {
+            "cpu": "4000m",
+            "memory": "4Gi"
+          }
+        },
+        "requests": {
+          "$ref": "#/$defs/ResourcePair",
+          "default": {
+            "cpu": "1000m",
+            "memory": "2Gi"
+          }
+        }
+      }
+    },
+    "TemplateScheduling": {
+      "type": "object",
+      "properties": {
+        "defaultMode": {
+          "$ref": "#/$defs/SchedulingMode",
+          "default": "preferred"
+        },
+        "nodeSelectorLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        }
+      }
+    },
+    "TemplateSpec": {
+      "type": "object",
+      "properties": {
+        "configFiles": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ConfigFileSpec"
+          }
+        },
+        "image": {
+          "$ref": "#/$defs/ImageSpec"
+        },
+        "install": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstallSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mods": {
+          "$ref": "#/$defs/ModsSpec",
+          "default": {
+            "providers": []
+          }
+        },
+        "ports": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TemplatePort"
+          }
+        },
+        "query": {
+          "$ref": "#/$defs/QuerySpec",
+          "default": {
+            "protocol": ""
+          }
+        },
+        "resources": {
+          "$ref": "#/$defs/TemplateResources",
+          "default": {
+            "limits": {
+              "cpu": "4000m",
+              "memory": "4Gi"
+            },
+            "requests": {
+              "cpu": "1000m",
+              "memory": "2Gi"
+            }
+          }
+        },
+        "runtime": {
+          "$ref": "#/$defs/RuntimeKind"
+        },
+        "scheduling": {
+          "$ref": "#/$defs/TemplateScheduling",
+          "default": {
+            "defaultMode": "preferred",
+            "nodeSelectorLabels": {}
+          }
+        },
+        "startup": {
+          "$ref": "#/$defs/StartupSpec"
+        },
+        "storage": {
+          "$ref": "#/$defs/StorageSpec"
+        },
+        "variables": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TemplateVariable"
+          }
+        }
+      },
+      "required": [
+        "runtime",
+        "image",
+        "startup",
+        "storage"
+      ]
+    },
+    "TemplateVariable": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "type": "string",
+          "default": ""
+        },
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "rules": {
+          "type": "string",
+          "default": ""
+        },
+        "userEditable": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ]
+    }
+  }
+}

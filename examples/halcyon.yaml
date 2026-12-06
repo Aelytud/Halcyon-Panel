@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=../docs/halcyon.schema.json
+# Production: Authentik OIDC.
+# Secrets (environment): HALCYON_DATABASE__URL, HALCYON_AUTH__SESSION__SECRET,
+#                        HALCYON_AUTH__OIDC__CLIENT_SECRET
+
+server:
+  public_url: "https://halcyon.example.com"
+  trusted_proxies: ["10.42.0.0/16"]
+
+auth:
+  oidc:
+    enabled: true
+    issuer_url: "https://auth.example.com/application/o/halcyon/"
+    client_id: halcyon
+
+kubernetes:
+  namespace: halcyon-games
+  default_storage_class: longhorn-game-fast
+
+templates:
+  dir: /usr/share/halcyon/templates

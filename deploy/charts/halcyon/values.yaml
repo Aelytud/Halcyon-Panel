@@ -1,90 +1,109 @@
+# Halcyon Helm values. Structure is identical across Kronos apps (KronosUI/docs/platform/delivery.md).
+
 nameOverride: ""
 fullnameOverride: ""
 
-images:
-  backend:
-    repository: ghcr.io/aelytud/halcyon
-    tag: ""
-    pullPolicy: IfNotPresent
-  web:
-    repository: ghcr.io/aelytud/halcyon-web
-    tag: ""
-    pullPolicy: IfNotPresent
-  imagePullSecrets: []
+image:
+  repository: ghcr.io/aelytud/halcyon
+  tag: "" # defaults to Chart.appVersion
+  pullPolicy: IfNotPresent
+webImage:
+  repository: ghcr.io/aelytud/halcyon-web
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Rendered verbatim to /etc/halcyon/halcyon.yaml (snake_case, see docs/configuration.md
+# and docs/halcyon.schema.json). Keep secrets out of here – use `secrets`.
+config:
+  server:
+    public_url: "https://halcyon.example.com"
+  auth:
+    oidc:
+      enabled: true
+      issuer_url: "https://auth.example.com/application/o/halcyon/"
+      client_id: halcyon
+  kubernetes:
+    namespace: halcyon-games
+    default_storage_class: longhorn-game-fast
+  # Built-in templates shipped in the image. For your own, mount a ConfigMap via
+  # server.extraVolumes/extraVolumeMounts and point templates.dir at it.
+  templates:
+    dir: /usr/share/halcyon/templates
+
+secrets:
+  # Secret whose keys are environment variables, e.g.
+  #   HALCYON_DATABASE__URL, HALCYON_AUTH__SESSION__SECRET, HALCYON_AUTH__OIDC__CLIENT_SECRET,
+  #   HALCYON_AUTH__FORWARD_AUTH__SHARED_SECRET
+  existingSecret: ""
+  # Inline secrets (the chart creates a Secret). Development only.
+  values: {}
+
+# The database URL from the CloudNativePG app secret (examples/kubernetes/cnpg-postgres.yaml).
+extraEnv:
+  - name: HALCYON_DATABASE__URL
+    valueFrom:
+      secretKeyRef: { name: halcyon-db-app, key: uri }
 
 server:
   replicas: 1
-  port: 8080
-  corsOrigins: []
   resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
   nodeSelector: {}
   tolerations: []
+  affinity: {}
+  # Deployment strategy, e.g. `{ type: Recreate }` for a ReadWriteOnce volume. Empty = RollingUpdate.
+  strategy: {}
+  # Additional volumes, e.g. a ConfigMap with data files referenced from `config`.
+  extraVolumes: []
+  extraVolumeMounts: []
 
 web:
-  replicas: 1
-  port: 3000
+  replicas: 2
   resources:
-    requests:
-      cpu: 25m
-      memory: 64Mi
-    limits:
-      cpu: 250m
-      memory: 256Mi
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
   nodeSelector: {}
   tolerations: []
+  affinity: {}
 
-logging:
-  level: info
-  format: json
-
-halcyon:
-  gamesNamespace: halcyon-games
-  defaultStorageClass: longhorn-game-fast
-  databaseUrl: ""
-  databaseUrlSecretName: halcyon-db-app
-  databaseUrlSecretKey: uri
-  customTemplates: {}
-
-auth:
-  mode: both # outpost | oidc | both | dev
-  existingSecret: ""
-  sessionSecret: ""
-  cookieSecure: true
-  trustedProxyCidrs: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1/32"
-  trustedProxySecret: ""
-  oidc:
-    issuer: ""
-    clientId: ""
-    clientSecret: ""
-    redirectUrl: ""
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # Mount a token only when the app talks to the Kubernetes API (then add RBAC).
+  automountToken: true # Halcyon manages workloads through the Kubernetes API (templates/rbac.yaml)
 
 ingress:
   enabled: false
   className: ""
-  host: halcyon.example.com
   annotations: {}
+  host: halcyon.example.com
   tls: []
 
 gatewayApi:
   enabled: false
-  host: halcyon.example.com
   parentRefs: []
+  host: halcyon.example.com
 
 networkPolicy:
   enabled: false
+  # Where the ingress controller / gateway runs.
   ingressNamespaceSelector: {}
   ingressPodSelector: {}
-  allowKubeApiEgress: true
+  # Namespace running Prometheus (admin port 9090).
+  monitoringNamespaceSelector: {}
+  # App specific egress (external APIs, identity provider, …).
+  # Kubernetes API, Proxmox, game image registries.
+  extraEgress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.0.0/16, 100.100.100.200/32, 127.0.0.0/8]
 
 metrics:
   serviceMonitor:
     enabled: false
     interval: 30s
-    scrapeTimeout: 10s
     labels: {}

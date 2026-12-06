@@ -1,35 +1,55 @@
 # Halcyon Panel
 
-Kubernetes-native game server and virtual machine control plane written in **Rust** (`axum`, `kube-rs`, `sqlx`), **SvelteKit 2** (`@aelytud/kronos-ui`), and **YAML**, backed by **PostgreSQL 17** and **Authentik**.
+Kubernetes-native game server and virtual machine control plane: game templates in YAML
+(Pterodactyl eggs importable), user and group ownership with database RBAC mapped from Authentik
+groups, web console and file manager.
 
 ## Architecture
 
-| Component | Path | Responsibility |
-| --- | --- | --- |
-| **Domain & Templates** | `crates/halcyon-core` | `GameTemplate` YAML schema + JSON Schema export, Pterodactyl egg converter, RBAC evaluation |
-| **Workload Drivers** | `crates/halcyon-runtime` | `K8sPodDriver` (`kube 5.2`: PVC, Services, StatefulSet, WebSocket console, argv-safe exec file manager) + `KubeVirtDriver` / `ProxmoxDriver` stubs |
-| **Control Plane & CLI** | `crates/halcyon-server` | `halcyon` binary (`serve`, `validate-config`, `schema`), REST + WebSocket API, `/healthz`, `/readyz`, `/metrics`, fail-closed Outpost + stateless AEAD PKCE OIDC |
-| **Web Console** | `web/` | SvelteKit 2 + Svelte 5 static SPA using `@aelytud/kronos-ui` (`KronosShell`, `ThemePicker`, `CommandMenu`, `ShortcutHelp`, `ConfirmDialog`, WebSocket console & file editor) |
+Built on the [Kronos platform](https://github.com/Aelytud/KronosUI/tree/main/docs/platform):
+Rust (axum, kube-rs, sqlx/PostgreSQL) with the shared `kronos-*` crates for HTTP, auth (Authentik
+OIDC, Authentik proxy outpost, local accounts), config and telemetry; SvelteKit SPA with
+`@aelytud/kronos-ui`. Details in [docs/architecture.md](docs/architecture.md).
 
-## Quick Start
-
-```bash
-# Validate templates & run backend (PostgreSQL required via HALCYON_DATABASE_URL)
-cargo run --bin halcyon -- validate-config --templates-dir ./templates
-cargo run --bin halcyon -- serve
-
-# Run SvelteKit 2 console (proxies /api -> 127.0.0.1:8080)
-cd web && npm install && npm run dev
+```text
+crates/halcyon-core      config, game templates, Pterodactyl import, RBAC
+crates/halcyon-runtime   workload drivers (k8s pod, KubeVirt, Proxmox)
+crates/halcyon-server    /api/v1 (REST + console WebSocket)
+crates/halcyon-cli       the `halcyon` binary
+migrations/              PostgreSQL schema
+web/                     SvelteKit SPA
+deploy/charts/halcyon    Helm chart        deploy/compose   local Postgres
+examples/                halcyon*.yaml, game templates, Kubernetes manifests
 ```
 
-## Containers & Helm
+## Quick start
 
-- Root `Dockerfile` builds distroless `halcyon`; `web/Dockerfile` builds the static SPA served by `nginx-unprivileged`.
-- Least-privilege Helm chart lives in [`deploy/charts/halcyon`](deploy/charts/halcyon) (read-only `ClusterRole` for `nodes` + namespaced `Role` scoped to `halcyon.gamesNamespace`), supporting Ingress, Gateway API `HTTPRoute`, `NetworkPolicy`, and Prometheus `ServiceMonitor`.
+```bash
+docker compose -f deploy/compose/postgres.yaml up -d
+cargo run --bin halcyon -- serve --config examples/halcyon.dev.yaml
+(cd web && npm install && npm run dev)   # http://localhost:5173
+```
+
+See [docs/development.md](docs/development.md).
+
+## Configuration
+
+One file, `halcyon.yaml` (snake_case, schema in [docs/halcyon.schema.json](docs/halcyon.schema.json)),
+secrets via `HALCYON_<SECTION>__<KEY>` environment variables. See [docs/configuration.md](docs/configuration.md).
+
+## Deployment
+
+Helm chart `oci://ghcr.io/aelytud/charts/halcyon`; images `ghcr.io/aelytud/halcyon` and
+`ghcr.io/aelytud/halcyon-web`. See [docs/deployment.md](docs/deployment.md).
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Local Development](docs/local-dev.md)
-- [Authentik SSO Setup](docs/authentik-setup.md)
-- [GameTemplate JSON Schema](docs/halcyon.schema.json)
+- [Architecture](docs/architecture.md) – components, database, RBAC, drivers, HTTP API, roadmap
+- [Configuration](docs/configuration.md) – `halcyon.yaml`, secrets, migration from the env format
+- [Deployment](docs/deployment.md) – Helm, CloudNativePG, Authentik
+- [Development](docs/development.md) – local setup, checks
+- [Game template schema](docs/game-template.schema.json)
+
+## License
+
+Apache-2.0

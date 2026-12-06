@@ -1,420 +1,679 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "GameTemplate",
+  "title": "Config",
+  "description": "Root configuration (`halcyon.yaml`). See `docs/configuration.md`.",
   "type": "object",
   "properties": {
-    "apiVersion": {
-      "type": "string"
+    "auth": {
+      "$ref": "#/$defs/AuthConfig",
+      "default": {
+        "dev": {
+          "enabled": false,
+          "groups": [
+            "admins"
+          ],
+          "username": "dev"
+        },
+        "forward_auth": {
+          "enabled": false,
+          "headers": {
+            "email": "x-authentik-email",
+            "groups": "x-authentik-groups",
+            "groups_separator": "|",
+            "name": "x-authentik-name",
+            "uid": "x-authentik-uid",
+            "username": "x-authentik-username"
+          },
+          "shared_secret": null,
+          "shared_secret_header": "x-kronos-proxy-secret",
+          "sign_out_url": "/outpost.goauthentik.io/sign_out",
+          "trusted_proxies": []
+        },
+        "local": {
+          "enabled": false,
+          "max_attempts_per_minute": 5,
+          "users": []
+        },
+        "oidc": {
+          "client_id": "",
+          "client_secret": null,
+          "display_name": "Authentik",
+          "enabled": false,
+          "end_session_url": null,
+          "groups_claim": "groups",
+          "issuer_url": null,
+          "keep_tokens": false,
+          "redirect_url": null,
+          "scopes": [
+            "openid",
+            "profile",
+            "email"
+          ]
+        },
+        "roles": {},
+        "session": {
+          "cookie_domain": null,
+          "cookie_name": "session",
+          "max_lifetime_secs": 604800,
+          "secret": null,
+          "secure": true,
+          "ttl_secs": 28800
+        }
+      }
     },
-    "kind": {
-      "type": "string"
+    "database": {
+      "$ref": "#/$defs/DatabaseConfig",
+      "default": {
+        "acquire_timeout_secs": 5,
+        "max_connections": 10,
+        "min_connections": 1,
+        "run_migrations": true,
+        "url": null
+      }
     },
-    "metadata": {
-      "$ref": "#/$defs/TemplateMetadata"
+    "kubernetes": {
+      "$ref": "#/$defs/KubernetesConfig",
+      "default": {
+        "default_storage_class": "longhorn-game-fast",
+        "namespace": "halcyon-games"
+      }
     },
-    "spec": {
-      "$ref": "#/$defs/TemplateSpec"
+    "limits": {
+      "$ref": "#/$defs/LimitsConfig",
+      "default": {
+        "server_creates_per_min": 20
+      }
+    },
+    "server": {
+      "$ref": "#/$defs/ServerConfig",
+      "default": {
+        "admin_bind": "0.0.0.0:9090",
+        "bind": "0.0.0.0:8080",
+        "body_limit_bytes": 2097152,
+        "cors_allowed_origins": [],
+        "public_url": null,
+        "request_timeout_secs": 30,
+        "shutdown_grace_secs": 20,
+        "trusted_proxies": []
+      }
+    },
+    "telemetry": {
+      "$ref": "#/$defs/TelemetryConfig",
+      "default": {
+        "log_format": "auto",
+        "log_level": "info"
+      }
+    },
+    "templates": {
+      "$ref": "#/$defs/TemplatesConfig",
+      "default": {
+        "dir": null
+      }
     }
   },
-  "required": [
-    "apiVersion",
-    "kind",
-    "metadata",
-    "spec"
-  ],
+  "additionalProperties": false,
   "$defs": {
-    "ConfigFileSpec": {
+    "AuthConfig": {
+      "description": "`auth:` section of every application config.\n\nSeveral methods can be enabled at once (e.g. forward auth for browsers behind the Authentik\noutpost **and** local accounts as break-glass). Resolution order per request:\nsession cookie → `Authorization: Bearer` (API tokens, if the app supports them) →\nforward-auth headers → dev user.",
       "type": "object",
       "properties": {
-        "find": {
+        "dev": {
+          "$ref": "#/$defs/DevConfig",
+          "default": {
+            "enabled": false,
+            "groups": [
+              "admins"
+            ],
+            "username": "dev"
+          }
+        },
+        "forward_auth": {
+          "$ref": "#/$defs/ForwardAuthConfig",
+          "default": {
+            "enabled": false,
+            "headers": {
+              "email": "x-authentik-email",
+              "groups": "x-authentik-groups",
+              "groups_separator": "|",
+              "name": "x-authentik-name",
+              "uid": "x-authentik-uid",
+              "username": "x-authentik-username"
+            },
+            "shared_secret": null,
+            "shared_secret_header": "x-kronos-proxy-secret",
+            "sign_out_url": "/outpost.goauthentik.io/sign_out",
+            "trusted_proxies": []
+          }
+        },
+        "local": {
+          "$ref": "#/$defs/LocalConfig",
+          "default": {
+            "enabled": false,
+            "max_attempts_per_minute": 5,
+            "users": []
+          }
+        },
+        "oidc": {
+          "$ref": "#/$defs/OidcConfig",
+          "default": {
+            "client_id": "",
+            "client_secret": null,
+            "display_name": "Authentik",
+            "enabled": false,
+            "end_session_url": null,
+            "groups_claim": "groups",
+            "issuer_url": null,
+            "keep_tokens": false,
+            "redirect_url": null,
+            "scopes": [
+              "openid",
+              "profile",
+              "email"
+            ]
+          }
+        },
+        "roles": {
+          "description": "Application role → identity-provider groups granting it, e.g. `admin: [\"authentik Admins\"]`.",
           "type": "object",
           "additionalProperties": {
-            "type": "string"
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "default": {}
         },
-        "parser": {
-          "type": "string",
-          "default": "properties"
-        },
-        "path": {
-          "type": "string"
+        "session": {
+          "$ref": "#/$defs/SessionConfig",
+          "default": {
+            "cookie_domain": null,
+            "cookie_name": "session",
+            "max_lifetime_secs": 604800,
+            "secret": null,
+            "secure": true,
+            "ttl_secs": 28800
+          }
         }
       },
-      "required": [
-        "path"
-      ]
+      "additionalProperties": false
     },
-    "ImageSpec": {
+    "DatabaseConfig": {
+      "description": "`database:` section of applications with a database.",
       "type": "object",
       "properties": {
-        "alternatives": {
+        "acquire_timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 5,
+          "minimum": 0
+        },
+        "max_connections": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 10,
+          "minimum": 0
+        },
+        "min_connections": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 1,
+          "minimum": 0
+        },
+        "run_migrations": {
+          "description": "Apply pending migrations on startup. Disable when migrations run as a separate job.",
+          "type": "boolean",
+          "default": true
+        },
+        "url": {
+          "description": "`postgres://user:pass@host:5432/db?sslmode=require`. Provide via env\n(`<APP>_DATABASE__URL`), never in the config file.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "DevConfig": {
+      "description": "Fixed identity for local development. Never enable in production.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "groups": {
           "type": "array",
-          "default": [],
+          "default": [
+            "admins"
+          ],
           "items": {
             "type": "string"
           }
         },
-        "default": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "default"
-      ]
-    },
-    "InstallSpec": {
-      "type": "object",
-      "properties": {
-        "entrypoint": {
+        "username": {
           "type": "string",
-          "default": "bash"
-        },
-        "image": {
-          "type": "string"
-        },
-        "script": {
-          "type": "string"
+          "default": "dev"
         }
       },
-      "required": [
-        "image",
-        "script"
-      ]
+      "additionalProperties": false
     },
-    "ModsSpec": {
+    "ForwardAuthConfig": {
+      "description": "Identity headers set by a trusted reverse proxy, e.g. the Authentik proxy outpost\n(`X-authentik-*`) in forward-auth mode.",
       "type": "object",
       "properties": {
-        "providers": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "string"
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "headers": {
+          "$ref": "#/$defs/ForwardAuthHeaders",
+          "default": {
+            "email": "x-authentik-email",
+            "groups": "x-authentik-groups",
+            "groups_separator": "|",
+            "name": "x-authentik-name",
+            "uid": "x-authentik-uid",
+            "username": "x-authentik-username"
           }
-        }
-      }
-    },
-    "PortExposure": {
-      "type": "string",
-      "enum": [
-        "loadbalancer",
-        "nodeport",
-        "hostport",
-        "internal"
-      ]
-    },
-    "PortProtocol": {
-      "type": "string",
-      "enum": [
-        "TCP",
-        "UDP"
-      ]
-    },
-    "QuerySpec": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "type": "string",
-          "default": "none"
-        }
-      }
-    },
-    "ResourcePair": {
-      "type": "object",
-      "properties": {
-        "cpu": {
-          "type": "string"
         },
-        "memory": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "cpu",
-        "memory"
-      ]
-    },
-    "RuntimeKind": {
-      "type": "string",
-      "enum": [
-        "k8s-pod",
-        "kubevirt",
-        "proxmox"
-      ]
-    },
-    "SchedulingMode": {
-      "type": "string",
-      "enum": [
-        "preferred",
-        "pinned"
-      ]
-    },
-    "StartupSpec": {
-      "type": "object",
-      "properties": {
-        "command": {
-          "type": "string"
-        },
-        "doneMarker": {
+        "shared_secret": {
+          "description": "Optional shared secret the proxy must send in `shared_secret_header` (defence in depth).",
           "type": [
             "string",
             "null"
           ],
           "default": null
         },
-        "stop": {
-          "$ref": "#/$defs/StopSpec",
-          "default": {
-            "command": "",
-            "method": "",
-            "timeoutSeconds": 0
-          }
-        }
-      },
-      "required": [
-        "command"
-      ]
-    },
-    "StopSpec": {
-      "type": "object",
-      "properties": {
-        "command": {
+        "shared_secret_header": {
           "type": "string",
-          "default": ""
+          "default": "x-kronos-proxy-secret"
         },
-        "method": {
-          "type": "string",
-          "default": "signal"
+        "sign_out_url": {
+          "description": "Where the frontend sends the user on logout (Authentik: `/outpost.goauthentik.io/sign_out`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "/outpost.goauthentik.io/sign_out"
         },
-        "timeoutSeconds": {
-          "type": "integer",
-          "format": "uint32",
-          "default": 30,
-          "minimum": 0
-        }
-      }
-    },
-    "StorageSpec": {
-      "type": "object",
-      "properties": {
-        "mountPath": {
-          "type": "string",
-          "default": "/home/container"
-        },
-        "sizeGi": {
-          "type": "integer",
-          "format": "int32",
-          "default": 20
-        },
-        "storageClass": {
-          "type": "string",
-          "default": "longhorn-game-fast"
-        }
-      }
-    },
-    "TemplateMetadata": {
-      "type": "object",
-      "properties": {
-        "category": {
-          "type": "string",
-          "default": "game"
-        },
-        "description": {
-          "type": "string",
-          "default": ""
-        },
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string",
-          "default": "native"
-        }
-      },
-      "required": [
-        "id",
-        "name"
-      ]
-    },
-    "TemplatePort": {
-      "type": "object",
-      "properties": {
-        "exposure": {
-          "$ref": "#/$defs/PortExposure",
-          "default": "loadbalancer"
-        },
-        "name": {
-          "type": "string"
-        },
-        "port": {
-          "type": "integer",
-          "format": "int32"
-        },
-        "protocol": {
-          "$ref": "#/$defs/PortProtocol"
-        }
-      },
-      "required": [
-        "name",
-        "port",
-        "protocol"
-      ]
-    },
-    "TemplateResources": {
-      "type": "object",
-      "properties": {
-        "limits": {
-          "$ref": "#/$defs/ResourcePair",
-          "default": {
-            "cpu": "4000m",
-            "memory": "4Gi"
-          }
-        },
-        "requests": {
-          "$ref": "#/$defs/ResourcePair",
-          "default": {
-            "cpu": "1000m",
-            "memory": "2Gi"
-          }
-        }
-      }
-    },
-    "TemplateScheduling": {
-      "type": "object",
-      "properties": {
-        "defaultMode": {
-          "$ref": "#/$defs/SchedulingMode",
-          "default": "preferred"
-        },
-        "nodeSelectorLabels": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {}
-        }
-      }
-    },
-    "TemplateSpec": {
-      "type": "object",
-      "properties": {
-        "configFiles": {
+        "trusted_proxies": {
+          "description": "Only requests whose TCP peer is in one of these networks may assert identity headers.\nRequired (fail-closed) when enabled.",
           "type": "array",
           "default": [],
           "items": {
-            "$ref": "#/$defs/ConfigFileSpec"
+            "type": "string"
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ForwardAuthHeaders": {
+      "description": "Header names (defaults match the Authentik proxy outpost).",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "default": "x-authentik-email"
         },
-        "image": {
-          "$ref": "#/$defs/ImageSpec"
+        "groups": {
+          "type": "string",
+          "default": "x-authentik-groups"
         },
-        "install": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/InstallSpec"
-            },
-            {
-              "type": "null"
-            }
+        "groups_separator": {
+          "description": "Separator of the groups header (Authentik: `|`).",
+          "type": "string",
+          "default": "|"
+        },
+        "name": {
+          "type": "string",
+          "default": "x-authentik-name"
+        },
+        "uid": {
+          "type": "string",
+          "default": "x-authentik-uid"
+        },
+        "username": {
+          "type": "string",
+          "default": "x-authentik-username"
+        }
+      },
+      "additionalProperties": false
+    },
+    "KubernetesConfig": {
+      "description": "Where game servers run.",
+      "type": "object",
+      "properties": {
+        "default_storage_class": {
+          "description": "`StorageClass` used when neither the request nor the template names one.",
+          "type": "string",
+          "default": "longhorn-game-fast"
+        },
+        "namespace": {
+          "description": "Default namespace for game server workloads.",
+          "type": "string",
+          "default": "halcyon-games"
+        }
+      },
+      "additionalProperties": false
+    },
+    "LimitsConfig": {
+      "description": "Per-user request limits.",
+      "type": "object",
+      "properties": {
+        "server_creates_per_min": {
+          "description": "Server creations per user and minute.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 20,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "LocalConfig": {
+      "description": "Built-in username/password accounts (argon2id), for setups without an identity provider or\nas break-glass access.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_attempts_per_minute": {
+          "description": "Failed login attempts allowed per client IP and username per minute.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "users": {
+          "description": "Static accounts from the config file. Apps with a database may provide their own\n`UserStore` instead (then this list is ignored).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LocalUserConfig"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LocalUserConfig": {
+      "description": "A statically configured local account.",
+      "type": "object",
+      "properties": {
+        "display_name": {
+          "type": [
+            "string",
+            "null"
           ],
           "default": null
         },
-        "mods": {
-          "$ref": "#/$defs/ModsSpec",
-          "default": {
-            "providers": []
-          }
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
-        "ports": {
+        "groups": {
           "type": "array",
           "default": [],
           "items": {
-            "$ref": "#/$defs/TemplatePort"
+            "type": "string"
           }
         },
-        "query": {
-          "$ref": "#/$defs/QuerySpec",
-          "default": {
-            "protocol": ""
-          }
+        "password_hash": {
+          "description": "PHC string from `<app> hash-password` (argon2id).",
+          "type": "string"
         },
-        "resources": {
-          "$ref": "#/$defs/TemplateResources",
-          "default": {
-            "limits": {
-              "cpu": "4000m",
-              "memory": "4Gi"
-            },
-            "requests": {
-              "cpu": "1000m",
-              "memory": "2Gi"
-            }
-          }
-        },
-        "runtime": {
-          "$ref": "#/$defs/RuntimeKind"
-        },
-        "scheduling": {
-          "$ref": "#/$defs/TemplateScheduling",
-          "default": {
-            "defaultMode": "preferred",
-            "nodeSelectorLabels": {}
-          }
-        },
-        "startup": {
-          "$ref": "#/$defs/StartupSpec"
-        },
-        "storage": {
-          "$ref": "#/$defs/StorageSpec"
-        },
-        "variables": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/TemplateVariable"
-          }
+        "username": {
+          "type": "string"
         }
       },
+      "additionalProperties": false,
       "required": [
-        "runtime",
-        "image",
-        "startup",
-        "storage"
+        "username",
+        "password_hash"
       ]
     },
-    "TemplateVariable": {
+    "LogFormat": {
+      "description": "Output format of log lines.",
+      "oneOf": [
+        {
+          "description": "`pretty` when stdout is a terminal, `json` otherwise (containers).",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Human readable, colored output.",
+          "type": "string",
+          "const": "pretty"
+        },
+        {
+          "description": "One JSON object per line (for Loki / Elastic / Vector).",
+          "type": "string",
+          "const": "json"
+        }
+      ]
+    },
+    "OidcConfig": {
+      "description": "`OpenID` Connect (Authorization Code + PKCE), e.g. an Authentik OAuth2/OIDC provider.",
       "type": "object",
       "properties": {
-        "default": {
+        "client_id": {
           "type": "string",
           "default": ""
         },
-        "description": {
+        "client_secret": {
+          "description": "Confidential client secret (via env). Omit for public clients.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "display_name": {
+          "description": "Label of the login button.",
           "type": "string",
-          "default": ""
+          "default": "Authentik"
         },
-        "key": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "rules": {
-          "type": "string",
-          "default": ""
-        },
-        "userEditable": {
+        "enabled": {
           "type": "boolean",
-          "default": true
+          "default": false
+        },
+        "end_session_url": {
+          "description": "RP-initiated logout endpoint; the frontend is redirected there after logout.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "default": null
+        },
+        "groups_claim": {
+          "description": "Claim holding the user's groups (Authentik: `groups`).",
+          "type": "string",
+          "default": "groups"
+        },
+        "issuer_url": {
+          "description": "Issuer URL, e.g. `https://auth.example.com/application/o/<slug>/`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "default": null
+        },
+        "keep_tokens": {
+          "description": "Keep access/refresh tokens in the session so the app can call the `IdP` API on behalf of\nthe user (tokens are refreshed automatically). Increases cookie size.",
+          "type": "boolean",
+          "default": false
+        },
+        "redirect_url": {
+          "description": "Defaults to `<server.public_url>/api/v1/auth/oidc/callback`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "default": null
+        },
+        "scopes": {
+          "type": "array",
+          "default": [
+            "openid",
+            "profile",
+            "email"
+          ],
+          "items": {
+            "type": "string"
+          }
         }
       },
-      "required": [
-        "key",
-        "label"
-      ]
+      "additionalProperties": false
+    },
+    "ServerConfig": {
+      "description": "`server:` section of every application config.",
+      "type": "object",
+      "properties": {
+        "admin_bind": {
+          "description": "Internal admin listener: `/healthz`, `/readyz`, `/metrics`. Never expose it via Ingress.",
+          "type": "string",
+          "default": "0.0.0.0:9090"
+        },
+        "bind": {
+          "description": "Public API listener.",
+          "type": "string",
+          "default": "0.0.0.0:8080"
+        },
+        "body_limit_bytes": {
+          "description": "Maximum request body size in bytes.",
+          "type": "integer",
+          "format": "uint",
+          "default": 2097152,
+          "minimum": 0
+        },
+        "cors_allowed_origins": {
+          "description": "Origins allowed to call the API cross-origin. Empty = CORS disabled (recommended: serve\nSPA and API from the same origin).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "public_url": {
+          "description": "External base URL of the application (e.g. `https://autoland.example.com`). Used for\nOIDC redirect defaults and the same-origin check of cookie-authenticated requests.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "default": null
+        },
+        "request_timeout_secs": {
+          "description": "Maximum time to produce a response (streaming bodies like SSE/WebSocket are not limited).",
+          "type": "integer",
+          "format": "uint64",
+          "default": 30,
+          "minimum": 0
+        },
+        "shutdown_grace_secs": {
+          "description": "Grace period for in-flight requests after SIGTERM.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 20,
+          "minimum": 0
+        },
+        "trusted_proxies": {
+          "description": "Reverse proxies whose `X-Forwarded-For` is trusted to determine the client IP.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionConfig": {
+      "description": "Encrypted, stateless session cookie (used by `oidc` and `local`).",
+      "type": "object",
+      "properties": {
+        "cookie_domain": {
+          "description": "Cookie `Domain` attribute. Leave empty (host-only cookie) unless sessions must be shared\nacross sub-domains.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "cookie_name": {
+          "description": "Cookie name. Gets the `__Host-` prefix automatically when `secure` and no `domain`.",
+          "type": "string",
+          "default": "session"
+        },
+        "max_lifetime_secs": {
+          "description": "Absolute lifetime after login regardless of activity.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 604800,
+          "minimum": 0
+        },
+        "secret": {
+          "description": "Secret (≥ 32 chars) the cookie encryption key is derived from. Provide via env, e.g.\n`<APP>_AUTH__SESSION__SECRET`; generate with `openssl rand -base64 48`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "secure": {
+          "description": "`Secure` cookie attribute. Only disable for plain-http local development.",
+          "type": "boolean",
+          "default": true
+        },
+        "ttl_secs": {
+          "description": "Idle timeout: the session is renewed on activity once half of it has elapsed.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 28800,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "TelemetryConfig": {
+      "description": "`telemetry:` section of every application config.",
+      "type": "object",
+      "properties": {
+        "log_format": {
+          "description": "Log output format.",
+          "$ref": "#/$defs/LogFormat",
+          "default": "auto"
+        },
+        "log_level": {
+          "description": "Default log filter directive (`RUST_LOG` takes precedence), e.g. `info` or `info,sqlx=warn`.",
+          "type": "string",
+          "default": "info"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TemplatesConfig": {
+      "description": "Built-in game templates.",
+      "type": "object",
+      "properties": {
+        "dir": {
+          "description": "Directory with `*.yaml` game templates, upserted into the database on startup\n(the image ships them in `/usr/share/halcyon/templates`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

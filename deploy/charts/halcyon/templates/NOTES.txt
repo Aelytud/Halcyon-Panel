@@ -1,11 +1,8 @@
-Halcyon has been deployed to namespace {{ .Release.Namespace }}.
+{{ .Chart.Name }} {{ .Chart.AppVersion }} deployed to namespace {{ .Release.Namespace }}.
 
-Services:
-  - Server API: {{ include "halcyon.fullname" . }}-server:{{ .Values.server.port }}
-  - Web UI:     {{ include "halcyon.fullname" . }}-web:{{ .Values.web.port }}
+  URL:     {{ dig "server" "public_url" "(config.server.public_url not set)" .Values.config }}
+  Config:  ConfigMap {{ include "app.fullname" . }}-config → /etc/{{ .Chart.Name }}/{{ .Chart.Name }}.yaml
+  Secrets: {{ if include "app.hasSecret" . }}Secret {{ include "app.secretName" . }} (env){{ else }}none – set secrets.existingSecret{{ end }}
 
-Workloads namespace managed via namespaced Role: {{ .Values.halcyon.gamesNamespace }}
-{{- if .Values.ingress.enabled }}
-
-Ingress URL: https://{{ .Values.ingress.host }}
-{{- end }}
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "app.fullname" . }}-server
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "app.fullname" . }}-server

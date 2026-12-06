@@ -9,7 +9,7 @@
     Table,
     type TableColumn
   } from '@aelytud/kronos-ui';
-  import { apiFetch } from '$lib/api/halcyon.js';
+  import { api } from '$lib/api/client.js';
   import type { ClusterNode, NodesResponse } from '$lib/types/halcyon.js';
 
   type NodeRow = ClusterNode & Record<string, unknown>;
@@ -21,8 +21,8 @@
 
   async function loadNodes(): Promise<void> {
     try {
-      const res = await apiFetch<NodesResponse>('/api/v1/nodes');
-      connected = res.cluster_connected;
+      const res = await api.get<NodesResponse>('/nodes');
+      connected = res.clusterConnected;
       infoMessage = res.message || null;
       nodes = res.nodes;
       if (!selectedName && res.nodes[0]) {
@@ -44,14 +44,14 @@
   const columns: TableColumn<NodeRow>[] = [
     { key: 'name', label: 'Node', mono: true, sortable: true, render: nameCell },
     { key: 'roles', label: 'Roles', mono: true, text: (r) => r.roles.join(', ') || 'worker' },
-    { key: 'cpu_capacity', label: 'CPU', mono: true },
-    { key: 'memory_capacity', label: 'Memory', mono: true },
+    { key: 'cpuCapacity', label: 'CPU', mono: true },
+    { key: 'memoryCapacity', label: 'Memory', mono: true },
     {
-      key: 'kubelet_version',
+      key: 'kubeletVersion',
       label: 'Kubelet',
       mono: true,
       muted: true,
-      text: (r) => r.kubelet_version || '–'
+      text: (r) => r.kubeletVersion || '–'
     },
     { key: 'ready', label: 'State', render: stateCell }
   ];
@@ -112,7 +112,7 @@
   </div>
 
   {#if selected}
-    <Inspector title={selected.name} subtitle={selected.os_image || 'Kubernetes node'}>
+    <Inspector title={selected.name} subtitle={selected.osImage || 'Kubernetes node'}>
       {#snippet status()}
         <Status tone={selected.ready ? 'success' : 'danger'}>
           {selected.ready ? 'Ready' : 'NotReady'}

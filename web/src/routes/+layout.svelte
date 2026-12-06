@@ -8,7 +8,6 @@
     KronosShell,
     Status,
     UserRow,
-    pushToast,
     registerHotkey,
     type AelytudAppEntry,
     type AelytudPrincipal,
@@ -16,14 +15,12 @@
     type NavGroupDef,
     type StatusLineSegment
   } from '@aelytud/kronos-ui';
-  import { logout } from '$lib/api/halcyon.js';
   import {
-    clearMeState,
+    getAccess,
     getClusterAlert,
     getClusterSummary,
-    getMeState,
-    isOidcEnabled,
-    loadShellState
+    loadShellState,
+    session
   } from '$lib/state/session.svelte.js';
 
   interface Props {
@@ -32,8 +29,11 @@
 
   let { children }: Props = $props();
 
+  const onLogin = $derived(page.url.pathname.startsWith('/login'));
+
+  // Anonymous users are redirected to /login by the API client (401 handler).
   $effect(() => {
-    void loadShellState();
+    if (!onLogin) void loadShellState();
   });
 
   $effect(() => {
@@ -61,8 +61,7 @@
     };
   });
 
-  const me = $derived(getMeState());
-  const oidcEnabled = $derived(isOidcEnabled());
+  const access = $derived(getAccess());
   const clusterSummary = $derived(getClusterSummary());
   const clusterAlert = $derived(getClusterAlert());
   const currentPath = $derived(page.url.pathname);
@@ -74,15 +73,10 @@
     { id: 'homemanager', name: 'Homemanager', href: '#homemanager', icon: 'activity', description: 'Smart home' }
   ];
 
+  // Admin in Halcyon = the `admin.rbac` permission from the database role mappings.
   const shellPrincipal = $derived<AelytudPrincipal | null>(
-    me
-      ? {
-          uid: me.user_id,
-          username: me.username,
-          email: me.email ?? undefined,
-          groups: me.group_names,
-          isAdmin: me.is_admin
-        }
+    session.shellPrincipal
+      ? { ...session.shellPrincipal, isAdmin: access?.isAdmin ?? false }
       : null
   );
 
@@ -180,72 +174,51 @@
       text: clusterSummary,
       tone: clusterSummary.includes('offline') ? 'warning' : 'success'
     });
-    if (me) {
-      segs.push({ text: me.username });
+    if (session.user) {
+      segs.push({ text: session.user.username });
     }
     return segs;
   });
-
-  async function handleLogout(): Promise<void> {
-    try {
-      await logout();
-      clearMeState();
-      pushToast({ title: 'Signed out', tone: 'info' });
-      window.location.reload();
-    } catch (err) {
-      pushToast({
-        title: 'Sign out failed',
-        description: err instanceof Error ? err.message : 'Unable to clear session',
-        tone: 'danger'
-      });
-    }
-  }
 </script>
 
-<KronosShell
-  appId="halcyon"
-  appName="halcyon"
-  appSub="k8s"
-  {apps}
-  {navGroups}
-  {commandGroups}
-  principal={shellPrincipal}
-  settingsHref="/access"
-  {statusLeft}
-  {statusRight}
->
-  {#snippet sidebarFooter()}
-    {#if me}
-      <div class="user-box">
-        <UserRow
-          name={me.username}
-          email={me.role_names.join(', ') || 'member'}
-          onclick={() => void goto('/access')}
-        />
-        <div class="user-meta">
-          {#if me.is_admin}
-            <Status tone="info" quiet>Admin</Status>
-          {/if}
-          <Button size="sm" variant="ghost" onclick={handleLogout}>Sign out</Button>
-        </div>
-      </div>
-    {:else if oidcEnabled}
-      <div class="user-box">
-        <Status tone="warning">Not signed in</Status>
-        <Button href="/api/v1/auth/oidc/login" size="sm" variant="secondary" block>
-          Sign in with Authentik
-        </Button>
-      </div>
-    {:else}
-      <div class="user-box">
-        <span class="u-user-name">Unauthenticated</span>
-        <span class="u-user-sub">Outpost / OIDC required</span>
-      </div>
-    {/if}
-  {/snippet}
-
+{#if onLogin}
   {@render children()}
-</KronosShell>
+{:else}
+  <KronosShell
+    appId="halcyon"
+    appName="halcyon"
+    appSub="k8s"
+    {apps}
+    {navGroups}
+    {commandGroups}
+    principal={shellPrincipal}
+    settingsHref="/access"
+    {statusLeft}
+    {statusRight}
+  >
+    {#snippet sidebarFooter()}
+      {#if session.user}
+        <div class="user-box">
+          <UserRow
+            name={session.name}
+            email={access?.roleNames.join(', ') || 'member'}
+            onclick={() => void goto('/access')}
+          />
+          <div class="user-meta">
+            {#if access?.isAdmin}
+              <Status tone="info" quiet>Admin</Status>
+            {/if}
+            {#if session.user.method !== 'dev'}
+              <Button size="sm" variant="ghost" onclick={() => void session.logout()}>Sign out</Button>
+            {/if}
+          </div>
+        </div>
+      {/if}
+    {/snippet}
+
+    {@render children()}
+  </KronosShell>
+{/if}
 
 <style>
   .user-box {

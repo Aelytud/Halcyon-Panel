@@ -11,7 +11,7 @@
     pushToast,
     type TableColumn
   } from '@aelytud/kronos-ui';
-  import { apiFetch } from '$lib/api/halcyon.js';
+  import { api } from '$lib/api/client.js';
   import type { TemplateRecord } from '$lib/types/halcyon.js';
 
   type TemplateRow = TemplateRecord & Record<string, unknown>;
@@ -32,7 +32,7 @@
   async function loadTemplates(): Promise<void> {
     error = null;
     try {
-      templates = await apiFetch<TemplateRecord[]>('/api/v1/templates');
+      templates = await api.get<TemplateRecord[]>('/templates');
       if (!selectedId && templates[0]) {
         selectedId = templates[0].id;
       }
@@ -51,10 +51,7 @@
 
   async function createFromYaml(): Promise<void> {
     try {
-      const rec = await apiFetch<TemplateRecord>('/api/v1/templates', {
-        method: 'POST',
-        body: JSON.stringify({ yaml: yamlInput })
-      });
+      const rec = await api.post<TemplateRecord>('/templates', { yaml: yamlInput });
       showYamlModal = false;
       yamlInput = '';
       await loadTemplates();
@@ -69,10 +66,7 @@
     importing = true;
     error = null;
     try {
-      const rec = await apiFetch<TemplateRecord>('/api/v1/templates/import/pterodactyl', {
-        method: 'POST',
-        body: JSON.stringify({ egg_json: eggJsonInput })
-      });
+      const rec = await api.post<TemplateRecord>('/templates/import/pterodactyl', { eggJson: eggJsonInput });
       showEggModal = false;
       eggJsonInput = '';
       await loadTemplates();
@@ -91,7 +85,7 @@
     error = null;
     try {
       const tgt = deleteTarget;
-      await apiFetch(`/api/v1/templates/${tgt.id}`, { method: 'DELETE' });
+      await api.delete(`/templates/${tgt.id}`);
       deleteTarget = null;
       selectedId = null;
       await loadTemplates();
@@ -243,7 +237,7 @@
       <div class="u-section">
         <h2 class="u-section-title">YAML Spec</h2>
         <div class="u-code">
-          <pre><code>{selected.yaml_spec}</code></pre>
+          <pre><code>{selected.yamlSpec}</code></pre>
         </div>
       </div>
     </Inspector>

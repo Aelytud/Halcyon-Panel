@@ -1,6 +1,10 @@
-# Halcyon Architecture & Specification
+# Architecture
 
-Halcyon is a Kubernetes-native game server and VM control panel built with **Rust** (`axum`, `kube-rs`, `sqlx`), **Nuxt** (using the [Kronos](https://github.com/Aelytud/KronosUI) design system), and **declarative YAML templates**, backed by **PostgreSQL 17**, **Longhorn**, and **Authentik**.
+Halcyon is a Kubernetes-native game server and VM control panel built with **Rust** (`axum`, `kube-rs`, `sqlx`), a **SvelteKit** SPA (`@aelytud/kronos-ui`) and **declarative YAML templates**, backed by **PostgreSQL 17**, **Longhorn** and **Authentik**.
+
+Platform concerns (HTTP stack, auth, config loading, telemetry, error format, database pool) come
+from the shared Kronos crates; see
+[KronosUI/docs/platform](https://github.com/Aelytud/KronosUI/tree/main/docs/platform).
 
 ## 1. System Overview
 
@@ -10,12 +14,12 @@ Browser / Client
    ▼
 Authentik Proxy Outpost / Ingress (optional Forward-Auth or direct OIDC)
    │
-   ├──► Halcyon Web (Nuxt + Kronos CSS tokens & .u-* primitives)
+   ├──► Halcyon Web (SvelteKit SPA, nginx :8080)
    │        │ REST + WebSocket (/api/v1/...)
    │        ▼
-   └──► Halcyon Core (Rust / Axum)
+   └──► halcyon serve (Rust / axum :8080, admin :9090)
             ├── PostgreSQL 17 (CloudNativePG + sqlx)
-            ├── Authentik (OIDC PKCE + Forward-Auth + Group->Role Sync)
+            ├── kronos-auth (Authentik OIDC, proxy outpost, local accounts) → JIT user/group sync
             └── WorkloadDriver Registry
                   ├── k8s-pod   (StatefulSet, PVC, Services, Exec/Logs)
                   ├── kubevirt  (Phase 3: VirtualMachine CRDs + CDI + noVNC)
@@ -35,14 +39,20 @@ Authentik Proxy Outpost / Ingress (optional Forward-Auth or direct OIDC)
 
 ## 3. Authentik Authentication & RBAC
 
-### Dual Auth Mode
-1. **Authentik Proxy Outpost (Forward Auth)**:
-   - Reads `X-authentik-uid`, `X-authentik-username`, `X-authentik-email`, `X-authentik-name`, and `X-authentik-groups`.
-   - **Security invariant**: Forwarded headers are ONLY accepted when the TCP/forwarded peer IP belongs to `HALCYON_TRUSTED_PROXY_CIDRS`. Requests from untrusted IPs never impersonate users.
-2. **Authentik OIDC (Authorization Code + PKCE)**:
-   - Direct login flow (`/api/v1/auth/oidc/login` -> `/api/v1/auth/oidc/callback`) issuing an HMAC-signed `HttpOnly`, `SameSite=Lax` session cookie.
-3. **Dev Mode (`HALCYON_AUTH_MODE=dev`)**:
-   - Explicitly opt-in for local UI/API development only; disabled by default.
+### Authentication (`kronos-auth`)
+
+Sign-in is handled by the shared Kronos auth crate: Authentik OIDC (Authorization Code + PKCE,
+stateless encrypted session cookie), the Authentik proxy outpost (forward-auth headers, accepted
+only from `auth.forward_auth.trusted_proxies`, fail closed), local accounts and a dev mode. The
+endpoints are `/api/v1/auth/*` ([KronosUI/docs/platform/api.md](https://github.com/Aelytud/KronosUI/blob/main/docs/platform/api.md)).
+
+### From principal to permissions (`CurrentUser`)
+
+Halcyon's permissions live in the database. The `CurrentUser` extractor
+(`crates/halcyon-server/src/actor.rs`) takes the Kronos principal and syncs the user (keyed by the
+stable `subject` = Authentik uid) and their groups into `users`, `groups` and `user_groups`. It then
+resolves roles and permissions through `authentik_role_mappings`. The result is cached for 60 s per
+user and cleared on every RBAC change. `GET /api/v1/access` returns it to the UI.
 
 ### Role Sync & Server Ownership
 - Authentik groups map to Halcyon roles (`admin`, `moderator`, `member`, or custom roles) with granular permissions (`server.view`, `server.power`, `server.console.read`, `server.console.write`, `server.files.read`, `server.files.write`, `server.backups.manage`, `server.schedules.manage`, `server.config.edit`, `server.mods.manage`, `vm.vnc`, `vm.snapshot`, `node.select`, `template.manage`, `egg.import`, `admin.rbac`, `admin.cluster`).
@@ -58,7 +68,7 @@ When Kubernetes worker nodes run as VMs on Proxmox VE (1 K8s node VM per Proxmox
 
 ## 5. Longhorn Storage Strategy
 
-Three-way synchronous Longhorn replication adds write latency for chunk-heavy game worlds. Halcyon templates default to a selectable `StorageClass` (e.g. `longhorn-game-fast` with `numberOfReplicas: 1` and `dataLocality: strict-local`) paired with Longhorn S3 snapshots/backups. See `deploy/examples/longhorn-storageclass.yaml`.
+Three-way synchronous Longhorn replication adds write latency for chunk-heavy game worlds. Halcyon templates default to a selectable `StorageClass` (e.g. `longhorn-game-fast` with `numberOfReplicas: 1` and `dataLocality: strict-local`) paired with Longhorn S3 snapshots/backups. See `examples/kubernetes/longhorn-storageclass.yaml`.
 
 ## 6. YAML Templates & Pterodactyl Egg Compatibility
 
@@ -72,7 +82,27 @@ Three-way synchronous Longhorn replication adds write latency for chunk-heavy ga
 
 ## 7. Roadmap
 
-- **Phase 1 (Current)**: Repo foundation, PostgreSQL + `sqlx` migrations, Authentik OIDC + Outpost auth, RBAC & User/Group ownership, `K8sPodDriver`, WebSocket console + files API, YAML templates (Minecraft, Satisfactory, 7DTD, KubeVirt VM stub) + Pterodactyl Egg importer, Nuxt UI with Kronos design system, Helm chart.
+- **Phase 1 (Current)**: Repo foundation, PostgreSQL + `sqlx` migrations, Authentik OIDC + Outpost auth (Kronos), RBAC & User/Group ownership, `K8sPodDriver`, WebSocket console + files API, YAML templates (Minecraft, Satisfactory, 7DTD, KubeVirt VM stub) + Pterodactyl Egg importer, SvelteKit UI with `@aelytud/kronos-ui`, Helm chart.
 - **Phase 2**: Pterodactyl config-file patcher runner at container boot, SFTP gateway, Longhorn `VolumeSnapshot` + S3 backup orchestration, cron Schedules, live game query (Minecraft Status, A2S, Satisfactory HTTPS), audit logs & webhooks.
 - **Phase 3**: Full `KubeVirtDriver` (CDI + noVNC/Serial console + VM snapshots) & optional `ProxmoxDriver`, Modrinth/Hangar mod manager, Steam Workshop sync, and **DayZ** support (Linux container + Windows VM option, Steam Workshop `.bikey`/lowercase/-mod automation, BattlEye `BERCon` client).
 - **Phase 4**: Auto-Sleep / Scale-to-Zero + Wake-on-Connect, BlueMap/Dynmap auto-Ingress behind Authentik Outpost, shared SteamCMD binary cache, Prometheus metrics.
+
+## 8. HTTP API
+
+All endpoints except `/api/v1/auth/*` require a signed-in user; JSON is camelCase, errors are
+RFC 9457 problem+json.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/access` | Roles, permissions and groups of the current user |
+| GET | `/api/v1/nodes` | Cluster nodes (degrades to `clusterConnected: false`) |
+| GET, POST | `/api/v1/templates` | List / create game templates (YAML) |
+| DELETE | `/api/v1/templates/{id}` | Delete a template |
+| POST | `/api/v1/templates/import/pterodactyl` | Convert a Pterodactyl egg (`eggJson`) |
+| GET, POST | `/api/v1/servers` | List / create servers (rate limited: `limits.server_creates_per_min`) |
+| GET, PATCH, DELETE | `/api/v1/servers/{id}` | Server detail, scheduling changes, delete |
+| POST | `/api/v1/servers/{id}/power` | `start`, `stop`, `restart`, `kill` |
+| GET | `/api/v1/servers/{id}/yaml` | Rendered Kubernetes manifests |
+| GET (WebSocket) | `/api/v1/servers/{id}/console` | Interactive console |
+| GET, PUT, DELETE | `/api/v1/servers/{id}/files` | File manager (`?path=`) |
+| GET, POST, DELETE | `/api/v1/rbac/*` | Permissions, roles, groups, users, group → role mappings |

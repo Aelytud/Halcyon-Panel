@@ -1,6 +1,6 @@
 apiVersion: v2
 name: halcyon
-description: Kubernetes-native game server and VM control plane (Rust + Nuxt + YAML)
+description: Kubernetes-native game server and VM control plane (Kronos platform)
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

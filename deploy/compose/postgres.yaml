@@ -1,0 +1,16 @@
+# Local PostgreSQL for development (examples/halcyon.dev.yaml):
+#   docker compose -f deploy/compose/postgres.yaml up -d
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: halcyon
+      POSTGRES_PASSWORD: halcyon
+      POSTGRES_DB: halcyon
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [halcyon-pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U halcyon"]
+      interval: 5s
+volumes:
+  halcyon-pg: {}

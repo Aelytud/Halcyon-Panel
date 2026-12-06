@@ -1,25 +1,140 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
+  "required": [
+    "image",
+    "webImage",
+    "config",
+    "secrets",
+    "server",
+    "web"
+  ],
   "properties": {
-    "server": {
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
+    "image": {
+      "$ref": "#/definitions/image"
+    },
+    "webImage": {
+      "$ref": "#/definitions/image"
+    },
+    "imagePullSecrets": {
+      "type": "array"
+    },
+    "config": {
       "type": "object",
+      "description": "Application config file (snake_case). Validated by the app itself at startup; schema: docs/halcyon.schema.json"
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "replicas": { "type": "integer", "minimum": 1 },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        "existingSecret": {
+          "type": "string"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
       }
+    },
+    "extraEnv": {
+      "type": "array"
+    },
+    "server": {
+      "$ref": "#/definitions/workload"
     },
     "web": {
+      "$ref": "#/definitions/workload"
+    },
+    "serviceAccount": {
       "type": "object",
       "properties": {
-        "replicas": { "type": "integer", "minimum": 1 },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": "object"
+        },
+        "automountToken": {
+          "type": "boolean"
+        }
       }
     },
-    "auth": {
+    "ingress": {
+      "type": "object"
+    },
+    "gatewayApi": {
+      "type": "object"
+    },
+    "networkPolicy": {
+      "type": "object"
+    },
+    "metrics": {
+      "type": "object"
+    }
+  },
+  "definitions": {
+    "image": {
+      "type": "object",
+      "required": [
+        "repository"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "workload": {
       "type": "object",
       "properties": {
-        "mode": { "type": "string", "enum": ["outpost", "oidc", "both", "dev"] }
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resources": {
+          "type": "object"
+        },
+        "nodeSelector": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array"
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "extraVolumes": {
+          "type": "array"
+        },
+        "extraVolumeMounts": {
+          "type": "array"
+        },
+        "strategy": {
+          "type": "object",
+          "description": "Deployment strategy (empty = RollingUpdate)."
+        }
       }
     }
   }

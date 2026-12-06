@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::driver::{LogByteStream, RuntimeError, ServerRuntimeState, WorkloadDriver};
 
-/// KubeVirt VirtualMachine CRD manifest stub (Phase 3 full implementation).
+/// `KubeVirt` `VirtualMachine` CRD manifest stub (Phase 3 full implementation).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KubeVirtVmManifest {

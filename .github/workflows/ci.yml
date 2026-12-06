@@ -4,36 +4,46 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 env:
   CARGO_TERM_COLOR: always
+  APP: halcyon
 
 jobs:
   rust:
-    name: Rust (fmt, clippy, test, template & schema drift)
+    name: Rust (fmt, clippy, test, config, schema drift)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions-rust-lang/setup-rust-toolchain@v1 # reads rust-toolchain.toml
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --workspace
-      - name: Validate built-in YAML game templates
-        run: cargo run --bin halcyon -- validate-config --templates-dir templates
-      - name: Verify JSON Schema is up to date
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Validate examples
+        env:
+          HALCYON_AUTH__SESSION__SECRET: ci-placeholder-secret-ci-placeholder-secret
+          HALCYON_DATABASE__URL: postgres://ci:ci@localhost:5432/ci
+        run: for f in examples/*.yaml; do cargo run -q --bin "$APP" -- validate-config --config "$f"; done
+      - name: Schema drift
         run: |
-          cargo run --bin halcyon -- schema --output docs/halcyon.schema.json
-          git diff --exit-code docs/halcyon.schema.json
+          cargo run -q --bin "$APP" -- schema --output "docs/$APP.schema.json"
+          git diff --exit-code "docs/$APP.schema.json"
+      - name: Game template schema drift
+        run: |
+          cargo run -q --bin "$APP" -- template-schema --output docs/game-template.schema.json
+          git diff --exit-code docs/game-template.schema.json
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
 
   web:
-    name: Web (SvelteKit check, build & Kronos lint)
+    name: Web (check, lint, build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,32 +55,21 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Install dependencies
-        run: npm ci
-      - name: Check
-        run: npm run check
-      - name: Build
-        run: npm run build
-      - name: Kronos lint
-        run: npm run lint:kronos
+      - run: npm ci
+      - run: npm run check
+      - run: npm run lint:kronos
+      - run: npm run build
 
   helm:
-    name: Helm (lint & template)
+    name: Helm (lint, template)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
-      - name: Lint chart
-        run: helm lint --strict deploy/charts/halcyon --set auth.sessionSecret=ci-placeholder-32-bytes-minimum-key
-      - name: Render default templates
-        run: helm template halcyon deploy/charts/halcyon --set auth.sessionSecret=ci-placeholder-32-bytes-minimum-key > /dev/null
-      - name: Render OIDC, Ingress, Gateway API, NetPol & ServiceMonitor
-        run: >
-          helm template halcyon deploy/charts/halcyon
-          --set auth.mode=oidc
-          --set auth.existingSecret=halcyon-secrets
-          --set ingress.enabled=true
-          --set gatewayApi.enabled=true
-          --set networkPolicy.enabled=true
-          --set metrics.serviceMonitor.enabled=true
+      - run: helm lint --strict "deploy/charts/$APP"
+      - run: >
+          helm template ci "deploy/charts/$APP"
+          --set secrets.existingSecret=ci
+          --set ingress.enabled=true --set gatewayApi.enabled=true
+          --set networkPolicy.enabled=true --set metrics.serviceMonitor.enabled=true
           > /dev/null

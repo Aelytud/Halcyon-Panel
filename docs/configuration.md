@@ -1,0 +1,69 @@
+# Configuration
+
+Halcyon reads one YAML file, `halcyon.yaml`. The location comes from `--config` or
+`HALCYON_CONFIG` (the Helm chart sets `/etc/halcyon/halcyon.yaml`). The JSON Schema is
+[`halcyon.schema.json`](halcyon.schema.json); game templates have their own schema,
+[`game-template.schema.json`](game-template.schema.json).
+
+The platform sections `server`, `auth`, `telemetry` and `database`, the environment overrides
+(`HALCYON_<SECTION>__<KEY>`) and the validation rules are shared by every Kronos app:
+[KronosUI/docs/platform/configuration.md](https://github.com/Aelytud/KronosUI/blob/main/docs/platform/configuration.md),
+[authentication.md](https://github.com/Aelytud/KronosUI/blob/main/docs/platform/authentication.md).
+
+```bash
+halcyon validate-config --config examples/halcyon.yaml        # config + game templates in templates.dir
+halcyon schema --output docs/halcyon.schema.json
+halcyon template-schema --output docs/game-template.schema.json
+```
+
+## Examples
+
+| File | Use |
+| --- | --- |
+| [`examples/halcyon.yaml`](../examples/halcyon.yaml) | Production: Authentik OIDC |
+| [`examples/halcyon.forward-auth.yaml`](../examples/halcyon.forward-auth.yaml) | Behind the Authentik proxy outpost |
+| [`examples/halcyon.dev.yaml`](../examples/halcyon.dev.yaml) | Local development (Postgres from `deploy/compose`) |
+| [`examples/templates/`](../examples/templates) | Built-in game templates (shipped in the image) |
+| [`examples/kubernetes/`](../examples/kubernetes) | CloudNativePG cluster, Longhorn StorageClass |
+
+## Secrets (environment only)
+
+| Variable | When |
+| --- | --- |
+| `HALCYON_DATABASE__URL` | always (`postgres://…`; the chart reads the CNPG secret `halcyon-db-app`) |
+| `HALCYON_AUTH__SESSION__SECRET` | OIDC or local accounts (≥ 32 chars, `openssl rand -base64 48`) |
+| `HALCYON_AUTH__OIDC__CLIENT_SECRET` | OIDC with a confidential client |
+| `HALCYON_AUTH__FORWARD_AUTH__SHARED_SECRET` | optional, forward auth defence in depth |
+
+## Halcyon sections
+
+| Section | Content |
+| --- | --- |
+| `kubernetes` | `namespace` (game workloads, default `halcyon-games`), `default_storage_class` |
+| `templates` | `dir`: built-in templates upserted on startup (image: `/usr/share/halcyon/templates`) |
+| `limits` | `server_creates_per_min` per user (default 20) |
+
+Roles and permissions are **not** configured here: they live in the database (`roles`,
+`authentik_role_mappings`, managed under *Access* in the UI). The migration seeds
+`halcyon-admins → admin`. `auth.roles` is not used by Halcyon.
+
+## Migrating from the pre-Kronos format
+
+| Old (environment) | New |
+| --- | --- |
+| `HALCYON_DATABASE_URL` | `HALCYON_DATABASE__URL` (`database.url`) |
+| `HALCYON_BIND_ADDR` | `server.bind` |
+| `HALCYON_AUTH_MODE=outpost\|oidc\|both\|dev` | `auth.forward_auth.enabled` / `auth.oidc.enabled` / `auth.dev.enabled` |
+| `HALCYON_TRUSTED_PROXY_CIDRS` | `auth.forward_auth.trusted_proxies` (+ `server.trusted_proxies`) |
+| `HALCYON_TRUSTED_PROXY_SECRET` (`x-halcyon-proxy-secret`) | `HALCYON_AUTH__FORWARD_AUTH__SHARED_SECRET` (`auth.forward_auth.shared_secret_header`) |
+| `HALCYON_SESSION_SECRET` | `HALCYON_AUTH__SESSION__SECRET` |
+| `HALCYON_COOKIE_SECURE` | `auth.session.secure` |
+| `HALCYON_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | `auth.oidc.issuer_url`, `auth.oidc.client_id`, `HALCYON_AUTH__OIDC__CLIENT_SECRET` |
+| `HALCYON_OIDC_REDIRECT_URL` | derived: `<server.public_url>/api/v1/auth/oidc/callback` |
+| `HALCYON_CORS_ORIGINS` | removed (UI and API share one origin) |
+| `HALCYON_LOG_LEVEL`, `HALCYON_LOG_FORMAT` | `telemetry.log_level`, `telemetry.log_format` |
+| `HALCYON_K8S_NAMESPACE`, `HALCYON_DEFAULT_STORAGE_CLASS` | `kubernetes.namespace`, `kubernetes.default_storage_class` |
+| `HALCYON_TEMPLATES_DIR` | `templates.dir` |
+| `/healthz`, `/readyz`, `/metrics` on :8080 | admin port :9090 |
+| `GET /api/v1/auth/me` (with permissions) | `GET /api/v1/auth/me` (identity) + `GET /api/v1/access` (permissions) |
+| snake_case JSON | camelCase JSON (stored `resource_limits` migrated by `0003`) |

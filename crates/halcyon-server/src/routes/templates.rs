@@ -6,11 +6,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::auth::AuthPrincipal;
-use crate::error::ApiError;
+use crate::actor::CurrentUser;
+use crate::error::AppError;
 use crate::state::AppState;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TemplateRecord {
     pub id: Uuid,
     pub slug: String,
@@ -24,20 +25,22 @@ pub struct TemplateRecord {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateTemplateRequest {
     pub yaml: String,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportPterodactylRequest {
     pub egg_json: String,
 }
 
-fn row_to_template(row: &sqlx::postgres::PgRow) -> Result<TemplateRecord, ApiError> {
+fn row_to_template(row: &sqlx::postgres::PgRow) -> Result<TemplateRecord, AppError> {
     let yaml_spec: String = row.get("yaml_spec");
     let parsed_val: serde_json::Value = row.get("parsed_spec");
     let spec: GameTemplate = serde_json::from_value(parsed_val)
-        .map_err(|e| ApiError::Internal(format!("corrupt template JSON: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("corrupt template JSON: {e}")))?;
 
     Ok(TemplateRecord {
         id: row.get("id"),
@@ -56,10 +59,10 @@ pub async fn upsert_template(
     db: &sqlx::PgPool,
     yaml_spec: &str,
     tpl: &GameTemplate,
-) -> Result<TemplateRecord, ApiError> {
-    let parsed_json = serde_json::to_value(tpl).map_err(|e| ApiError::Internal(e.to_string()))?;
+) -> Result<TemplateRecord, AppError> {
+    let parsed_json = serde_json::to_value(tpl).map_err(|e| AppError::Internal(e.to_string()))?;
     let row = sqlx::query(
-        r#"
+        r"
         INSERT INTO templates (slug, name, category, source, yaml_spec, parsed_spec, updated_at)
         VALUES ($1, $2, $3, $4, $5, $6, NOW())
         ON CONFLICT (slug) DO UPDATE
@@ -70,7 +73,7 @@ pub async fn upsert_template(
             parsed_spec = EXCLUDED.parsed_spec,
             updated_at = NOW()
         RETURNING id, slug, name, category, source, yaml_spec, parsed_spec, created_at, updated_at
-        "#,
+        ",
     )
     .bind(&tpl.metadata.id)
     .bind(&tpl.metadata.name)
@@ -85,9 +88,9 @@ pub async fn upsert_template(
 }
 
 pub async fn list_templates(
-    AuthPrincipal(_principal): AuthPrincipal,
+    CurrentUser(_principal): CurrentUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<TemplateRecord>>, ApiError> {
+) -> Result<Json<Vec<TemplateRecord>>, AppError> {
     let rows = sqlx::query(
         "SELECT id, slug, name, category, source, yaml_spec, parsed_spec, created_at, updated_at FROM templates ORDER BY name",
     )
@@ -101,12 +104,12 @@ pub async fn list_templates(
 }
 
 pub async fn create_template(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Json(req): Json<CreateTemplateRequest>,
-) -> Result<Json<TemplateRecord>, ApiError> {
+) -> Result<Json<TemplateRecord>, AppError> {
     if !principal.has_global_permission("template.manage") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission template.manage".to_string(),
         ));
     }
@@ -116,14 +119,14 @@ pub async fn create_template(
 }
 
 pub async fn import_pterodactyl(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Json(req): Json<ImportPterodactylRequest>,
-) -> Result<Json<TemplateRecord>, ApiError> {
+) -> Result<Json<TemplateRecord>, AppError> {
     if !principal.has_global_permission("egg.import")
         && !principal.has_global_permission("template.manage")
     {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission egg.import".to_string(),
         ));
     }
@@ -134,12 +137,12 @@ pub async fn import_pterodactyl(
 }
 
 pub async fn delete_template(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<serde_json::Value>, AppError> {
     if !principal.has_global_permission("template.manage") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission template.manage".to_string(),
         ));
     }
@@ -148,7 +151,7 @@ pub async fn delete_template(
         .execute(&state.db)
         .await?;
     if res.rows_affected() == 0 {
-        return Err(ApiError::NotFound("template not found".to_string()));
+        return Err(AppError::NotFound("template not found".to_string()));
     }
     Ok(Json(serde_json::json!({ "deleted": true })))
 }

@@ -459,9 +459,9 @@ pub fn build_statefulset(
                     containers: vec![main_container],
                     affinity,
                     node_selector,
-                    termination_grace_period_seconds: Some(
-                        template.spec.startup.stop.timeout_seconds as i64,
-                    ),
+                    termination_grace_period_seconds: Some(i64::from(
+                        template.spec.startup.stop.timeout_seconds,
+                    )),
                     volumes: Some(vec![Volume {
                         name: "data".to_string(),
                         persistent_volume_claim: Some(
@@ -642,8 +642,7 @@ impl WorkloadDriver for K8sPodDriver {
                     .as_ref()
                     .and_then(|s| s.container_statuses.as_ref())
                     .and_then(|cs| cs.first())
-                    .map(|c| c.ready)
-                    .unwrap_or(false);
+                    .is_some_and(|c| c.ready);
                 let st = match phase {
                     "Running" if ready => ServerStatus::Running,
                     "Running" | "Pending" => ServerStatus::Starting,
@@ -710,22 +709,19 @@ impl WorkloadDriver for K8sPodDriver {
                 .as_ref()
                 .and_then(|s| s.conditions.as_ref())
                 .and_then(|conds| conds.iter().find(|c| c.type_ == "Ready"))
-                .map(|c| c.status == "True")
-                .unwrap_or(false);
+                .is_some_and(|c| c.status == "True");
             let cpu_capacity = node
                 .status
                 .as_ref()
                 .and_then(|s| s.capacity.as_ref())
                 .and_then(|c| c.get("cpu"))
-                .map(|q| q.0.clone())
-                .unwrap_or_else(|| "0".to_string());
+                .map_or_else(|| "0".to_string(), |q| q.0.clone());
             let memory_capacity = node
                 .status
                 .as_ref()
                 .and_then(|s| s.capacity.as_ref())
                 .and_then(|c| c.get("memory"))
-                .map(|q| q.0.clone())
-                .unwrap_or_else(|| "0".to_string());
+                .map_or_else(|| "0".to_string(), |q| q.0.clone());
             let node_info = node.status.as_ref().and_then(|s| s.node_info.as_ref());
 
             out.push(ClusterNode {
@@ -1021,8 +1017,10 @@ mod tests {
     use super::*;
 
     fn test_server(mode: SchedulingMode, node: Option<&str>) -> (Server, GameTemplate) {
-        let tpl =
-            GameTemplate::from_yaml(include_str!("../../../templates/satisfactory.yaml")).unwrap();
+        let tpl = GameTemplate::from_yaml(include_str!(
+            "../../../examples/templates/satisfactory.yaml"
+        ))
+        .unwrap();
         let server_id = Uuid::new_v4();
         let server = Server {
             id: server_id,
@@ -1145,8 +1143,10 @@ mod tests {
 
     #[test]
     fn builds_install_init_container_for_minecraft_template() {
-        let tpl = GameTemplate::from_yaml(include_str!("../../../templates/minecraft-paper.yaml"))
-            .unwrap();
+        let tpl = GameTemplate::from_yaml(include_str!(
+            "../../../examples/templates/minecraft-paper.yaml"
+        ))
+        .unwrap();
         let (mut srv, _) = test_server(SchedulingMode::Preferred, Some("pve-01"));
         srv.template_slug = "minecraft-paper".to_string();
         let sts = build_statefulset(&srv, &tpl, 1);

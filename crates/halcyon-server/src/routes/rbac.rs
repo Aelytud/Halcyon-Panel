@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::auth::AuthPrincipal;
-use crate::error::ApiError;
+use crate::actor::CurrentUser;
+use crate::error::AppError;
 use crate::state::AppState;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UserSummary {
     pub id: Uuid,
     pub username: String,
@@ -18,6 +19,7 @@ pub struct UserSummary {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateRoleRequest {
     pub name: String,
     pub description: Option<String>,
@@ -25,21 +27,22 @@ pub struct CreateRoleRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateMappingRequest {
     pub authentik_group_name: String,
     pub role_id: Uuid,
 }
 
-pub async fn list_permissions(AuthPrincipal(_principal): AuthPrincipal) -> Json<Vec<&'static str>> {
+pub async fn list_permissions(CurrentUser(_principal): CurrentUser) -> Json<Vec<&'static str>> {
     Json(ALL_PERMISSIONS.to_vec())
 }
 
 pub async fn list_roles(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<Role>>, ApiError> {
+) -> Result<Json<Vec<Role>>, AppError> {
     if !principal.has_global_permission("admin.rbac") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission admin.rbac".to_string(),
         ));
     }
@@ -63,32 +66,32 @@ pub async fn list_roles(
 }
 
 pub async fn create_role(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Json(req): Json<CreateRoleRequest>,
-) -> Result<Json<Role>, ApiError> {
+) -> Result<Json<Role>, AppError> {
     if !principal.has_global_permission("admin.rbac") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission admin.rbac".to_string(),
         ));
     }
     let name = req.name.trim();
     if name.is_empty() {
-        return Err(ApiError::BadRequest(
+        return Err(AppError::BadRequest(
             "role name must not be empty".to_string(),
         ));
     }
     let perms_json =
-        serde_json::to_value(&req.permissions).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        serde_json::to_value(&req.permissions).map_err(|e| AppError::BadRequest(e.to_string()))?;
     let row = sqlx::query(
-        r#"
+        r"
         INSERT INTO roles (name, description, permissions)
         VALUES ($1, $2, $3)
         ON CONFLICT (name) DO UPDATE
         SET description = EXCLUDED.description,
             permissions = EXCLUDED.permissions
         RETURNING id, name, description, permissions
-        "#,
+        ",
     )
     .bind(name)
     .bind(&req.description)
@@ -97,6 +100,7 @@ pub async fn create_role(
     .await?;
 
     let perms_val: serde_json::Value = row.get("permissions");
+    state.actors.clear(); // permissions changed
     Ok(Json(Role {
         id: row.get("id"),
         name: row.get("name"),
@@ -106,12 +110,12 @@ pub async fn create_role(
 }
 
 pub async fn delete_role(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<serde_json::Value>, AppError> {
     if !principal.has_global_permission("admin.rbac") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission admin.rbac".to_string(),
         ));
     }
@@ -119,13 +123,14 @@ pub async fn delete_role(
         .bind(id)
         .execute(&state.db)
         .await?;
+    state.actors.clear(); // permissions changed
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
 pub async fn list_groups(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<Group>>, ApiError> {
+) -> Result<Json<Vec<Group>>, AppError> {
     let rows = sqlx::query(
         "SELECT id, authentik_group_name, display_name, synced_at FROM groups ORDER BY authentik_group_name",
     )
@@ -151,9 +156,9 @@ pub async fn list_groups(
 }
 
 pub async fn list_users(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<UserSummary>>, ApiError> {
+) -> Result<Json<Vec<UserSummary>>, AppError> {
     let rows = if principal.is_admin() {
         sqlx::query("SELECT id, username, email, display_name FROM users ORDER BY username")
             .fetch_all(&state.db)
@@ -177,21 +182,21 @@ pub async fn list_users(
 }
 
 pub async fn list_mappings(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<AuthentikRoleMapping>>, ApiError> {
+) -> Result<Json<Vec<AuthentikRoleMapping>>, AppError> {
     if !principal.has_global_permission("admin.rbac") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission admin.rbac".to_string(),
         ));
     }
     let rows = sqlx::query(
-        r#"
+        r"
         SELECT m.id, m.authentik_group_name, m.role_id, r.name AS role_name
         FROM authentik_role_mappings m
         INNER JOIN roles r ON r.id = m.role_id
         ORDER BY m.authentik_group_name, r.name
-        "#,
+        ",
     )
     .fetch_all(&state.db)
     .await?;
@@ -208,18 +213,18 @@ pub async fn list_mappings(
 }
 
 pub async fn create_mapping(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Json(req): Json<CreateMappingRequest>,
-) -> Result<Json<AuthentikRoleMapping>, ApiError> {
+) -> Result<Json<AuthentikRoleMapping>, AppError> {
     if !principal.has_global_permission("admin.rbac") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission admin.rbac".to_string(),
         ));
     }
     let group_name = req.authentik_group_name.trim();
     if group_name.is_empty() {
-        return Err(ApiError::BadRequest(
+        return Err(AppError::BadRequest(
             "authentik_group_name must not be empty".to_string(),
         ));
     }
@@ -233,19 +238,20 @@ pub async fn create_mapping(
     .await?;
 
     let row = sqlx::query(
-        r#"
+        r"
         INSERT INTO authentik_role_mappings (authentik_group_name, role_id)
         VALUES ($1, $2)
         ON CONFLICT (authentik_group_name, role_id) DO UPDATE
         SET role_id = EXCLUDED.role_id
         RETURNING id, authentik_group_name, role_id
-        "#,
+        ",
     )
     .bind(group_name)
     .bind(req.role_id)
     .fetch_one(&state.db)
     .await?;
 
+    state.actors.clear(); // permissions changed
     Ok(Json(AuthentikRoleMapping {
         id: row.get("id"),
         authentik_group_name: row.get("authentik_group_name"),
@@ -255,12 +261,12 @@ pub async fn create_mapping(
 }
 
 pub async fn delete_mapping(
-    AuthPrincipal(principal): AuthPrincipal,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<serde_json::Value>, AppError> {
     if !principal.has_global_permission("admin.rbac") {
-        return Err(ApiError::Forbidden(
+        return Err(AppError::Forbidden(
             "missing permission admin.rbac".to_string(),
         ));
     }
@@ -268,5 +274,6 @@ pub async fn delete_mapping(
         .bind(id)
         .execute(&state.db)
         .await?;
+    state.actors.clear(); // permissions changed
     Ok(Json(serde_json::json!({ "deleted": true })))
 }

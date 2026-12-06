@@ -1,58 +1,58 @@
-import type { Tone } from '@aelytud/kronos-ui';
+import type { Tone } from "@aelytud/kronos-ui";
 
-export interface AuthMe {
-  user_id: string;
-  username: string;
-  email?: string | null;
-  group_ids: string[];
-  group_names: string[];
-  role_names: string[];
+/** `GET /api/v1/access` – Halcyon RBAC of the signed-in user (identity: `session.user`). */
+export interface Access {
+  userId: string;
+  groupIds: string[];
+  groupNames: string[];
+  roleNames: string[];
   permissions: string[];
-  is_admin: boolean;
+  isAdmin: boolean;
 }
 
 export interface ServerPort {
   id: string;
-  server_id: string;
+  serverId: string;
   name: string;
   port: number;
-  protocol: 'TCP' | 'UDP';
-  exposure: 'loadbalancer' | 'nodeport' | 'hostport' | 'internal';
-  external_ip?: string | null;
-  external_port?: number | null;
+  protocol: "TCP" | "UDP";
+  exposure: "loadbalancer" | "nodeport" | "hostport" | "internal";
+  externalIp?: string | null;
+  externalPort?: number | null;
 }
 
 export interface ResourceLimits {
-  cpu_request: string;
-  memory_request: string;
-  cpu_limit: string;
-  memory_limit: string;
+  cpuRequest: string;
+  memoryRequest: string;
+  cpuLimit: string;
+  memoryLimit: string;
 }
 
 export interface Server {
   id: string;
   name: string;
   slug: string;
-  template_id: string;
-  template_slug: string;
-  runtime: 'k8s-pod' | 'kubevirt' | 'proxmox';
-  owner_type: 'user' | 'group';
-  owner_user_id?: string | null;
-  owner_group_id?: string | null;
-  owner_name?: string | null;
-  preferred_node?: string | null;
-  scheduling_mode: 'preferred' | 'pinned';
-  k8s_namespace: string;
-  storage_class: string;
-  storage_size_gi: number;
-  env_vars: Record<string, string>;
-  resource_limits: ResourceLimits;
-  status: 'stopped' | 'starting' | 'running' | 'degraded' | 'failed' | 'unknown';
-  active_node?: string | null;
+  templateId: string;
+  templateSlug: string;
+  runtime: "k8s-pod" | "kubevirt" | "proxmox";
+  ownerType: "user" | "group";
+  ownerUserId?: string | null;
+  ownerGroupId?: string | null;
+  ownerName?: string | null;
+  preferredNode?: string | null;
+  schedulingMode: "preferred" | "pinned";
+  k8sNamespace: string;
+  storageClass: string;
+  storageSizeGi: number;
+  envVars: Record<string, string>;
+  resourceLimits: ResourceLimits;
+  status:
+    "stopped" | "starting" | "running" | "degraded" | "failed" | "unknown";
+  activeNode?: string | null;
   ports: ServerPort[];
-  created_at: string;
-  updated_at: string;
-  cluster_warning?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  clusterWarning?: string | null;
 }
 
 export interface TemplateVariable {
@@ -67,8 +67,8 @@ export interface TemplateVariable {
 export interface TemplatePort {
   name: string;
   port: number;
-  protocol: 'TCP' | 'UDP';
-  exposure: 'loadbalancer' | 'nodeport' | 'hostport' | 'internal';
+  protocol: "TCP" | "UDP";
+  exposure: "loadbalancer" | "nodeport" | "hostport" | "internal";
 }
 
 export interface GameTemplateSpec {
@@ -82,7 +82,7 @@ export interface GameTemplateSpec {
     description: string;
   };
   spec: {
-    runtime: 'k8s-pod' | 'kubevirt' | 'proxmox';
+    runtime: "k8s-pod" | "kubevirt" | "proxmox";
     image: { default: string; alternatives: string[] };
     startup: { command: string };
     ports: TemplatePort[];
@@ -101,10 +101,10 @@ export interface TemplateRecord {
   name: string;
   category: string;
   source: string;
-  yaml_spec: string;
+  yamlSpec: string;
   spec: GameTemplateSpec;
-  created_at: string;
-  updated_at: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ClusterNode {
@@ -112,14 +112,14 @@ export interface ClusterNode {
   ready: boolean;
   roles: string[];
   labels: Record<string, string>;
-  cpu_capacity: string;
-  memory_capacity: string;
-  kubelet_version?: string | null;
-  os_image?: string | null;
+  cpuCapacity: string;
+  memoryCapacity: string;
+  kubeletVersion?: string | null;
+  osImage?: string | null;
 }
 
 export interface NodesResponse {
-  cluster_connected: boolean;
+  clusterConnected: boolean;
   message?: string | null;
   nodes: ClusterNode[];
 }
@@ -133,45 +133,45 @@ export interface Role {
 
 export interface Group {
   id: string;
-  authentik_group_name: string;
-  display_name: string;
-  synced_at: string;
+  authentikGroupName: string;
+  displayName: string;
+  syncedAt: string;
 }
 
 export interface UserSummary {
   id: string;
   username: string;
   email?: string | null;
-  display_name?: string | null;
+  displayName?: string | null;
 }
 
 export interface AuthentikRoleMapping {
   id: string;
-  authentik_group_name: string;
-  role_id: string;
-  role_name?: string | null;
+  authentikGroupName: string;
+  roleId: string;
+  roleName?: string | null;
 }
 
 export interface FileEntry {
   name: string;
   path: string;
-  is_dir: boolean;
+  isDir: boolean;
   size: number;
   modified?: string | null;
 }
 
 export function statusTone(status: string): Tone | undefined {
   switch (status.toLowerCase()) {
-    case 'running':
-    case 'ready':
-      return 'success';
-    case 'starting':
-      return 'info';
-    case 'degraded':
-      return 'warning';
-    case 'failed':
-    case 'notready':
-      return 'danger';
+    case "running":
+    case "ready":
+      return "success";
+    case "starting":
+      return "info";
+    case "degraded":
+      return "warning";
+    case "failed":
+    case "notready":
+      return "danger";
     default:
       return undefined;
   }

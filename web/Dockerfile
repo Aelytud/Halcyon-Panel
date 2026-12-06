@@ -1,19 +1,16 @@
 # syntax=docker/dockerfile:1.7
+# Standard Kronos SPA image (identical in every app; source: KronosUI/template/web/Dockerfile).
 
-FROM node:24-alpine AS builder
+FROM node:24-alpine AS build
 WORKDIR /app
-
-COPY package.json package-lock.json* ./
-# When consuming @aelytud/kronos-ui from GitLab npm Package Registry in CI:
-# RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci
-RUN npm ci
-
+COPY package.json package-lock.json ./
+# CI pulls @aelytud/kronos-ui from the GitLab npm registry: --secret id=npmrc,src=.npmrc
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine AS runner
+FROM nginxinc/nginx-unprivileged:1.29-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=builder /app/build /usr/share/nginx/html
-
+COPY --from=build /app/build /usr/share/nginx/html
 USER 101
-EXPOSE 3000
+EXPOSE 8080

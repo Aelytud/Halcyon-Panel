@@ -5,4 +5,5 @@ web
 deploy
 docs
 examples
-README.md
+!examples/templates
+*.md

@@ -15,7 +15,8 @@
     pushToast,
     type TableColumn
   } from '@aelytud/kronos-ui';
-  import { apiFetch, consoleWsUrl } from '$lib/api/halcyon.js';
+  import { api } from '$lib/api/client.js';
+  import { consoleWsUrl } from '$lib/api/halcyon.js';
   import {
     statusTone,
     type ClusterNode,
@@ -71,11 +72,11 @@
     loading = true;
     error = null;
     try {
-      const res = await apiFetch<Server>(`/api/v1/servers/${serverId}`);
+      const res = await api.get<Server>(`/servers/${serverId}`);
       server = res;
-      preferredNode = res.preferred_node || '';
-      schedulingMode = res.scheduling_mode;
-      envVars = { ...res.env_vars };
+      preferredNode = res.preferredNode || '';
+      schedulingMode = res.schedulingMode;
+      envVars = { ...res.envVars };
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to load server';
     } finally {
@@ -116,10 +117,7 @@
 
   async function sendPower(action: 'start' | 'stop' | 'restart' | 'kill'): Promise<void> {
     try {
-      const res = await apiFetch<Server>(`/api/v1/servers/${serverId}/power`, {
-        method: 'POST',
-        body: JSON.stringify({ action })
-      });
+      const res = await api.post<Server>(`/servers/${serverId}/power`, { action });
       server = res;
       confirmKillOpen = false;
       pushToast({ title: `Power: ${action}`, tone: 'info' });
@@ -134,7 +132,7 @@
   async function deleteServer(): Promise<void> {
     deletingServer = true;
     try {
-      await apiFetch(`/api/v1/servers/${serverId}`, { method: 'DELETE' });
+      await api.delete(`/servers/${serverId}`);
       confirmDeleteOpen = false;
       pushToast({ title: 'Server deleted', tone: 'info' });
       await goto('/');
@@ -148,9 +146,7 @@
   async function loadFiles(path = currentPath): Promise<void> {
     fileMessage = null;
     try {
-      const res = await apiFetch<{ path: string; entries: FileEntry[] }>(
-        `/api/v1/servers/${serverId}/files?path=${encodeURIComponent(path)}`
-      );
+      const res = await api.get<{ path: string; entries: FileEntry[] }>(`/servers/${serverId}/files?path=${encodeURIComponent(path)}`);
       currentPath = res.path;
       files = res.entries;
     } catch (err) {
@@ -159,14 +155,12 @@
   }
 
   async function openEntry(entry: FileEntry): Promise<void> {
-    if (entry.is_dir) {
+    if (entry.isDir) {
       await loadFiles(entry.path);
       return;
     }
     try {
-      const res = await apiFetch<{ path: string; content: string }>(
-        `/api/v1/servers/${serverId}/files?path=${encodeURIComponent(entry.path)}&raw=true`
-      );
+      const res = await api.get<{ path: string; content: string }>(`/servers/${serverId}/files?path=${encodeURIComponent(entry.path)}&raw=true`);
       editingFilePath = res.path;
       editingContent = res.content;
     } catch (err) {
@@ -177,13 +171,10 @@
   async function saveFile(): Promise<void> {
     if (!editingFilePath) return;
     try {
-      await apiFetch(`/api/v1/servers/${serverId}/files`, {
-        method: 'PUT',
-        body: JSON.stringify({
+      await api.put(`/servers/${serverId}/files`, {
           path: editingFilePath,
           content: editingContent
-        })
-      });
+        });
       fileMessage = `Saved ${editingFilePath}`;
       pushToast({ title: 'File saved', description: editingFilePath, tone: 'success' });
     } catch (err) {
@@ -195,9 +186,7 @@
     if (!deleteFileTarget) return;
     const path = deleteFileTarget.path;
     try {
-      await apiFetch(`/api/v1/servers/${serverId}/files?path=${encodeURIComponent(path)}`, {
-        method: 'DELETE'
-      });
+      await api.delete(`/servers/${serverId}/files?path=${encodeURIComponent(path)}`);
       deleteFileTarget = null;
       await loadFiles(currentPath);
       pushToast({ title: `Deleted ${path}`, tone: 'info' });
@@ -209,7 +198,7 @@
 
   async function loadYaml(): Promise<void> {
     try {
-      const res = await apiFetch<{ yaml: string }>(`/api/v1/servers/${serverId}/yaml`);
+      const res = await api.get<{ yaml: string }>(`/servers/${serverId}/yaml`);
       renderedYaml = res.yaml;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed loading YAML';
@@ -220,14 +209,11 @@
     ev.preventDefault();
     savingConfig = true;
     try {
-      const res = await apiFetch<Server>(`/api/v1/servers/${serverId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          preferred_node: preferredNode,
-          scheduling_mode: schedulingMode,
-          env_vars: envVars
-        })
-      });
+      const res = await api.patch<Server>(`/servers/${serverId}`, {
+          preferredNode: preferredNode,
+          schedulingMode: schedulingMode,
+          envVars: envVars
+        });
       server = res;
       await loadYaml();
       pushToast({ title: 'Configuration saved', tone: 'success' });
@@ -247,7 +233,7 @@
     void serverId;
     void loadServer();
     connectConsole();
-    void apiFetch<NodesResponse>('/api/v1/nodes')
+    void api.get<NodesResponse>('/nodes')
       .then((nres) => {
         nodes = nres.nodes;
       })
@@ -263,13 +249,13 @@
 
   const fileColumns: TableColumn<FileRow>[] = [
     { key: 'name', label: 'Name', mono: true },
-    { key: 'type', label: 'Type', muted: true, text: (r) => (r.is_dir ? 'dir' : 'file') },
+    { key: 'type', label: 'Type', muted: true, text: (r) => (r.isDir ? 'dir' : 'file') },
     {
       key: 'size',
       label: 'Size',
       num: true,
       mono: true,
-      text: (r) => (r.is_dir ? '–' : r.size)
+      text: (r) => (r.isDir ? '–' : r.size)
     },
     { key: 'modified', label: 'Modified', mono: true, muted: true, text: (r) => r.modified || '–' }
   ];
@@ -278,7 +264,7 @@
 <div class="u-main-col">
   <PageHeader
     title={server?.name || 'Server'}
-    description={server ? `${server.runtime} · ${server.template_slug} · ${server.k8s_namespace}` : undefined}
+    description={server ? `${server.runtime} · ${server.templateSlug} · ${server.k8sNamespace}` : undefined}
     breadcrumbs={[{ label: 'Servers', href: '/' }, { label: server?.name || serverId }]}
     tabs={[
       { value: 'console', label: 'Console' },
@@ -312,8 +298,8 @@
       <Callout tone="danger" word="Error">{error}</Callout>
     {/if}
 
-    {#if server?.cluster_warning}
-      <Callout tone="warning" word="Cluster">{server.cluster_warning}</Callout>
+    {#if server?.clusterWarning}
+      <Callout tone="warning" word="Cluster">{server.clusterWarning}</Callout>
     {/if}
 
     {#if activeTab === 'console'}
@@ -460,8 +446,8 @@
                   <td class="is-mono">{p.protocol}</td>
                   <td class="is-mono">{p.exposure}</td>
                   <td class="is-mono">
-                    {p.external_ip
-                      ? `${p.external_ip}:${p.external_port || p.port}`
+                    {p.externalIp
+                      ? `${p.externalIp}:${p.externalPort || p.port}`
                       : 'pending / internal'}
                   </td>
                 </tr>

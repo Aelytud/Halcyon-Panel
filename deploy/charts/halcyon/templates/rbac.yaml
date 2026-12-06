@@ -1,9 +1,9 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "halcyon.fullname" . }}-nodes-reader
+  name: {{ include "app.fullname" . }}-nodes-reader
   labels:
-    {{- include "halcyon.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
+    {{- include "app.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: ["nodes"]
@@ -12,25 +12,25 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "halcyon.fullname" . }}-nodes-reader
+  name: {{ include "app.fullname" . }}-nodes-reader
   labels:
-    {{- include "halcyon.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
+    {{- include "app.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "halcyon.fullname" . }}-nodes-reader
+  name: {{ include "app.fullname" . }}-nodes-reader
 subjects:
   - kind: ServiceAccount
-    name: {{ include "halcyon.fullname" . }}-server
+    name: {{ include "app.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "halcyon.fullname" . }}-workload-manager
-  namespace: {{ .Values.halcyon.gamesNamespace }}
+  name: {{ include "app.fullname" . }}-workload-manager
+  namespace: {{ include "halcyon.gamesNamespace" . }}
   labels:
-    {{- include "halcyon.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
+    {{- include "app.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: ["pods", "pods/log", "pods/exec", "pods/attach", "services", "persistentvolumeclaims"]
@@ -48,15 +48,15 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "halcyon.fullname" . }}-workload-manager
-  namespace: {{ .Values.halcyon.gamesNamespace }}
+  name: {{ include "app.fullname" . }}-workload-manager
+  namespace: {{ include "halcyon.gamesNamespace" . }}
   labels:
-    {{- include "halcyon.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
+    {{- include "app.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "halcyon.fullname" . }}-workload-manager
+  name: {{ include "app.fullname" . }}-workload-manager
 subjects:
   - kind: ServiceAccount
-    name: {{ include "halcyon.fullname" . }}-server
+    name: {{ include "app.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
