@@ -6,7 +6,7 @@
 //! stable `subject`, i.e. the Authentik uid) and the effective permissions come from
 //! `authentik_role_mappings`. Results are cached briefly; RBAC changes clear the cache.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -62,7 +62,9 @@ impl ActorCache {
         {
             return Ok(hit.actor.clone());
         }
-        let actor = jit_sync_principal(db, ExternalIdentity::from(principal)).await?;
+        let resolved_perms = principal.permissions.clone();
+        let actor =
+            jit_sync_principal(db, ExternalIdentity::from(principal), resolved_perms).await?;
         if self.entries.len() > 4096 {
             self.entries.retain(|_, e| e.at.elapsed() < CACHE_TTL);
         }
@@ -84,12 +86,14 @@ impl ActorCache {
 }
 
 fn fingerprint(p: &Principal) -> String {
+    let perms: Vec<&str> = p.permissions.iter().map(String::as_str).collect();
     format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         p.username,
         p.email.as_deref().unwrap_or_default(),
         p.display_name.as_deref().unwrap_or_default(),
-        p.groups.join("\u{1f}")
+        p.groups.join("\u{1f}"),
+        perms.join(","),
     )
 }
 
@@ -114,11 +118,12 @@ pub struct ExternalIdentity {
     pub groups: Vec<String>,
 }
 
-/// Upserts the Authentik user and synced groups into PostgreSQL and resolves
-/// effective Halcyon permissions via `authentik_role_mappings`.
+/// Upserts the Authentik user and synced groups into PostgreSQL and attaches the
+/// effective permissions resolved by `kronos-rbac`.
 pub async fn jit_sync_principal(
     db: &PgPool,
     identity: ExternalIdentity,
+    permissions: BTreeSet<String>,
 ) -> Result<Actor, AppError> {
     let mut tx = db.begin().await?;
 
@@ -179,10 +184,14 @@ pub async fn jit_sync_principal(
 
     tx.commit().await?;
 
-    load_principal_by_user_id(db, user_id).await
+    load_principal_by_user_id(db, user_id, permissions).await
 }
 
-pub async fn load_principal_by_user_id(db: &PgPool, user_id: Uuid) -> Result<Actor, AppError> {
+pub async fn load_principal_by_user_id(
+    db: &PgPool,
+    user_id: Uuid,
+    permissions: BTreeSet<String>,
+) -> Result<Actor, AppError> {
     let urow = sqlx::query("SELECT id, username, email FROM users WHERE id = $1")
         .bind(user_id)
         .fetch_optional(db)
@@ -212,31 +221,16 @@ pub async fn load_principal_by_user_id(db: &PgPool, user_id: Uuid) -> Result<Act
         group_names.push(r.get::<String, _>("authentik_group_name"));
     }
 
-    let rrows = sqlx::query(
-        r"
-        SELECT DISTINCT r.name, r.permissions
-        FROM roles r
-        INNER JOIN authentik_role_mappings m ON m.role_id = r.id
-        WHERE m.authentik_group_name = ANY($1)
-        ",
-    )
-    .bind(&group_names)
-    .fetch_all(db)
-    .await?;
-
-    let mut role_names = Vec::new();
-    let mut permissions = HashSet::new();
-    for r in rrows {
-        role_names.push(r.get::<String, _>("name"));
-        let perms_val: serde_json::Value = r.get("permissions");
-        if let Some(arr) = perms_val.as_array() {
-            for item in arr {
-                if let Some(p) = item.as_str() {
-                    permissions.insert(p.to_string());
-                }
-            }
-        }
-    }
+    let role_names = if permissions.contains("admin.cluster")
+        || permissions.contains("admin.rbac")
+        || permissions.contains("rbac.manage")
+    {
+        vec!["admin".to_string()]
+    } else if !permissions.is_empty() {
+        vec!["access".to_string()]
+    } else {
+        Vec::new()
+    };
 
     Ok(Actor {
         user_id,
@@ -245,6 +239,6 @@ pub async fn load_principal_by_user_id(db: &PgPool, user_id: Uuid) -> Result<Act
         group_ids,
         group_names,
         role_names,
-        permissions,
+        permissions: permissions.into_iter().collect(),
     })
 }

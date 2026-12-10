@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
-use halcyon_core::{Config, GameTemplate, load_templates_from_dir};
+use halcyon_core::{Config, GameTemplate, build_rbac_service, load_templates_from_dir};
 use halcyon_runtime::{DriverRegistry, K8sPodDriver, KubeVirtDriver, ProxmoxDriver};
-use halcyon_server::AppState;
+use halcyon_server::rbac_store::PostgresRbacStore;
 use halcyon_server::routes::templates::upsert_template;
+use halcyon_server::{AppState, router};
 use kronos_config::{AppConfig as _, Source};
 
 #[derive(Debug, Parser)]
@@ -95,6 +96,12 @@ async fn serve(source: Source) -> anyhow::Result<()> {
         seed_templates(&db, dir).await;
     }
 
+    let rbac_store = Arc::new(PostgresRbacStore::new(db.clone()));
+    let rbac = build_rbac_service(rbac_store, &cfg);
+    rbac.ensure_defaults()
+        .await
+        .context("failed to initialize RBAC permission groups")?;
+
     let mut drivers = DriverRegistry::new();
     drivers.register(Arc::new(K8sPodDriver::new(
         cfg.kubernetes.namespace.clone(),
@@ -103,13 +110,12 @@ async fn serve(source: Source) -> anyhow::Result<()> {
     drivers.register(Arc::new(ProxmoxDriver::new()));
 
     let auth = kronos_auth::Auth::builder(cfg.auth.clone(), &cfg.server)
+        .permission_resolver(Arc::new(rbac.clone()))
         .build()
         .context("failed to initialize authentication")?;
-    let state = AppState::new(db, Arc::new(cfg), drivers);
+    let state = AppState::new(db, Arc::new(cfg), drivers, rbac);
 
-    server
-        .serve(auth.install(halcyon_server::router(state)), shutdown)
-        .await
+    server.serve(auth.install(router(state)), shutdown).await
 }
 
 /// Upserts the built-in templates; a broken file is logged and skipped, never fatal.

@@ -84,6 +84,17 @@
         "server_creates_per_min": 20
       }
     },
+    "rbac": {
+      "$ref": "#/$defs/RbacConfig",
+      "default": {
+        "admin_groups": [
+          "grp-halcyon-admin"
+        ],
+        "default_access_group": "grp-halcyon-access",
+        "default_admin_group": "grp-halcyon-admin",
+        "group_prefix": "grp-halcyon-"
+      }
+    },
     "server": {
       "$ref": "#/$defs/ServerConfig",
       "default": {
@@ -529,6 +540,38 @@
           "items": {
             "type": "string"
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RbacConfig": {
+      "description": "Configuration for group naming conventions and bootstrap/builtin groups.",
+      "type": "object",
+      "properties": {
+        "admin_groups": {
+          "description": "Authentik group names treated as full-permission bootstrap administrators.",
+          "type": "array",
+          "default": [
+            "grp-app-admin"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_access_group": {
+          "description": "Built-in standard user group seeded at startup (e.g. `grp-halcyon-access`).",
+          "type": "string",
+          "default": "grp-app-access"
+        },
+        "default_admin_group": {
+          "description": "Built-in administrator group seeded at startup (e.g. `grp-halcyon-admin`).",
+          "type": "string",
+          "default": "grp-app-admin"
+        },
+        "group_prefix": {
+          "description": "Prefix used to auto-discover Authentik groups belonging to this service (e.g. `grp-halcyon-`).",
+          "type": "string",
+          "default": "grp-app-"
         }
       },
       "additionalProperties": false

@@ -11,12 +11,15 @@ publish.workspace = true
 [dependencies]
 halcyon-core.workspace = true
 halcyon-runtime.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
 dashmap.workspace = true
 futures.workspace = true
 kronos-auth.workspace = true
 kronos-http.workspace = true
+kronos-rbac.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true

@@ -4,6 +4,7 @@
 
 pub mod actor;
 pub mod error;
+pub mod rbac_store;
 pub mod routes;
 pub mod state;
 

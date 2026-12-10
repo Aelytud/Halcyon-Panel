@@ -5,26 +5,30 @@ use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{Request, StatusCode, header};
-use halcyon_core::Config;
+use axum::http::{Method, Request, StatusCode, header};
+use halcyon_core::{Config, build_rbac_service};
 use halcyon_runtime::{DriverRegistry, K8sPodDriver};
 use halcyon_server::{AppState, router};
-use serde_json::Value;
+use kronos_rbac::MemoryRbacStore;
+use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt as _;
 
 /// The production stack (Kronos middleware + auth + Halcyon routes) with a lazy, unused pool.
-fn app(cfg: Config) -> axum::Router {
+async fn app(cfg: Config) -> axum::Router {
     let db = PgPoolOptions::new()
         .connect_lazy("postgres://halcyon:halcyon@127.0.0.1:1/halcyon")
         .unwrap();
+    let rbac = build_rbac_service(Arc::new(MemoryRbacStore::new()), &cfg);
+    rbac.ensure_defaults().await.unwrap();
     let mut drivers = DriverRegistry::new();
     drivers.register(Arc::new(K8sPodDriver::new("halcyon-games".into())));
     let auth = kronos_auth::Auth::builder(cfg.auth.clone(), &cfg.server)
+        .permission_resolver(Arc::new(rbac.clone()))
         .build()
         .unwrap();
     let server = kronos_http::Server::new(cfg.server.clone());
-    server.app(auth.install(router(AppState::new(db, Arc::new(cfg), drivers))))
+    server.app(auth.install(router(AppState::new(db, Arc::new(cfg), drivers, rbac))))
 }
 
 fn forward_auth_config() -> Config {
@@ -35,12 +39,29 @@ fn forward_auth_config() -> Config {
 }
 
 fn request(uri: &str, peer: [u8; 4]) -> Request<Body> {
-    let mut req = Request::get(uri)
+    request_as(Method::GET, uri, peer, "grp-halcyon-admin", None)
+}
+
+fn request_as(
+    method: Method,
+    uri: &str,
+    peer: [u8; 4],
+    groups: &str,
+    body: Option<Value>,
+) -> Request<Body> {
+    let b = Request::builder()
+        .method(method)
+        .uri(uri)
         .header("x-authentik-uid", "u-1")
         .header("x-authentik-username", "mallory")
-        .header("x-authentik-groups", "halcyon-admins")
-        .body(Body::empty())
-        .unwrap();
+        .header("x-authentik-groups", groups);
+    let mut req = match body {
+        Some(v) => b
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v.to_string())),
+        None => b.body(Body::empty()),
+    }
+    .unwrap();
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::from((peer, 4000))));
     req
@@ -49,6 +70,7 @@ fn request(uri: &str, peer: [u8; 4]) -> Request<Body> {
 #[tokio::test]
 async fn identity_headers_from_untrusted_peer_are_rejected_as_problem_json() {
     let resp = app(forward_auth_config())
+        .await
         .oneshot(request("/api/v1/servers", [192, 168, 1, 50]))
         .await
         .unwrap();
@@ -64,13 +86,14 @@ async fn identity_headers_from_untrusted_peer_are_rejected_as_problem_json() {
 
 #[tokio::test]
 async fn every_domain_route_requires_authentication() {
-    let app = app(forward_auth_config());
+    let app = app(forward_auth_config()).await;
     for uri in [
         "/api/v1/access",
         "/api/v1/nodes",
         "/api/v1/templates",
         "/api/v1/servers",
-        "/api/v1/rbac/roles",
+        "/api/v1/rbac/groups",
+        "/api/v1/rbac/permissions",
     ] {
         let mut req = Request::get(uri).body(Body::empty()).unwrap();
         req.extensions_mut()
@@ -87,6 +110,40 @@ async fn platform_auth_endpoints_are_mounted() {
         .unwrap();
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 4000))));
-    let resp = app(forward_auth_config()).oneshot(req).await.unwrap();
+    let resp = app(forward_auth_config()).await.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn grp_halcyon_admin_gets_full_permissions_without_role_mappings_table() {
+    let app = app(forward_auth_config()).await;
+    let resp = app
+        .clone()
+        .oneshot(request_as(
+            Method::GET,
+            "/api/v1/auth/me",
+            [10, 0, 0, 5],
+            "grp-halcyon-admin",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let perms = body["permissions"].as_array().unwrap();
+    assert!(perms.iter().any(|p| p == "server.create"));
+    assert!(perms.iter().any(|p| p == "rbac.manage"));
+
+    let resp = app
+        .oneshot(request_as(
+            Method::PUT,
+            "/api/v1/rbac/groups/grp-halcyon-mods",
+            [10, 0, 0, 5],
+            "grp-halcyon-admin",
+            Some(json!({ "description": "Moderators", "permissions": ["server.view", "server.power"] })),
+        ))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }

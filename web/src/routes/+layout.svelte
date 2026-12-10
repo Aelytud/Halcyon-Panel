@@ -4,19 +4,17 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
-    Button,
+    Callout,
+    EmptyState,
     KronosShell,
     Status,
-    UserRow,
+    ToastViewport,
     registerHotkey,
-    type AelytudAppEntry,
-    type AelytudPrincipal,
     type CommandGroup,
     type NavGroupDef,
-    type StatusLineSegment
+    type NavItemDef
   } from '@aelytud/kronos-ui';
   import {
-    getAccess,
     getClusterAlert,
     getClusterSummary,
     loadShellState,
@@ -31,7 +29,6 @@
 
   const onLogin = $derived(page.url.pathname.startsWith('/login'));
 
-  // Anonymous users are redirected to /login by the API client (401 handler).
   $effect(() => {
     if (!onLogin) void loadShellState();
   });
@@ -52,7 +49,7 @@
         group: 'Navigation'
       }),
       registerHotkey('g a', () => void goto('/access'), {
-        label: 'Access & RBAC',
+        label: 'Access & permissions',
         group: 'Navigation'
       })
     ];
@@ -61,124 +58,92 @@
     };
   });
 
-  const access = $derived(getAccess());
   const clusterSummary = $derived(getClusterSummary());
   const clusterAlert = $derived(getClusterAlert());
   const currentPath = $derived(page.url.pathname);
 
-  const apps: AelytudAppEntry[] = [
-    { id: 'autoland', name: 'Autoland', href: '#autoland', icon: 'home', description: 'Portal' },
-    { id: 'keto', name: 'Keto', href: '#keto', icon: 'terminal', description: 'Workspaces' },
-    { id: 'halcyon', name: 'Halcyon', href: '/', icon: 'server', description: 'Game panel' },
-    { id: 'homemanager', name: 'Homemanager', href: '#homemanager', icon: 'activity', description: 'Smart home' }
-  ];
-
-  // Admin in Halcyon = the `admin.rbac` permission from the database role mappings.
-  const shellPrincipal = $derived<AelytudPrincipal | null>(
-    session.shellPrincipal
-      ? { ...session.shellPrincipal, isAdmin: access?.isAdmin ?? false }
-      : null
+  const hasAnyPermission = $derived(
+    session.isAdmin ||
+      session.canAny(
+        'server.view',
+        'server.create',
+        'server.power',
+        'template.manage',
+        'node.select',
+        'rbac.read',
+        'rbac.manage'
+      )
   );
 
-  const navGroups = $derived<NavGroupDef[]>([
-    {
-      items: [
-        {
-          label: 'Command menu',
-          shortcut: 'mod+k',
-          onClick: () => window.dispatchEvent(new Event('kronos:command'))
-        },
-        {
-          label: 'Servers',
-          href: '/',
-          active:
-            currentPath === '/' ||
-            (currentPath.startsWith('/servers') && currentPath !== '/servers/new'),
-          shortcut: 'g s'
-        },
-        {
-          label: 'New server',
-          href: '/servers/new',
-          active: currentPath === '/servers/new',
-          shortcut: 'g n'
-        },
-        {
-          label: 'Templates & eggs',
-          href: '/templates',
-          active: currentPath.startsWith('/templates'),
-          shortcut: 'g t'
-        }
-      ]
-    },
-    {
-      title: 'Cluster',
-      items: [
-        {
-          label: 'Nodes',
-          href: '/nodes',
-          active: currentPath.startsWith('/nodes'),
-          shortcut: 'g c'
-        },
-        {
-          label: 'Access & Settings',
-          href: '/access',
-          active: currentPath.startsWith('/access'),
-          shortcut: 'g a'
-        }
-      ]
+  const navGroups = $derived.by<NavGroupDef[]>(() => {
+    const gameItems: NavItemDef[] = [
+      {
+        label: 'Servers',
+        icon: 'server',
+        href: '/',
+        active:
+          currentPath === '/' ||
+          (currentPath.startsWith('/servers') && currentPath !== '/servers/new'),
+        shortcut: 'g s'
+      }
+    ];
+    if (session.can('server.create')) {
+      gameItems.push({
+        label: 'Deploy server',
+        icon: 'plus',
+        href: '/servers/new',
+        active: currentPath === '/servers/new',
+        shortcut: 'g n'
+      });
     }
-  ]);
+    gameItems.push({
+      label: 'Templates & eggs',
+      icon: 'box',
+      href: '/templates',
+      active: currentPath.startsWith('/templates'),
+      shortcut: 'g t'
+    });
+
+    const infraItems: NavItemDef[] = [
+      {
+        label: 'Nodes',
+        icon: 'cpu',
+        href: '/nodes',
+        active: currentPath.startsWith('/nodes'),
+        shortcut: 'g c'
+      }
+    ];
+    if (session.canViewAccess) {
+      infraItems.push({
+        label: 'Access & Groups',
+        icon: 'shield',
+        href: '/access',
+        active: currentPath.startsWith('/access'),
+        shortcut: 'g a'
+      });
+    }
+
+    return [
+      { title: 'Game Servers', items: gameItems },
+      { title: 'Cluster & Access', items: infraItems }
+    ];
+  });
 
   const commandGroups = $derived<CommandGroup[]>([
     {
-      title: 'Go to',
-      items: [
-        { label: 'Servers', shortcut: 'g s', onRun: () => void goto('/') },
-        { label: 'Deploy new server', shortcut: 'g n', onRun: () => void goto('/servers/new') },
-        { label: 'Templates & eggs', shortcut: 'g t', onRun: () => void goto('/templates') },
-        { label: 'Cluster nodes', shortcut: 'g c', onRun: () => void goto('/nodes') },
-        { label: 'Access, RBAC & Appearance', shortcut: 'g a', onRun: () => void goto('/access') }
-      ]
+      title: 'Navigate',
+      items: navGroups.flatMap((g) =>
+        g.items.map((i) => ({
+          id: i.href ?? i.label,
+          label: i.label,
+          shortcut: i.shortcut,
+          onRun: () => {
+            if (i.href) void goto(i.href);
+          }
+        }))
+      )
     }
   ]);
-
-  const statusLeft = $derived<StatusLineSegment[]>([
-    {
-      text: '1:servers',
-      href: '/',
-      active: currentPath === '/' || currentPath.startsWith('/servers')
-    },
-    {
-      text: '2:templates',
-      href: '/templates',
-      active: currentPath.startsWith('/templates')
-    },
-    {
-      text: '3:nodes',
-      href: '/nodes',
-      active: currentPath.startsWith('/nodes')
-    },
-    {
-      text: '4:access',
-      href: '/access',
-      active: currentPath.startsWith('/access')
-    }
-  ]);
-
-  const statusRight = $derived.by<StatusLineSegment[]>(() => {
-    const segs: StatusLineSegment[] = [];
-    if (clusterAlert) {
-      segs.push({ text: clusterAlert, tone: 'warning' });
-    }
-    segs.push({
-      text: clusterSummary,
-      tone: clusterSummary.includes('offline') ? 'warning' : 'success'
-    });
-    if (session.user) {
-      segs.push({ text: session.user.username });
-    }
-    return segs;
-  });
 </script>
 
 {#if onLogin}
@@ -186,51 +151,37 @@
 {:else}
   <KronosShell
     appId="halcyon"
-    appName="halcyon"
-    appSub="k8s"
-    {apps}
+    appName="Halcyon"
+    appSub="Game & VM Panel"
+    showRail={false}
     {navGroups}
     {commandGroups}
-    principal={shellPrincipal}
-    settingsHref="/access"
-    {statusLeft}
-    {statusRight}
+    principal={session.shellPrincipal}
+    accessHref={session.canViewAccess ? '/access' : undefined}
+    onSignOut={() => void session.logout()}
   >
-    {#snippet sidebarFooter()}
-      {#if session.user}
-        <div class="user-box">
-          <UserRow
-            name={session.name}
-            email={access?.roleNames.join(', ') || 'member'}
-            onclick={() => void goto('/access')}
-          />
-          <div class="user-meta">
-            {#if access?.isAdmin}
-              <Status tone="info" quiet>Admin</Status>
-            {/if}
-            {#if session.user.method !== 'dev'}
-              <Button size="sm" variant="ghost" onclick={() => void session.logout()}>Sign out</Button>
-            {/if}
-          </div>
-        </div>
-      {/if}
+    {#snippet topbar()}
+      <Status tone={clusterAlert ? 'warning' : clusterSummary.includes('offline') ? 'warning' : 'success'}>
+        {clusterAlert || clusterSummary}
+      </Status>
     {/snippet}
 
-    {@render children()}
+    {#if session.user && !hasAnyPermission}
+      <div style="padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4)">
+        <Callout tone="warning" word="No permissions assigned">
+          Signed in as <strong>{session.user.displayName ?? session.user.username}</strong> with groups
+          <code>{(session.user.groups ?? []).join(', ') || '(none)'}</code>.
+          Matching <code>grp-halcyon-*</code> Authentik groups are auto-discovered and start empty until an administrator grants permissions on the Access page.
+        </Callout>
+        <EmptyState
+          title="Waiting for server permissions"
+          description="Ask a Halcyon administrator to configure permissions for your group."
+        />
+      </div>
+    {:else}
+      {@render children()}
+    {/if}
   </KronosShell>
 {/if}
 
-<style>
-  .user-box {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .user-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 10px;
-  }
-</style>
+<ToastViewport />

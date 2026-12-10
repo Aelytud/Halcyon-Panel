@@ -120,7 +120,7 @@
       const [tplList, nodeRes, grpList, userList] = await Promise.all([
         api.get<TemplateRecord[]>('/templates'),
         api.get<NodesResponse>('/nodes'),
-        api.get<Group[]>('/rbac/groups'),
+        api.get<Group[]>('/rbac/synced-groups'),
         api.get<UserSummary[]>('/rbac/users')
       ]);
       templates = tplList;

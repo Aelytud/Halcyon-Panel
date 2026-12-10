@@ -1,7 +1,12 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
+use kronos_rbac::{
+    AccessLevel, PermissionCatalog, PermissionDef, RbacConfig, RbacService, RbacStore,
+};
 use uuid::Uuid;
 
+use crate::config::Config;
 use crate::models::{OwnerType, Server};
 
 pub const ALL_PERMISSIONS: &[&str] = &[
@@ -24,7 +29,197 @@ pub const ALL_PERMISSIONS: &[&str] = &[
     "egg.import",
     "admin.rbac",
     "admin.cluster",
+    "rbac.read",
+    "rbac.manage",
 ];
+
+pub const PERMISSIONS: &[PermissionDef] = &[
+    PermissionDef {
+        key: "server.view",
+        domain: "Servers",
+        label: "View servers",
+        description: "See owned and shared game servers, status, ports, and live node placement.",
+        access: AccessLevel::Read,
+    },
+    PermissionDef {
+        key: "server.create",
+        domain: "Servers",
+        label: "Create servers",
+        description: "Deploy new game servers or VMs from templates.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "server.power",
+        domain: "Servers",
+        label: "Power controls",
+        description: "Start, stop, restart, or kill servers.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "server.delete",
+        domain: "Servers",
+        label: "Delete servers",
+        description: "Permanently remove server workloads and storage.",
+        access: AccessLevel::Manage,
+    },
+    PermissionDef {
+        key: "server.console.read",
+        domain: "Console & Files",
+        label: "Read live console",
+        description: "Stream console logs and server output.",
+        access: AccessLevel::Read,
+    },
+    PermissionDef {
+        key: "server.console.write",
+        domain: "Console & Files",
+        label: "Send console commands",
+        description: "Execute interactive console commands on running servers.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "server.files.read",
+        domain: "Console & Files",
+        label: "Browse & read files",
+        description: "List directories and inspect server configuration files.",
+        access: AccessLevel::Read,
+    },
+    PermissionDef {
+        key: "server.files.write",
+        domain: "Console & Files",
+        label: "Edit & delete files",
+        description: "Modify, create, or delete files inside server volumes.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "server.backups.manage",
+        domain: "Configuration & Ops",
+        label: "Manage backups",
+        description: "Create, inspect, and restore server backups.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "server.schedules.manage",
+        domain: "Configuration & Ops",
+        label: "Manage schedules",
+        description: "Configure recurring restarts, backups, and commands.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "server.config.edit",
+        domain: "Configuration & Ops",
+        label: "Edit startup & variables",
+        description: "Update startup variables, scheduling mode, and node placement.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "server.mods.manage",
+        domain: "Configuration & Ops",
+        label: "Manage plugins & mods",
+        description: "Install or remove server mods and plugins.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "vm.vnc",
+        domain: "Virtual Machines",
+        label: "VNC console access",
+        description: "Attach to VNC consoles on virtual machine runtimes.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "vm.snapshot",
+        domain: "Virtual Machines",
+        label: "Manage VM snapshots",
+        description: "Capture and restore VM snapshots.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
+        key: "node.select",
+        domain: "Cluster & Templates",
+        label: "Pin preferred node",
+        description: "Override automatic scheduling and pin workloads to specific nodes.",
+        access: AccessLevel::Manage,
+    },
+    PermissionDef {
+        key: "template.manage",
+        domain: "Cluster & Templates",
+        label: "Manage templates",
+        description: "Create, update, and delete game server templates.",
+        access: AccessLevel::Manage,
+    },
+    PermissionDef {
+        key: "egg.import",
+        domain: "Cluster & Templates",
+        label: "Import Pterodactyl eggs",
+        description: "Convert Pterodactyl egg JSON manifests into Halcyon templates.",
+        access: AccessLevel::Manage,
+    },
+    PermissionDef {
+        key: "admin.cluster",
+        domain: "Cluster & Access",
+        label: "Cluster superuser",
+        description: "Full access across all user and group servers on every cluster node.",
+        access: AccessLevel::Manage,
+    },
+    PermissionDef {
+        key: "admin.rbac",
+        domain: "Cluster & Access",
+        label: "Manage sub-users & legacy RBAC",
+        description: "Manage server grants and legacy role mappings.",
+        access: AccessLevel::Manage,
+    },
+    PermissionDef {
+        key: "rbac.read",
+        domain: "Cluster & Access",
+        label: "View access groups",
+        description: "Inspect Authentik group mappings and permissions.",
+        access: AccessLevel::Read,
+    },
+    PermissionDef {
+        key: "rbac.manage",
+        domain: "Cluster & Access",
+        label: "Manage access groups",
+        description: "Create, edit, and delete Authentik group permission assignments.",
+        access: AccessLevel::Manage,
+    },
+];
+
+pub const DEFAULT_ACCESS_PERMISSIONS: &[&str] = &[
+    "server.view",
+    "server.create",
+    "server.power",
+    "server.console.read",
+    "server.console.write",
+    "server.files.read",
+    "server.files.write",
+    "server.backups.manage",
+    "server.schedules.manage",
+    "server.config.edit",
+    "server.mods.manage",
+    "vm.vnc",
+    "vm.snapshot",
+];
+
+pub fn catalog() -> PermissionCatalog {
+    PermissionCatalog::new(PERMISSIONS)
+}
+
+pub fn default_rbac_config() -> RbacConfig {
+    RbacConfig::for_app("halcyon")
+}
+
+pub fn build_rbac_service(store: Arc<dyn RbacStore>, cfg: &Config) -> RbacService {
+    let mut bootstrap_admins = Vec::new();
+    if let Some(groups) = cfg.auth.roles.get("admin") {
+        bootstrap_admins.extend(groups.iter().cloned());
+    }
+    RbacService::new(
+        store,
+        catalog(),
+        cfg.rbac.clone(),
+        DEFAULT_ACCESS_PERMISSIONS.iter().copied(),
+        bootstrap_admins,
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct Actor {
@@ -41,6 +236,7 @@ impl Actor {
     pub fn is_admin(&self) -> bool {
         self.permissions.contains("admin.rbac")
             || self.permissions.contains("admin.cluster")
+            || self.permissions.contains("rbac.manage")
             || self.permissions.contains("*")
     }
 

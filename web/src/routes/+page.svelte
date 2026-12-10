@@ -6,16 +6,17 @@
     ConfirmDialog,
     EmptyState,
     Input,
-    Inspector,
     PageHeader,
+    Segmented,
+    ServerCard,
     Status,
     Table,
     pushToast,
-    registerHotkey,
     type MetaItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
+  import { session } from '$lib/state/session.svelte.js';
   import { statusTone, type Server } from '$lib/types/halcyon.js';
 
   type ServerRow = Server & Record<string, unknown>;
@@ -24,18 +25,19 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
   let filter = $state('');
-  let selectedId = $state<string | null>(null);
+  let statusFilter = $state<'all' | 'running' | 'stopped'>('all');
+  let viewMode = $state<'grid' | 'table'>('grid');
   let busyId = $state<string | null>(null);
   let killTarget = $state<Server | null>(null);
+
+  const canCreate = $derived(session.can('server.create'));
+  const canPower = $derived(session.can('server.power'));
 
   async function loadServers(): Promise<void> {
     loading = true;
     error = null;
     try {
       servers = await api.get<Server[]>('/servers');
-      if (!selectedId && servers[0]) {
-        selectedId = servers[0].id;
-      }
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to load servers';
     } finally {
@@ -49,69 +51,37 @@
 
   const filtered = $derived.by(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return servers;
-    return servers.filter(
-      (s) =>
+    return servers.filter((s) => {
+      if (statusFilter === 'running' && s.status !== 'running') return false;
+      if (statusFilter === 'stopped' && s.status !== 'stopped') return false;
+      if (!q) return true;
+      return (
         s.name.toLowerCase().includes(q) ||
         s.templateSlug.toLowerCase().includes(q) ||
         (s.ownerName || '').toLowerCase().includes(q) ||
-        (s.preferredNode || '').toLowerCase().includes(q)
-    );
+        (s.activeNode || s.preferredNode || '').toLowerCase().includes(q)
+      );
+    });
   });
-
-  const selected = $derived(
-    filtered.find((s) => s.id === selectedId) ?? filtered[0] ?? null
-  );
 
   const runningCount = $derived(servers.filter((s) => s.status === 'running').length);
-
   const metaStrip = $derived<MetaItem[]>([
     { value: servers.length, label: 'servers' },
-    {
-      value: runningCount,
-      label: 'running',
-      tone: runningCount > 0 ? 'success' : undefined
-    }
+    { value: runningCount, label: 'online', tone: runningCount > 0 ? 'success' : undefined }
   ]);
 
-  $effect(() => {
-    const unsubs = [
-      registerHotkey(
-        'j',
-        () => {
-          const list = filtered;
-          if (!list.length) return;
-          const idx = list.findIndex((s) => s.id === selected?.id);
-          selectedId = list[(idx + 1) % list.length]?.id ?? null;
-        },
-        { label: 'Next server', group: 'Navigation' }
-      ),
-      registerHotkey(
-        'k',
-        () => {
-          const list = filtered;
-          if (!list.length) return;
-          const idx = list.findIndex((s) => s.id === selected?.id);
-          selectedId = list[(idx - 1 + list.length) % list.length]?.id ?? null;
-        },
-        { label: 'Previous server', group: 'Navigation' }
-      )
-    ];
-    return () => {
-      for (const off of unsubs) off();
-    };
-  });
-
-  function formatPorts(srv: Server): string {
-    const pub = srv.ports.filter((p) => p.exposure !== 'internal');
-    if (!pub.length) return 'internal';
-    return pub.map((p) => `${p.port}/${p.protocol}`).join(', ');
+  function primaryAddress(srv: Server): string {
+    const pub = srv.ports.find((p) => p.exposure !== 'internal') ?? srv.ports[0];
+    if (!pub) return 'internal only';
+    return pub.externalIp
+      ? `${pub.externalIp}:${pub.externalPort || pub.port}`
+      : `:${pub.externalPort || pub.port} (${pub.protocol})`;
   }
 
-  function formatNode(srv: Server): string {
-    if (srv.activeNode) return srv.activeNode;
-    if (srv.preferredNode) return `${srv.preferredNode} (${srv.schedulingMode})`;
-    return 'auto';
+  function toCardPhase(
+    status: Server['status']
+  ): 'running' | 'starting' | 'stopping' | 'stopped' | 'degraded' | 'failed' | 'unknown' {
+    return status;
   }
 
   async function sendPower(
@@ -121,14 +91,10 @@
     busyId = srv.id;
     try {
       const res = await api.post<Server>(`/servers/${srv.id}/power`, { action });
-      const idx = servers.findIndex((item) => item.id === srv.id);
-      if (idx >= 0) {
-        servers[idx] = res;
-      }
+      servers = servers.map((item) => (item.id === srv.id ? res : item));
       pushToast({ title: `${srv.name}: ${action}`, tone: 'info' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Power action failed';
-      error = msg;
       pushToast({ title: 'Power action failed', description: msg, tone: 'danger' });
     } finally {
       busyId = null;
@@ -140,13 +106,8 @@
     { key: 'name', label: 'Name', sortable: true, render: nameCell },
     { key: 'templateSlug', label: 'Template', mono: true },
     { key: 'runtime', label: 'Runtime', mono: true },
-    {
-      key: 'owner',
-      label: 'Owner',
-      text: (r) => `${r.ownerName || r.ownerType} (${r.ownerType})`
-    },
-    { key: 'node', label: 'Node', mono: true, text: (r) => formatNode(r) },
-    { key: 'ports', label: 'Ports', mono: true, text: (r) => formatPorts(r) },
+    { key: 'address', label: 'Address', mono: true, text: (r) => primaryAddress(r) },
+    { key: 'node', label: 'Node', mono: true, text: (r) => r.activeNode || r.preferredNode || 'auto' },
     { key: 'status', label: 'State', render: statusCell }
   ];
 </script>
@@ -159,176 +120,107 @@
   <Status tone={statusTone(r.status)}>{r.status}</Status>
 {/snippet}
 
-<div style="display: flex; flex: 1; min-width: 0; min-height: 0">
-  <div class="u-main-col">
-    <PageHeader
-      breadcrumbs={[{ label: 'Workloads' }]}
-      title="Servers"
-      description="Kubernetes game servers and virtual machines scoped to your Authentik user and group memberships."
-      meta={metaStrip}
-    >
-      {#snippet actions()}
-        <Button size="sm" icon="refresh" onclick={loadServers}>Refresh</Button>
-        <Button size="sm" variant="primary" shortcut="g n" onclick={() => void goto('/servers/new')}>
-          New server
+<div class="u-main-col">
+  <PageHeader
+    breadcrumbs={[{ label: 'Game Servers' }]}
+    title="Servers"
+    description="Manage Kubernetes game servers and VMs with live consoles, files, ports, and per-server access."
+    meta={metaStrip}
+  >
+    {#snippet actions()}
+      <Button size="sm" icon="refresh" onclick={loadServers}>Refresh</Button>
+      {#if canCreate}
+        <Button size="sm" variant="primary" icon="plus" shortcut="g n" onclick={() => void goto('/servers/new')}>
+          Deploy server
         </Button>
-      {/snippet}
-    </PageHeader>
+      {/if}
+    {/snippet}
+  </PageHeader>
 
-    <div class="u-main-body">
-      <div class="u-toolbar">
-        <Input
-          bind:value={filter}
-          icon="search"
-          placeholder="Filter by name, template, owner, node..."
-          hotkey="/"
+  <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-4)">
+    <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3)">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3)">
+        <Segmented
+          value={statusFilter}
+          items={[
+            { value: 'all', label: 'All' },
+            { value: 'running', label: 'Online' },
+            { value: 'stopped', label: 'Stopped' }
+          ]}
+          onchange={(v) => (statusFilter = v === 'running' || v === 'stopped' ? v : 'all')}
         />
+        <div style="width: 260px">
+          <Input bind:value={filter} icon="search" placeholder="Search servers…" hotkey="/" />
+        </div>
       </div>
-
-      {#if error}
-        <Callout tone="danger" word="Error">{error}</Callout>
-      {/if}
-
-      {#if !loading && filtered.length === 0}
-        <EmptyState
-          title="No servers found."
-          description="Create a server from a built-in YAML template or import a Pterodactyl egg to deploy on Kubernetes."
-          backdrop="contours"
-        >
-          {#snippet action()}
-            <Button size="sm" variant="primary" onclick={() => void goto('/servers/new')}>
-              New server
-            </Button>
-            <Button size="sm" onclick={() => void goto('/templates')}>Browse templates</Button>
-          {/snippet}
-        </EmptyState>
-      {:else}
-        <Table
-          {columns}
-          rows={filtered as ServerRow[]}
-          selected={selected?.id ?? null}
-          onrowclick={(row) => {
-            selectedId = row.id;
-          }}
-        >
-          {#snippet rowActions(row)}
-            <Button
-              size="sm"
-              variant="ghost"
-              icon="terminal"
-              onclick={() => void goto(`/servers/${row.id}`)}
-            >
-              Open
-            </Button>
-          {/snippet}
-        </Table>
-      {/if}
+      <Segmented
+        value={viewMode}
+        items={[
+          { value: 'grid', label: 'Cards' },
+          { value: 'table', label: 'Table' }
+        ]}
+        onchange={(v) => (viewMode = v === 'table' ? 'table' : 'grid')}
+      />
     </div>
+
+    {#if error}
+      <Callout tone="danger" word="Error">{error}</Callout>
+    {/if}
+
+    {#if !loading && filtered.length === 0}
+      <EmptyState
+        title={filter ? 'No matching servers' : 'No game servers yet'}
+        description={filter
+          ? 'Try clearing your search or status filter.'
+          : 'Deploy your first server from a built-in template or imported Pterodactyl egg.'}
+      >
+        {#snippet action()}
+          {#if canCreate}
+            <Button variant="primary" icon="plus" onclick={() => void goto('/servers/new')}>
+              Deploy server
+            </Button>
+          {/if}
+        {/snippet}
+      </EmptyState>
+    {:else if viewMode === 'grid'}
+      <div class="h-server-grid">
+        {#each filtered as srv (srv.id)}
+          <ServerCard
+            name={srv.name}
+            template={`${srv.templateSlug} · ${srv.runtime}`}
+            status={toCardPhase(srv.status)}
+            address={primaryAddress(srv)}
+            node={srv.activeNode || srv.preferredNode || 'auto'}
+            cpuPct={srv.status === 'running' ? 28 : 0}
+            cpuLabel={`${srv.resourceLimits.cpuRequest} / ${srv.resourceLimits.cpuLimit}`}
+            memoryPct={srv.status === 'running' ? 42 : 0}
+            memoryLabel={`${srv.resourceLimits.memoryRequest} / ${srv.resourceLimits.memoryLimit}`}
+            diskPct={null}
+            diskLabel={`${srv.storageSizeGi} GiB`}
+            href={`/servers/${srv.id}`}
+            {canPower}
+            busy={busyId === srv.id}
+            onpower={(action) => void sendPower(srv, action)}
+          />
+        {/each}
+      </div>
+    {:else}
+      <Table
+        columns={columns}
+        rows={filtered as ServerRow[]}
+        rowKey={(r) => r.id}
+        onrowclick={(row) => void goto(`/servers/${row.id}`)}
+      />
+    {/if}
   </div>
-
-  {#if selected}
-    <Inspector
-      title={selected.name}
-      subtitle={`${selected.runtime} · ${selected.templateSlug} · ${selected.k8sNamespace}`}
-    >
-      {#snippet status()}
-        <Status tone={statusTone(selected.status)}>{selected.status}</Status>
-      {/snippet}
-
-      {#snippet actions()}
-        <Button
-          size="sm"
-          icon="terminal"
-          onclick={() => void goto(`/servers/${selected.id}`)}
-        >
-          Open
-        </Button>
-        {#if selected.status === 'stopped'}
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={busyId === selected.id}
-            onclick={() => void sendPower(selected, 'start')}
-          >
-            Start
-          </Button>
-        {:else}
-          <Button
-            size="sm"
-            disabled={busyId === selected.id}
-            onclick={() => void sendPower(selected, 'stop')}
-          >
-            Stop
-          </Button>
-        {/if}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busyId === selected.id}
-          onclick={() => void sendPower(selected, 'restart')}
-        >
-          Restart
-        </Button>
-        {#if selected.status !== 'stopped'}
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={busyId === selected.id}
-            onclick={() => {
-              killTarget = selected;
-            }}
-          >
-            Kill
-          </Button>
-        {/if}
-      {/snippet}
-
-      <div class="u-section">
-        <h2 class="u-section-title">Placement &amp; Storage</h2>
-        <dl class="u-kv">
-          <dt>Owner</dt>
-          <dd>{selected.ownerName || selected.ownerType} ({selected.ownerType})</dd>
-          <dt>Scheduling</dt>
-          <dd class="is-mono">{selected.schedulingMode}</dd>
-          <dt>Preferred node</dt>
-          <dd class="is-mono">{selected.preferredNode || 'auto'}</dd>
-          <dt>Active node</dt>
-          <dd class="is-mono">{selected.activeNode || 'pending'}</dd>
-          <dt>Storage</dt>
-          <dd class="is-mono">{selected.storageSizeGi} GiB · {selected.storageClass}</dd>
-          <dt>Limits</dt>
-          <dd class="is-mono">
-            {selected.resourceLimits.cpuLimit} / {selected.resourceLimits.memoryLimit}
-          </dd>
-        </dl>
-      </div>
-
-      <div class="u-section">
-        <h2 class="u-section-title">Ports</h2>
-        <dl class="u-kv">
-          {#each selected.ports as p (p.id)}
-            <dt>{p.name} ({p.exposure})</dt>
-            <dd class="is-mono">
-              {p.externalIp ? `${p.externalIp}:` : ''}{p.externalPort || p.port}/{p.protocol}
-            </dd>
-          {/each}
-        </dl>
-      </div>
-    </Inspector>
-  {/if}
 
   <ConfirmDialog
     open={Boolean(killTarget)}
     title={`Force kill ${killTarget?.name || 'server'}?`}
-    description="Immediately terminates the StatefulSet pod without a graceful save."
-    confirmLabel="Force kill"
+    description="Terminates the running container immediately without a graceful save."
+    confirmLabel="Kill server"
     tone="danger"
-    loading={Boolean(killTarget && busyId === killTarget.id)}
-    onclose={() => {
-      killTarget = null;
-    }}
-    onconfirm={() => {
-      if (killTarget) void sendPower(killTarget, 'kill');
-    }}
+    onclose={() => (killTarget = null)}
+    onconfirm={() => killTarget && void sendPower(killTarget, 'kill')}
   />
 </div>

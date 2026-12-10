@@ -878,3 +878,127 @@ pub async fn delete_file(
     driver.delete_file(&server, &tpl, &query.path).await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerGrantRecord {
+    pub id: Uuid,
+    pub principal_type: OwnerType,
+    pub principal_id: Uuid,
+    pub principal_name: String,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertServerGrantRequest {
+    pub principal_type: OwnerType,
+    pub principal_id: Uuid,
+    pub permissions: Vec<String>,
+}
+
+pub async fn list_server_permissions(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<ServerGrantRecord>>, AppError> {
+    let server = load_server_record(&state.db, id).await?;
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_access_server(&principal, &server, "server.view", &grants) {
+        return Err(AppError::Forbidden("cannot view this server".to_string()));
+    }
+    let rows = sqlx::query(
+        r"
+        SELECT sp.id, sp.principal_type, sp.principal_id, sp.permissions,
+               COALESCE(u.username, g.authentik_group_name, sp.principal_id::text) AS principal_name
+        FROM server_permissions sp
+        LEFT JOIN users u ON sp.principal_type = 'user' AND u.id = sp.principal_id
+        LEFT JOIN groups g ON sp.principal_type = 'group' AND g.id = sp.principal_id
+        WHERE sp.server_id = $1
+        ORDER BY sp.principal_type, principal_name
+        ",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let ptype_str: String = r.get("principal_type");
+        let Some(principal_type) = OwnerType::parse(&ptype_str) else {
+            continue;
+        };
+        let perms_val: serde_json::Value = r.get("permissions");
+        let permissions: Vec<String> = serde_json::from_value(perms_val).unwrap_or_default();
+        out.push(ServerGrantRecord {
+            id: r.get("id"),
+            principal_type,
+            principal_id: r.get("principal_id"),
+            principal_name: r.get("principal_name"),
+            permissions,
+        });
+    }
+    Ok(Json(out))
+}
+
+pub async fn upsert_server_permission(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpsertServerGrantRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let server = load_server_record(&state.db, id).await?;
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_access_server(&principal, &server, "server.config.edit", &grants)
+        && !principal.is_admin()
+    {
+        return Err(AppError::Forbidden(
+            "missing permission server.config.edit or admin".to_string(),
+        ));
+    }
+    let ptype = match req.principal_type {
+        OwnerType::User => "user",
+        OwnerType::Group => "group",
+    };
+    let perms_json =
+        serde_json::to_value(&req.permissions).map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let row = sqlx::query(
+        r"
+        INSERT INTO server_permissions (server_id, principal_type, principal_id, permissions)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (server_id, principal_type, principal_id) DO UPDATE
+        SET permissions = EXCLUDED.permissions
+        RETURNING id
+        ",
+    )
+    .bind(id)
+    .bind(ptype)
+    .bind(req.principal_id)
+    .bind(perms_json)
+    .fetch_one(&state.db)
+    .await?;
+    let grant_id: Uuid = row.get("id");
+    Ok(Json(serde_json::json!({ "id": grant_id, "saved": true })))
+}
+
+pub async fn delete_server_permission(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path((id, grant_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let server = load_server_record(&state.db, id).await?;
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_access_server(&principal, &server, "server.config.edit", &grants)
+        && !principal.is_admin()
+    {
+        return Err(AppError::Forbidden(
+            "missing permission server.config.edit or admin".to_string(),
+        ));
+    }
+    sqlx::query("DELETE FROM server_permissions WHERE id = $1 AND server_id = $2")
+        .bind(grant_id)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}

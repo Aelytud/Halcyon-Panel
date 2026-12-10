@@ -16,6 +16,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub drivers: Arc<DriverRegistry>,
     pub actors: ActorCache,
+    pub rbac: kronos_rbac::RbacService,
     rate_limits: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
 }
 
@@ -26,12 +27,18 @@ impl std::fmt::Debug for AppState {
 }
 
 impl AppState {
-    pub fn new(db: PgPool, config: Arc<Config>, drivers: DriverRegistry) -> Self {
+    pub fn new(
+        db: PgPool,
+        config: Arc<Config>,
+        drivers: DriverRegistry,
+        rbac: kronos_rbac::RbacService,
+    ) -> Self {
         Self {
             db,
             config,
             drivers: Arc::new(drivers),
             actors: ActorCache::default(),
+            rbac,
             rate_limits: Arc::new(Mutex::new(HashMap::new())),
         }
     }

@@ -23,7 +23,9 @@ fn examples_are_valid() {
         "halcyon.forward-auth.yaml",
         "halcyon.dev.yaml",
     ] {
-        let mut yaml = std::fs::read_to_string(examples().join(name)).unwrap();
+        let mut yaml = std::fs::read_to_string(examples().join(name))
+            .unwrap()
+            .replace("\r\n", "\n");
         if !yaml.contains("\ndatabase:") {
             yaml.push_str(db);
         }

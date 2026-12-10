@@ -11,6 +11,7 @@ use crate::state::AppState;
 
 /// Builds the API router (wrap it with `Auth::install` and serve it with `kronos_http::Server`).
 pub fn router(state: AppState) -> Router {
+    let rbac_service = state.rbac.clone();
     Router::new()
         .route("/api/v1/access", get(access::get_access))
         .route("/api/v1/nodes", get(nodes::list_nodes))
@@ -42,18 +43,16 @@ pub fn router(state: AppState) -> Router {
                 .put(servers::put_file)
                 .delete(servers::delete_file),
         )
-        .route("/api/v1/rbac/permissions", get(rbac::list_permissions))
         .route(
-            "/api/v1/rbac/roles",
-            get(rbac::list_roles).post(rbac::create_role),
+            "/api/v1/servers/{id}/permissions",
+            get(servers::list_server_permissions).post(servers::upsert_server_permission),
         )
-        .route("/api/v1/rbac/roles/{id}", delete(rbac::delete_role))
-        .route("/api/v1/rbac/groups", get(rbac::list_groups))
+        .route(
+            "/api/v1/servers/{id}/permissions/{grant_id}",
+            delete(servers::delete_server_permission),
+        )
+        .route("/api/v1/rbac/synced-groups", get(rbac::list_groups))
         .route("/api/v1/rbac/users", get(rbac::list_users))
-        .route(
-            "/api/v1/rbac/mappings",
-            get(rbac::list_mappings).post(rbac::create_mapping),
-        )
-        .route("/api/v1/rbac/mappings/{id}", delete(rbac::delete_mapping))
         .with_state(state)
+        .merge(kronos_rbac::router(rbac_service))
 }

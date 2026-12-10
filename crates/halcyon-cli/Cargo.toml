@@ -22,6 +22,7 @@ kronos-auth.workspace = true
 kronos-config.workspace = true
 kronos-db.workspace = true
 kronos-http.workspace = true
+kronos-rbac.workspace = true
 kronos-telemetry.workspace = true
 schemars.workspace = true
 serde_json.workspace = true

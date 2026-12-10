@@ -9,16 +9,33 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Root configuration (`halcyon.yaml`). See `docs/configuration.md`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
     pub auth: AuthConfig,
+    #[serde(default = "crate::rbac::default_rbac_config")]
+    pub rbac: kronos_rbac::RbacConfig,
     pub telemetry: TelemetryConfig,
     pub database: DatabaseConfig,
     pub kubernetes: KubernetesConfig,
     pub templates: TemplatesConfig,
     pub limits: LimitsConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            server: ServerConfig::default(),
+            auth: AuthConfig::default(),
+            rbac: crate::rbac::default_rbac_config(),
+            telemetry: TelemetryConfig::default(),
+            database: DatabaseConfig::default(),
+            kubernetes: KubernetesConfig::default(),
+            templates: TemplatesConfig::default(),
+            limits: LimitsConfig::default(),
+        }
+    }
 }
 
 /// Where game servers run.
