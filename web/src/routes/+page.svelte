@@ -1,23 +1,28 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import {
+    Badge,
     Button,
     Callout,
     ConfirmDialog,
     EmptyState,
     Input,
+    KpiStrip,
     PageHeader,
+    Panel,
     Segmented,
     ServerCard,
     Status,
     Table,
     pushToast,
+    type KpiItem,
     type MetaItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
+  import { parseCpuMillicores, parseMemoryBytes } from '$lib/api/halcyon.js';
   import { session } from '$lib/state/session.svelte.js';
-  import { statusTone, type Server } from '$lib/types/halcyon.js';
+  import { statusTone, templateColor, templateIcon, type Server } from '$lib/types/halcyon.js';
 
   type ServerRow = Server & Record<string, unknown>;
 
@@ -65,6 +70,39 @@
   });
 
   const runningCount = $derived(servers.filter((s) => s.status === 'running').length);
+  const totalCpuCores = $derived(
+    servers.reduce((acc, s) => acc + parseCpuMillicores(s.resourceLimits.cpuLimit), 0) / 1000
+  );
+  const totalMemGiB = $derived(
+    servers.reduce((acc, s) => acc + parseMemoryBytes(s.resourceLimits.memoryLimit), 0) / 1024 ** 3
+  );
+  const totalStorageGi = $derived(servers.reduce((acc, s) => acc + s.storageSizeGi, 0));
+
+  const fleetKpis = $derived<KpiItem[]>([
+    {
+      label: 'Total servers',
+      value: servers.length,
+      note: `${servers.filter((s) => s.runtime === 'k8s-pod').length} pods · ${servers.filter((s) => s.runtime !== 'k8s-pod').length} VMs`
+    },
+    {
+      label: 'Online now',
+      value: runningCount,
+      note: servers.length ? `${Math.round((runningCount / servers.length) * 100)}% active` : 'No servers yet'
+    },
+    {
+      label: 'Allocated compute',
+      value: totalCpuCores.toFixed(1),
+      unit: 'vCPU',
+      note: `${totalMemGiB.toFixed(1)} GiB RAM limit`
+    },
+    {
+      label: 'Persistent storage',
+      value: totalStorageGi,
+      unit: 'GiB',
+      note: 'Across all PVCs'
+    }
+  ]);
+
   const metaStrip = $derived<MetaItem[]>([
     { value: servers.length, label: 'servers' },
     { value: runningCount, label: 'online', tone: runningCount > 0 ? 'success' : undefined }
@@ -92,7 +130,7 @@
     try {
       const res = await api.post<Server>(`/servers/${srv.id}/power`, { action });
       servers = servers.map((item) => (item.id === srv.id ? res : item));
-      pushToast({ title: `${srv.name}: ${action}`, tone: 'info' });
+      pushToast({ title: `${srv.name}: ${action}`, tone: action === 'stop' || action === 'kill' ? 'warning' : 'success' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Power action failed';
       pushToast({ title: 'Power action failed', description: msg, tone: 'danger' });
@@ -104,7 +142,7 @@
 
   const columns: TableColumn<ServerRow>[] = [
     { key: 'name', label: 'Name', sortable: true, render: nameCell },
-    { key: 'templateSlug', label: 'Template', mono: true },
+    { key: 'templateSlug', label: 'Template', render: templateCell },
     { key: 'runtime', label: 'Runtime', mono: true },
     { key: 'address', label: 'Address', mono: true, text: (r) => primaryAddress(r) },
     { key: 'node', label: 'Node', mono: true, text: (r) => r.activeNode || r.preferredNode || 'auto' },
@@ -116,6 +154,10 @@
   <span class="u-name">{r.name}</span>
 {/snippet}
 
+{#snippet templateCell(r: ServerRow)}
+  <Badge tone={templateColor(r.templateSlug)}>{r.templateSlug}</Badge>
+{/snippet}
+
 {#snippet statusCell(r: ServerRow)}
   <Status tone={statusTone(r.status)}>{r.status}</Status>
 {/snippet}
@@ -124,13 +166,13 @@
   <PageHeader
     breadcrumbs={[{ label: 'Game Servers' }]}
     title="Servers"
-    description="Manage Kubernetes game servers and VMs with live consoles, files, ports, and per-server access."
+    description="Manage Kubernetes game servers and VMs with live consoles, telemetry charts, files, backups, and schedules."
     meta={metaStrip}
   >
     {#snippet actions()}
       <Button size="sm" icon="refresh" onclick={loadServers}>Refresh</Button>
       {#if canCreate}
-        <Button size="sm" variant="primary" icon="plus" shortcut="g n" onclick={() => void goto('/servers/new')}>
+        <Button size="sm" variant="success" icon="plus" shortcut="g n" onclick={() => void goto('/servers/new')}>
           Deploy server
         </Button>
       {/if}
@@ -138,6 +180,12 @@
   </PageHeader>
 
   <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-4)">
+    {#if servers.length > 0}
+      <Panel flush>
+        <KpiStrip items={fleetKpis} {loading} />
+      </Panel>
+    {/if}
+
     <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3)">
       <div style="display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3)">
         <Segmented
@@ -176,7 +224,7 @@
       >
         {#snippet action()}
           {#if canCreate}
-            <Button variant="primary" icon="plus" onclick={() => void goto('/servers/new')}>
+            <Button variant="success" icon="plus" onclick={() => void goto('/servers/new')}>
               Deploy server
             </Button>
           {/if}
@@ -187,16 +235,17 @@
         {#each filtered as srv (srv.id)}
           <ServerCard
             name={srv.name}
-            template={`${srv.templateSlug} · ${srv.runtime}`}
+            template={srv.templateSlug}
+            category={srv.runtime}
+            icon={templateIcon(srv.templateSlug, srv.runtime)}
             status={toCardPhase(srv.status)}
             address={primaryAddress(srv)}
             node={srv.activeNode || srv.preferredNode || 'auto'}
-            cpuPct={srv.status === 'running' ? 28 : 0}
-            cpuLabel={`${srv.resourceLimits.cpuRequest} / ${srv.resourceLimits.cpuLimit}`}
-            memoryPct={srv.status === 'running' ? 42 : 0}
-            memoryLabel={`${srv.resourceLimits.memoryRequest} / ${srv.resourceLimits.memoryLimit}`}
-            diskPct={null}
-            diskLabel={`${srv.storageSizeGi} GiB`}
+            resources={[
+              { label: 'CPU', value: srv.resourceLimits.cpuLimit },
+              { label: 'Memory', value: srv.resourceLimits.memoryLimit },
+              { label: 'Disk', value: `${srv.storageSizeGi} GiB` }
+            ]}
             href={`/servers/${srv.id}`}
             {canPower}
             busy={busyId === srv.id}

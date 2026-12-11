@@ -1,4 +1,4 @@
-import type { Tone } from "@aelytud/kronos-ui";
+import type { RailIconName, SemanticColor, Tone } from "@aelytud/kronos-ui";
 
 /** `GET /api/v1/access` – Halcyon RBAC of the signed-in user (identity: `session.user`). */
 export interface Access {
@@ -48,11 +48,63 @@ export interface Server {
   resourceLimits: ResourceLimits;
   status:
     "stopped" | "starting" | "running" | "degraded" | "failed" | "unknown";
+  statusMessage?: string | null;
+  image?: string | null;
   activeNode?: string | null;
   ports: ServerPort[];
   createdAt: string;
   updatedAt: string;
   clusterWarning?: string | null;
+}
+
+export interface ServerStats {
+  available: boolean;
+  message?: string | null;
+  cpuMillicores?: number | null;
+  memoryBytes?: number | null;
+  restartCount: number;
+  startedAt?: string | null;
+}
+
+export interface BackupRecord {
+  id: string;
+  serverId: string;
+  name: string;
+  backend: string;
+  snapshotName?: string | null;
+  sizeBytes?: number | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  serverId: string;
+  name: string;
+  cronExpr: string;
+  action: "start" | "stop" | "restart" | "command" | "backup";
+  payload: Record<string, unknown>;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  actorUserId?: string | null;
+  actorUsername?: string | null;
+  action: string;
+  targetType: string;
+  targetId?: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ModEntry {
+  name: string;
+  path: string;
+  size: number;
+  modified?: string | null;
 }
 
 export interface TemplateVariable {
@@ -175,4 +227,24 @@ export function statusTone(status: string): Tone | undefined {
     default:
       return undefined;
   }
+}
+
+export function templateColor(slugOrCategory: string): SemanticColor {
+  const s = slugOrCategory.toLowerCase();
+  if (s.includes("minecraft") || s.includes("paper") || s.includes("fabric") || s.includes("forge")) return "emerald";
+  if (s.includes("satisfactory") || s.includes("factorio")) return "orange";
+  if (s.includes("7dtd") || s.includes("rust") || s.includes("ark")) return "rose";
+  if (s.includes("valheim") || s.includes("terraria") || s.includes("palworld")) return "amber";
+  if (s.includes("vm") || s.includes("ubuntu") || s.includes("debian") || s.includes("linux")) return "sky";
+  if (s.includes("voice") || s.includes("teamspeak") || s.includes("discord")) return "violet";
+  return "teal";
+}
+
+export function templateIcon(slugOrCategory: string, runtime?: string): RailIconName {
+  if (runtime === "kubevirt" || runtime === "proxmox") return "monitor";
+  const s = slugOrCategory.toLowerCase();
+  if (s.includes("vm") || s.includes("ubuntu") || s.includes("debian")) return "monitor";
+  if (s.includes("web") || s.includes("proxy") || s.includes("velocity")) return "globe";
+  if (s.includes("db") || s.includes("postgres") || s.includes("redis")) return "database";
+  return "gamepad";
 }
