@@ -30,7 +30,6 @@ spec:
       protocol: TCP
       exposure: internal
   storage:
-    storageClass: longhorn-game-fast
     sizeGi: 20
     mountPath: /home/container
   resources:
@@ -72,15 +71,26 @@ spec:
         enable-rcon: "true"
         rcon.port: "{{PORT_RCON}}"
   install:
-    image: ghcr.io/pterodactyl/yolks:java_21
-    entrypoint: ash
+    image: ghcr.io/pterodactyl/installers:debian
+    entrypoint: bash
     script: |
-      #!/bin/ash
-      set -e
+      #!/bin/bash
+      set -euo pipefail
+      mkdir -p /mnt/server
       cd /mnt/server
       echo "eula=${EULA:-TRUE}" > eula.txt
-      if [ ! -f "${SERVER_JARFILE:-server.jar}" ]; then
-        echo "Download PaperMC ${MINECRAFT_VERSION:-latest} into /mnt/server/${SERVER_JARFILE:-server.jar}"
+      JAR="${SERVER_JARFILE:-server.jar}"
+      if [ ! -f "${JAR}" ]; then
+        VER="${MINECRAFT_VERSION:-latest}"
+        if [ "${VER}" = "latest" ] || [ -z "${VER}" ]; then
+          VER="$(curl -fsSL https://api.papermc.io/v2/projects/paper | jq -r '.versions[-1]')"
+        fi
+        BUILD="$(curl -fsSL "https://api.papermc.io/v2/projects/paper/versions/${VER}/builds" | jq -r '.builds | map(select(.channel == "default")) | .[-1].build // .builds[-1].build')"
+        if [ -z "${BUILD}" ] || [ "${BUILD}" = "null" ]; then
+          echo "Failed to resolve PaperMC build for version ${VER}" >&2
+          exit 1
+        fi
+        curl -fsSL -o "${JAR}" "https://api.papermc.io/v2/projects/paper/versions/${VER}/builds/${BUILD}/downloads/paper-${VER}-${BUILD}.jar"
       fi
   query:
     protocol: minecraft

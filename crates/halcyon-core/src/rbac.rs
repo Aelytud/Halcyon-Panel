@@ -183,6 +183,21 @@ pub const PERMISSIONS: &[PermissionDef] = &[
     },
 ];
 
+pub const SERVER_GRANTABLE_PERMISSIONS: &[&str] = &[
+    "server.view",
+    "server.power",
+    "server.console.read",
+    "server.console.write",
+    "server.files.read",
+    "server.files.write",
+    "server.backups.manage",
+    "server.schedules.manage",
+    "server.config.edit",
+    "server.mods.manage",
+    "vm.vnc",
+    "vm.snapshot",
+];
+
 pub const DEFAULT_ACCESS_PERMISSIONS: &[&str] = &[
     "server.view",
     "server.create",
@@ -252,6 +267,16 @@ pub struct ServerPermissionGrant {
     pub permissions: HashSet<String>,
 }
 
+/// Returns `true` if `principal` directly owns `server` (either as user owner or group member).
+pub fn is_server_owner(principal: &Actor, server: &Server) -> bool {
+    match server.owner_type {
+        OwnerType::User => server.owner_user_id == Some(principal.user_id),
+        OwnerType::Group => server
+            .owner_group_id
+            .is_some_and(|gid| principal.group_ids.contains(&gid)),
+    }
+}
+
 /// Evaluates whether `principal` can perform `required_perm` on `server`.
 ///
 /// Rules:
@@ -260,7 +285,8 @@ pub struct ServerPermissionGrant {
 ///    the user must hold `required_perm` in their synced Authentik role permissions.
 /// 3. If `server.owner_type == Group` and `server.owner_group_id` is in `principal.group_ids`,
 ///    the user must hold `required_perm` in their synced Authentik role permissions.
-/// 4. Otherwise, explicit per-server grants for the user or one of their groups may grant `required_perm`.
+/// 4. Otherwise, explicit per-server grants for the user or one of their groups may grant `required_perm`
+///    (wildcards `"*"` in per-server grants are never honored).
 pub fn can_access_server(
     principal: &Actor,
     server: &Server,
@@ -271,14 +297,7 @@ pub fn can_access_server(
         return true;
     }
 
-    let is_owner = match server.owner_type {
-        OwnerType::User => server.owner_user_id == Some(principal.user_id),
-        OwnerType::Group => server
-            .owner_group_id
-            .is_some_and(|gid| principal.group_ids.contains(&gid)),
-    };
-
-    if is_owner && principal.permissions.contains(required_perm) {
+    if is_server_owner(principal, server) && principal.permissions.contains(required_perm) {
         return true;
     }
 
@@ -287,8 +306,7 @@ pub fn can_access_server(
             OwnerType::User => grant.principal_id == principal.user_id,
             OwnerType::Group => principal.group_ids.contains(&grant.principal_id),
         };
-        if matches && (grant.permissions.contains(required_perm) || grant.permissions.contains("*"))
-        {
+        if matches && grant.permissions.contains(required_perm) {
             return true;
         }
     }
@@ -325,6 +343,8 @@ mod tests {
             env_vars: HashMap::new(),
             resource_limits: ResourceLimits::default(),
             status: ServerStatus::Running,
+            status_message: None,
+            image: None,
             active_node: Some("pve-01".to_string()),
             ports: Vec::new(),
             created_at: Utc::now(),
@@ -397,5 +417,30 @@ mod tests {
             &[grant]
         ));
         assert!(!can_access_server(&guest, &srv, "server.power", &[]));
+    }
+
+    #[test]
+    fn wildcard_extra_grant_is_ignored_and_owner_check_works() {
+        let uid = Uuid::new_v4();
+        let gid = Uuid::new_v4();
+        let owner_uid = Uuid::new_v4();
+        let user_srv = sample_server(OwnerType::User, owner_uid);
+        let group_srv = sample_server(OwnerType::Group, gid);
+
+        let guest = principal_with(uid, vec![gid], vec![]);
+        assert!(!is_server_owner(&guest, &user_srv));
+        assert!(is_server_owner(&guest, &group_srv));
+
+        let wildcard_grant = ServerPermissionGrant {
+            principal_type: OwnerType::User,
+            principal_id: uid,
+            permissions: ["*"].into_iter().map(ToString::to_string).collect(),
+        };
+        assert!(!can_access_server(
+            &guest,
+            &user_srv,
+            "server.delete",
+            &[wildcard_grant]
+        ));
     }
 }

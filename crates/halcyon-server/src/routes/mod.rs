@@ -1,11 +1,12 @@
 pub mod access;
 pub mod nodes;
+pub mod ops;
 pub mod rbac;
 pub mod servers;
 pub mod templates;
 
 use axum::Router;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 
 use crate::state::AppState;
 
@@ -15,6 +16,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/access", get(access::get_access))
         .route("/api/v1/nodes", get(nodes::list_nodes))
+        .route("/api/v1/audit-logs", get(ops::list_global_audit_logs))
         .route(
             "/api/v1/templates",
             get(templates::list_templates).post(templates::create_template),
@@ -35,13 +37,67 @@ pub fn router(state: AppState) -> Router {
                 .delete(servers::delete_server),
         )
         .route("/api/v1/servers/{id}/power", post(servers::power_server))
+        .route(
+            "/api/v1/servers/{id}/reinstall",
+            post(ops::reinstall_server),
+        )
+        .route("/api/v1/servers/{id}/stats", get(ops::get_server_stats))
         .route("/api/v1/servers/{id}/yaml", get(servers::get_server_yaml))
         .route("/api/v1/servers/{id}/console", get(servers::console_ws))
+        .route(
+            "/api/v1/servers/{id}/ports",
+            get(ops::list_server_ports).post(ops::add_server_port),
+        )
+        .route(
+            "/api/v1/servers/{id}/ports/{port_id}",
+            delete(ops::delete_server_port),
+        )
         .route(
             "/api/v1/servers/{id}/files",
             get(servers::get_files)
                 .put(servers::put_file)
                 .delete(servers::delete_file),
+        )
+        .route("/api/v1/servers/{id}/files/mkdir", post(ops::mkdir_file))
+        .route("/api/v1/servers/{id}/files/rename", post(ops::rename_file))
+        .route(
+            "/api/v1/servers/{id}/files/compress",
+            post(ops::compress_files),
+        )
+        .route(
+            "/api/v1/servers/{id}/files/extract",
+            post(ops::extract_archive),
+        )
+        .route(
+            "/api/v1/servers/{id}/files/download",
+            get(ops::download_file),
+        )
+        .route("/api/v1/servers/{id}/files/upload", post(ops::upload_file))
+        .route(
+            "/api/v1/servers/{id}/config/apply",
+            post(ops::apply_config_files),
+        )
+        .route("/api/v1/servers/{id}/mods", get(ops::list_mods))
+        .route("/api/v1/servers/{id}/mods/{name}", delete(ops::delete_mod))
+        .route(
+            "/api/v1/servers/{id}/backups",
+            get(ops::list_backups).post(ops::create_backup),
+        )
+        .route(
+            "/api/v1/servers/{id}/backups/{backup_id}",
+            delete(ops::delete_backup),
+        )
+        .route(
+            "/api/v1/servers/{id}/schedules",
+            get(ops::list_schedules).post(ops::create_schedule),
+        )
+        .route(
+            "/api/v1/servers/{id}/schedules/{schedule_id}",
+            patch(ops::update_schedule).delete(ops::delete_schedule),
+        )
+        .route(
+            "/api/v1/servers/{id}/audit-logs",
+            get(ops::list_server_audit_logs),
         )
         .route(
             "/api/v1/servers/{id}/permissions",

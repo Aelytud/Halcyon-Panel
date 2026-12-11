@@ -207,8 +207,10 @@
           "default": 20
         },
         "storageClass": {
-          "type": "string",
-          "default": "longhorn-game-fast"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },

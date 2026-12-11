@@ -7,7 +7,8 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::actor::CurrentUser;
-use crate::error::AppError;
+use crate::audit::record_audit;
+use crate::error::{AppError, is_pg_error_code};
 use crate::state::AppState;
 
 #[derive(Serialize)]
@@ -34,6 +35,8 @@ pub struct CreateTemplateRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ImportPterodactylRequest {
     pub egg_json: String,
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 fn row_to_template(row: &sqlx::postgres::PgRow) -> Result<TemplateRecord, AppError> {
@@ -88,9 +91,17 @@ pub async fn upsert_template(
 }
 
 pub async fn list_templates(
-    CurrentUser(_principal): CurrentUser,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<TemplateRecord>>, AppError> {
+    if !principal.has_global_permission("server.view")
+        && !principal.has_global_permission("server.create")
+        && !principal.has_global_permission("template.manage")
+    {
+        return Err(AppError::Forbidden(
+            "missing permission server.view, server.create, or template.manage".to_string(),
+        ));
+    }
     let rows = sqlx::query(
         "SELECT id, slug, name, category, source, yaml_spec, parsed_spec, created_at, updated_at FROM templates ORDER BY name",
     )
@@ -115,6 +126,15 @@ pub async fn create_template(
     }
     let tpl = GameTemplate::from_yaml(&req.yaml)?;
     let record = upsert_template(&state.db, &req.yaml, &tpl).await?;
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "template.upsert",
+        "template",
+        Some(&record.id.to_string()),
+        serde_json::json!({ "slug": record.slug }),
+    )
+    .await;
     Ok(Json(record))
 }
 
@@ -131,8 +151,29 @@ pub async fn import_pterodactyl(
         ));
     }
     let tpl = convert_pterodactyl_egg_to_template(&req.egg_json)?;
+    if !req.overwrite {
+        let existing = sqlx::query("SELECT id FROM templates WHERE slug = $1")
+            .bind(&tpl.metadata.id)
+            .fetch_optional(&state.db)
+            .await?;
+        if existing.is_some() {
+            return Err(AppError::Conflict(format!(
+                "template '{}' already exists; pass overwrite=true to replace",
+                tpl.metadata.id
+            )));
+        }
+    }
     let yaml_spec = tpl.to_yaml()?;
     let record = upsert_template(&state.db, &yaml_spec, &tpl).await?;
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "template.import_pterodactyl",
+        "template",
+        Some(&record.id.to_string()),
+        serde_json::json!({ "slug": record.slug }),
+    )
+    .await;
     Ok(Json(record))
 }
 
@@ -146,12 +187,30 @@ pub async fn delete_template(
             "missing permission template.manage".to_string(),
         ));
     }
-    let res = sqlx::query("DELETE FROM templates WHERE id = $1")
+    let res = match sqlx::query("DELETE FROM templates WHERE id = $1")
         .bind(id)
         .execute(&state.db)
-        .await?;
+        .await
+    {
+        Ok(res) => res,
+        Err(err) if is_pg_error_code(&err, "23503") => {
+            return Err(AppError::Conflict(
+                "template is in use by existing servers".to_string(),
+            ));
+        }
+        Err(err) => return Err(err.into()),
+    };
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound("template not found".to_string()));
     }
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "template.delete",
+        "template",
+        Some(&id.to_string()),
+        serde_json::json!({}),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }

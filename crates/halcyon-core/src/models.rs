@@ -214,10 +214,74 @@ pub struct Server {
     pub env_vars: HashMap<String, String>,
     pub resource_limits: ResourceLimits,
     pub status: ServerStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     pub active_node: Option<String>,
     pub ports: Vec<ServerPort>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStats {
+    pub available: bool,
+    pub message: Option<String>,
+    pub cpu_millicores: Option<u64>,
+    pub memory_bytes: Option<u64>,
+    pub restart_count: i32,
+    pub started_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRecord {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub backend: String,
+    pub snapshot_name: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRecord {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub cron_expr: String,
+    pub action: String,
+    pub payload: serde_json::Value,
+    pub enabled: bool,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogRecord {
+    pub id: Uuid,
+    pub actor_user_id: Option<Uuid>,
+    pub actor_username: Option<String>,
+    pub action: String,
+    pub target_type: String,
+    pub target_id: Option<String>,
+    pub metadata: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModEntry {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub modified: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

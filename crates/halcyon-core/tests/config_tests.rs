@@ -37,7 +37,7 @@ fn examples_are_valid() {
 #[test]
 fn example_game_templates_are_valid() {
     let loaded = load_templates_from_dir(&examples().join("templates")).unwrap();
-    assert!(loaded.len() >= 4);
+    assert!(loaded.len() >= 3);
 }
 
 #[test]

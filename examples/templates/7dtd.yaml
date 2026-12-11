@@ -14,10 +14,10 @@ spec:
     alternatives:
       - ghcr.io/pterodactyl/games:source
   startup:
-    command: "/home/sdtdserver/server/startserver.sh -configfile=/home/container/serverconfig.xml"
+    command: "/home/sdtdserver/init.sh"
     stop:
-      method: stdin
-      command: "shutdown"
+      method: signal
+      command: ""
       timeoutSeconds: 45
     doneMarker: "GameServer.Init successful"
   ports:
@@ -46,9 +46,8 @@ spec:
       protocol: TCP
       exposure: internal
   storage:
-    storageClass: longhorn-game-fast
     sizeGi: 25
-    mountPath: /home/container
+    mountPath: /home/sdtdserver/serverfiles
   resources:
     requests:
       cpu: "2000m"
@@ -79,6 +78,16 @@ spec:
       label: Telnet Password
       description: Internal RCON/Telnet password.
       default: changeme
+      rules: "required|string"
+    - key: START_MODE
+      label: Start Mode
+      description: Container startup mode (1 = install/update and start).
+      default: "1"
+      rules: "required|integer"
+    - key: VERSION
+      label: Game Branch
+      description: Steam branch (stable, latest_experimental, etc.).
+      default: stable
       rules: "required|string"
   configFiles:
     - path: serverconfig.xml

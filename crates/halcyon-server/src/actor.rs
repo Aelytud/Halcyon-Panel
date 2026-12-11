@@ -18,7 +18,7 @@ use kronos_auth::Principal;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::error::AppError;
+use crate::error::{AppError, is_pg_error_code};
 use crate::state::AppState;
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
@@ -125,6 +125,27 @@ pub async fn jit_sync_principal(
     identity: ExternalIdentity,
     permissions: BTreeSet<String>,
 ) -> Result<Actor, AppError> {
+    let user_id = match upsert_user_and_groups(db, &identity, &identity.username).await {
+        Ok(id) => id,
+        Err(AppError::Database(ref err)) if is_pg_error_code(err, "23505") => {
+            let disambiguated = format!(
+                "{}-{}",
+                identity.username,
+                short_uid_suffix(&identity.authentik_uid)
+            );
+            upsert_user_and_groups(db, &identity, &disambiguated).await?
+        }
+        Err(err) => return Err(err),
+    };
+
+    load_principal_by_user_id(db, user_id, permissions).await
+}
+
+async fn upsert_user_and_groups(
+    db: &PgPool,
+    identity: &ExternalIdentity,
+    username: &str,
+) -> Result<Uuid, AppError> {
     let mut tx = db.begin().await?;
 
     let user_row = sqlx::query(
@@ -140,7 +161,7 @@ pub async fn jit_sync_principal(
         ",
     )
     .bind(&identity.authentik_uid)
-    .bind(&identity.username)
+    .bind(username)
     .bind(&identity.email)
     .bind(&identity.display_name)
     .fetch_one(&mut *tx)
@@ -183,8 +204,16 @@ pub async fn jit_sync_principal(
     }
 
     tx.commit().await?;
+    Ok(user_id)
+}
 
-    load_principal_by_user_id(db, user_id, permissions).await
+fn short_uid_suffix(uid: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in uid.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:06x}", hash & 0x00ff_ffff)
 }
 
 pub async fn load_principal_by_user_id(

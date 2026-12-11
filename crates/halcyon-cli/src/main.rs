@@ -114,6 +114,8 @@ async fn serve(source: Source) -> anyhow::Result<()> {
         .build()
         .context("failed to initialize authentication")?;
     let state = AppState::new(db, Arc::new(cfg), drivers, rbac);
+    halcyon_server::reconciler::spawn_status_reconciler(state.clone(), shutdown.clone());
+    halcyon_server::reconciler::spawn_schedule_runner(state.clone(), shutdown.clone());
 
     server.serve(auth.install(router(state)), shutdown).await
 }

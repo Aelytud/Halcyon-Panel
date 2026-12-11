@@ -1,12 +1,19 @@
 pub mod config;
+pub mod config_patch;
+pub mod cron;
 pub mod models;
 pub mod pterodactyl;
+pub mod quantity;
 pub mod rbac;
 pub mod template;
 
+pub use config::{Config, KubernetesConfig, LimitsConfig, TemplatesConfig};
+pub use config_patch::{apply_config_patch, build_template_vars, substitute_placeholders};
+pub use cron::CronSchedule;
 pub use models::*;
 pub use pterodactyl::*;
+pub use quantity::{
+    memory_to_mib, parse_cpu_millicores, parse_memory_bytes, validate_resource_limits,
+};
 pub use rbac::*;
 pub use template::*;
-
-pub use config::{Config, KubernetesConfig, LimitsConfig, TemplatesConfig};

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -6,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::models::{PortExposure, PortProtocol, RuntimeKind, SchedulingMode};
+use crate::models::{PortExposure, PortProtocol, RuntimeKind, SchedulingMode, ServerPort};
 
 #[derive(Debug, Error)]
 pub enum TemplateError {
@@ -123,16 +124,22 @@ pub struct TemplatePort {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageSpec {
-    #[serde(default = "default_storage_class")]
-    pub storage_class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_class: Option<String>,
     #[serde(default = "default_size_gi")]
     pub size_gi: i32,
     #[serde(default = "default_mount_path")]
     pub mount_path: String,
 }
 
-fn default_storage_class() -> String {
-    "longhorn-game-fast".to_string()
+impl StorageSpec {
+    /// Returns the non-empty configured `StorageClass`, if any.
+    pub fn effective_storage_class(&self) -> Option<&str> {
+        self.storage_class
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
 }
 
 fn default_size_gi() -> i32 {
@@ -305,7 +312,7 @@ impl GameTemplate {
     }
 
     /// Renders `spec.startup.command` by substituting `{{VAR}}` placeholders with
-    /// provided values or template defaults.
+    /// provided values or template defaults (for preview/display).
     pub fn render_startup(&self, overrides: &HashMap<String, String>) -> String {
         let mut merged = HashMap::new();
         for var in &self.spec.variables {
@@ -336,6 +343,247 @@ impl GameTemplate {
         }
         cmd
     }
+
+    /// Validates and merges user-supplied environment variable overrides against template
+    /// declarations (`user_editable`, `rules`) and safe environment variable naming rules.
+    pub fn validate_env_vars(
+        &self,
+        overrides: &HashMap<String, String>,
+        is_admin: bool,
+    ) -> Result<HashMap<String, String>, TemplateError> {
+        let mut merged = HashMap::new();
+        for var in &self.spec.variables {
+            merged.insert(var.key.clone(), var.default.clone());
+        }
+
+        for (key, value) in overrides {
+            if !is_valid_env_key(key) {
+                return Err(TemplateError::Validation(format!(
+                    "invalid environment variable key '{key}'"
+                )));
+            }
+            if value.contains('\0') {
+                return Err(TemplateError::Validation(format!(
+                    "environment variable '{key}' contains invalid NUL byte"
+                )));
+            }
+            if let Some(decl) = self.spec.variables.iter().find(|v| &v.key == key) {
+                if !decl.user_editable && !is_admin && value != &decl.default {
+                    return Err(TemplateError::Validation(format!(
+                        "variable '{key}' is not user-editable"
+                    )));
+                }
+            } else if !is_admin {
+                return Err(TemplateError::Validation(format!(
+                    "undeclared environment variable '{key}' requires admin privileges"
+                )));
+            }
+            merged.insert(key.clone(), value.clone());
+        }
+
+        for var in &self.spec.variables {
+            let val = merged.get(&var.key).map_or_default(String::as_str);
+            validate_variable_rules(&var.key, val, &var.rules)?;
+        }
+
+        Ok(merged)
+    }
+
+    /// Renders a shell-safe startup script that references container environment variables
+    /// (`"${VAR}"` / `${VAR}`) instead of interpolating user-controlled strings, and uses
+    /// `exec` for simple single commands so PID 1 receives `SIGTERM`.
+    pub fn render_safe_startup_script(&self, ports: &[ServerPort]) -> String {
+        let mut allowed_keys: Vec<String> =
+            self.spec.variables.iter().map(|v| v.key.clone()).collect();
+        allowed_keys.push("SERVER_MEMORY".to_string());
+        allowed_keys.push("SERVER_IP".to_string());
+        allowed_keys.push("SERVER_PORT".to_string());
+        for port in &self.spec.ports {
+            allowed_keys.push(port_env_key(&port.name));
+        }
+        for port in ports {
+            allowed_keys.push(port_env_key(&port.name));
+        }
+
+        let raw = self.spec.startup.command.trim();
+        let mut out = String::with_capacity(raw.len() + 16);
+        let mut idx = 0;
+        let mut in_double_quotes = false;
+        let mut in_single_quotes = false;
+        let mut escaped = false;
+
+        while idx < raw.len() {
+            let rest = &raw[idx..];
+            if !in_single_quotes
+                && !escaped
+                && rest.starts_with("{{")
+                && let Some(end_rel) = rest[2..].find("}}")
+            {
+                let key = rest[2..2 + end_rel].trim();
+                if is_valid_env_key(key)
+                    && (allowed_keys.iter().any(|k| k == key) || key.starts_with("PORT_"))
+                {
+                    let prev_char = raw[..idx].chars().next_back();
+                    let next_char = raw[idx + 2 + end_rel + 2..].chars().next();
+                    let is_standalone = !in_double_quotes
+                        && prev_char.is_none_or(char::is_whitespace)
+                        && next_char.is_none_or(char::is_whitespace);
+                    if is_standalone {
+                        let _ = write!(out, "\"${{{key}}}\"");
+                    } else {
+                        let _ = write!(out, "${{{key}}}");
+                    }
+                    idx += 2 + end_rel + 2;
+                    continue;
+                }
+            }
+
+            let Some(ch) = rest.chars().next() else {
+                break;
+            };
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' && !in_single_quotes {
+                escaped = true;
+            } else if ch == '"' && !in_single_quotes {
+                in_double_quotes = !in_double_quotes;
+            } else if ch == '\'' && !in_double_quotes {
+                in_single_quotes = !in_single_quotes;
+            }
+            out.push(ch);
+            idx += ch.len_utf8();
+        }
+
+        let trimmed = out.trim();
+        let is_simple_command = !trimmed.is_empty()
+            && !trimmed.starts_with("exec ")
+            && !trimmed.contains('\n')
+            && !trimmed.contains(';')
+            && !trimmed.contains("&&")
+            && !trimmed.contains("||")
+            && !trimmed.contains('|');
+        if is_simple_command {
+            format!("exec {trimmed}")
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+pub fn port_env_key(port_name: &str) -> String {
+    format!(
+        "PORT_{}",
+        port_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            })
+            .collect::<String>()
+    )
+}
+
+pub fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn validate_variable_rules(key: &str, value: &str, rules: &str) -> Result<(), TemplateError> {
+    if rules.trim().is_empty() {
+        return Ok(());
+    }
+    let parts: Vec<&str> = rules
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let is_nullable = parts.contains(&"nullable");
+    if value.trim().is_empty() {
+        if parts.contains(&"required") && !is_nullable {
+            return Err(TemplateError::Validation(format!(
+                "variable '{key}' is required"
+            )));
+        }
+        if is_nullable {
+            return Ok(());
+        }
+    }
+
+    for rule in parts {
+        if rule == "required" || rule == "nullable" || rule == "string" {
+            continue;
+        }
+        if rule == "integer" {
+            if value.trim().parse::<i64>().is_err() {
+                return Err(TemplateError::Validation(format!(
+                    "variable '{key}' must be an integer"
+                )));
+            }
+        } else if rule == "numeric" {
+            if value.trim().parse::<f64>().is_err() {
+                return Err(TemplateError::Validation(format!(
+                    "variable '{key}' must be numeric"
+                )));
+            }
+        } else if rule == "boolean" {
+            let lower = value.trim().to_ascii_lowercase();
+            if !matches!(lower.as_str(), "true" | "false" | "1" | "0" | "yes" | "no") {
+                return Err(TemplateError::Validation(format!(
+                    "variable '{key}' must be a boolean"
+                )));
+            }
+        } else if rule == "alpha_dash" {
+            if !value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(TemplateError::Validation(format!(
+                    "variable '{key}' must contain only alphanumeric, '-', or '_' characters"
+                )));
+            }
+        } else if let Some(min_str) = rule.strip_prefix("min:") {
+            if let Ok(min_val) = min_str.parse::<i64>() {
+                if let Ok(n) = value.trim().parse::<i64>() {
+                    if n < min_val {
+                        return Err(TemplateError::Validation(format!(
+                            "variable '{key}' must be >= {min_val}"
+                        )));
+                    }
+                } else if min_val > 0 && usize::try_from(min_val).is_ok_and(|m| value.len() < m) {
+                    return Err(TemplateError::Validation(format!(
+                        "variable '{key}' must be at least {min_val} characters"
+                    )));
+                }
+            }
+        } else if let Some(max_str) = rule.strip_prefix("max:") {
+            if let Ok(max_val) = max_str.parse::<i64>() {
+                if let Ok(n) = value.trim().parse::<i64>() {
+                    if n > max_val {
+                        return Err(TemplateError::Validation(format!(
+                            "variable '{key}' must be <= {max_val}"
+                        )));
+                    }
+                } else if max_val >= 0 && usize::try_from(max_val).is_ok_and(|m| value.len() > m) {
+                    return Err(TemplateError::Validation(format!(
+                        "variable '{key}' must be at most {max_val} characters"
+                    )));
+                }
+            }
+        } else if let Some(allowed) = rule.strip_prefix("in:") {
+            let options: Vec<&str> = allowed.split(',').map(str::trim).collect();
+            if !options.contains(&value.trim()) {
+                return Err(TemplateError::Validation(format!(
+                    "variable '{key}' must be one of: {allowed}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn load_templates_from_dir(dir: &Path) -> Result<Vec<(String, GameTemplate)>, TemplateError> {
@@ -375,15 +623,20 @@ mod tests {
             .join("examples/templates");
         let loaded = load_templates_from_dir(&templates_dir).expect("load builtin templates");
         assert!(
-            loaded.len() >= 4,
-            "expected at least 4 builtin templates, got {}",
+            loaded.len() >= 3,
+            "expected at least 3 builtin templates, got {}",
             loaded.len()
         );
         let ids: Vec<_> = loaded.iter().map(|(_, t)| t.metadata.id.as_str()).collect();
         assert!(ids.contains(&"minecraft-paper"));
         assert!(ids.contains(&"satisfactory"));
         assert!(ids.contains(&"7dtd"));
-        assert!(ids.contains(&"vm-ubuntu"));
+        assert!(
+            loaded
+                .iter()
+                .all(|(_, t)| t.spec.runtime == RuntimeKind::K8sPod),
+            "builtin templates must use an implemented runtime"
+        );
     }
 
     #[test]
@@ -395,5 +648,43 @@ mod tests {
         let cmd = tpl.render_startup(&vars);
         assert!(cmd.contains("-Xmx6144M"));
         assert!(cmd.contains("-jar server.jar nogui"));
+    }
+
+    #[test]
+    fn renders_safe_startup_script_without_command_injection() {
+        let yaml = include_str!("../../../examples/templates/minecraft-paper.yaml");
+        let tpl = GameTemplate::from_yaml(yaml).unwrap();
+        let script = tpl.render_safe_startup_script(&[]);
+        assert!(script.starts_with("exec java "));
+        assert!(script.contains("-Xmx${SERVER_MEMORY}M"));
+        assert!(script.contains("-jar \"${SERVER_JARFILE}\" nogui"));
+        assert!(!script.contains("6144"));
+    }
+
+    #[test]
+    fn validates_env_vars_and_enforces_user_editable_and_rules() {
+        let yaml = include_str!("../../../examples/templates/minecraft-paper.yaml");
+        let mut tpl = GameTemplate::from_yaml(yaml).unwrap();
+        tpl.spec.variables[0].user_editable = false;
+
+        let mut bad_undeclared = HashMap::new();
+        bad_undeclared.insert("LD_PRELOAD".to_string(), "/tmp/evil.so".to_string());
+        assert!(tpl.validate_env_vars(&bad_undeclared, false).is_err());
+
+        let mut bad_locked = HashMap::new();
+        bad_locked.insert(
+            "SERVER_JARFILE".to_string(),
+            "server.jar; touch /tmp/pwned".to_string(),
+        );
+        assert!(tpl.validate_env_vars(&bad_locked, false).is_err());
+        assert!(tpl.validate_env_vars(&bad_locked, true).is_ok());
+
+        let mut bad_int = HashMap::new();
+        bad_int.insert("SERVER_MEMORY".to_string(), "not-an-int".to_string());
+        assert!(tpl.validate_env_vars(&bad_int, false).is_err());
+
+        let mut ok = HashMap::new();
+        ok.insert("SERVER_MEMORY".to_string(), "4096".to_string());
+        assert!(tpl.validate_env_vars(&ok, false).is_ok());
     }
 }
