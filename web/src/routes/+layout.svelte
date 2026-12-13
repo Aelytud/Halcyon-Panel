@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { installKeyNav } from '@aelytud/kronos-ui';
   import '../app.css';
   import type { Snippet } from 'svelte';
   import { goto } from '$app/navigation';
@@ -9,6 +10,7 @@
     KronosShell,
     Status,
     ToastViewport,
+    DataSourceBanner,
     registerHotkey,
     type CommandGroup,
     type NavGroupDef,
@@ -89,7 +91,7 @@
     ];
     if (session.can('server.create')) {
       gameItems.push({
-        label: 'Deploy server',
+        label: 'Create server',
         icon: 'plus',
         href: '/servers/new',
         active: currentPath === '/servers/new',
@@ -144,7 +146,12 @@
       )
     }
   ]);
+
+  // Arrows or WASD move, E or Enter presses, Q closes or goes back.
+  $effect(() => installKeyNav({ onQuit: () => { if (location.pathname !== '/') history.back(); } }));
 </script>
+
+<DataSourceBanner />
 
 {#if onLogin}
   {@render children()}
@@ -152,7 +159,7 @@
   <KronosShell
     appId="halcyon"
     appName="Halcyon"
-    appSub="Game & VM Panel"
+    appSub="Game servers"
     showRail={false}
     {navGroups}
     {commandGroups}
@@ -160,6 +167,7 @@
     accessHref={session.canViewAccess ? '/access' : undefined}
     onSignOut={() => void session.logout()}
   >
+    {#snippet logo()}<img src="/logo.svg" alt="" width="24" height="24" />{/snippet}
     {#snippet topbar()}
       <Status tone={clusterAlert ? 'warning' : clusterSummary.includes('offline') ? 'warning' : 'success'}>
         {clusterAlert || clusterSummary}
@@ -184,4 +192,4 @@
   </KronosShell>
 {/if}
 
-<ToastViewport />
+{#if onLogin}<ToastViewport />{/if}

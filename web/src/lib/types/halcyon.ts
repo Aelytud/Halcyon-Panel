@@ -176,3 +176,43 @@ export function statusTone(status: string): Tone | undefined {
       return undefined;
   }
 }
+
+/** `GET /api/v1/servers/{id}/stats` – live resource use of the server pod. */
+export interface ServerStats {
+  serverId: string;
+  running: boolean;
+  uptimeSec: number;
+  /** 100 = one full core. */
+  cpuPct: number;
+  cpuLimitPct: number;
+  memoryMi: number;
+  memoryLimitMi: number;
+  diskMi: number;
+  diskLimitMi: number;
+  netRxKbps: number;
+  netTxKbps: number;
+  players?: { online: number; max: number } | null;
+}
+
+export function primaryAddress(srv: Server): string | null {
+  const pub = srv.ports.find((p) => p.exposure !== "internal") ?? srv.ports[0];
+  if (!pub) return null;
+  return pub.externalIp ? `${pub.externalIp}:${pub.externalPort || pub.port}` : null;
+}
+
+export function formatMi(mi: number): string {
+  return mi >= 1024 ? `${(mi / 1024).toFixed(mi >= 10240 ? 0 : 1)} GiB` : `${Math.round(mi)} MiB`;
+}
+
+export function formatUptime(sec: number): string {
+  if (sec <= 0) return "—";
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+/** Busy states draw a spinner in Status. */
+export function isTransitioning(status: string): boolean {
+  return status === "starting" || status === "stopping";
+}
