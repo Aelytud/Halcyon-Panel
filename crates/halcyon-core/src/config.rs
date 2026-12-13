@@ -97,11 +97,6 @@ impl kronos_config::AppConfig for Config {
                 "namespace",
                 "must be a valid Kubernetes namespace name",
             );
-            v.check(
-                !self.kubernetes.default_storage_class.trim().is_empty(),
-                "default_storage_class",
-                "required",
-            );
         });
         v.section("limits", |v| {
             v.check(

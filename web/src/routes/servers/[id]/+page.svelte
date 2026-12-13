@@ -6,6 +6,9 @@
     Callout,
     Checkbox,
     CodeEditor,
+    CronInput,
+    describeCron,
+    formatBytes,
     ConfirmDialog,
     CopyValue,
     Drawer,
@@ -14,10 +17,12 @@
     Input,
     KeyValue,
     KeyValueEditor,
+    NumberInput,
     Card,
     Select,
     Sparkline,
     Status,
+    Switch,
     Table,
     Tabs,
     Terminal,
@@ -30,15 +35,20 @@
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import { openConsole, type ConsoleSocket } from '$lib/api/halcyon.js';
+  import { downloadServerFileUrl, openConsole, uploadServerFile, type ConsoleSocket } from '$lib/api/halcyon.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
     formatMi,
     formatUptime,
     isTransitioning,
     primaryAddress,
+    statsView,
     statusTone,
+    type AuditLogRecord,
+    type BackupRecord,
     type ClusterNode,
+    type ModEntry,
+    type ScheduleRecord,
     type FileEntry,
     type Group,
     type NodesResponse,
@@ -62,7 +72,15 @@
     { title: 'Server', perms: [{ key: 'server.view', label: 'See the server' }, { key: 'server.power', label: 'Start, stop and restart' }] },
     { title: 'Console', perms: [{ key: 'server.console.read', label: 'Read the console' }, { key: 'server.console.write', label: 'Send commands' }] },
     { title: 'Files', perms: [{ key: 'server.files.read', label: 'Browse and download' }, { key: 'server.files.write', label: 'Edit, upload and delete' }] },
-    { title: 'Configuration', perms: [{ key: 'server.config.edit', label: 'Change startup variables and node' }] }
+    { title: 'Configuration', perms: [{ key: 'server.config.edit', label: 'Change startup variables, ports and node' }] },
+    {
+      title: 'Upkeep',
+      perms: [
+        { key: 'server.backups.manage', label: 'Make and delete backups' },
+        { key: 'server.schedules.manage', label: 'Plan automatic tasks' },
+        { key: 'server.mods.manage', label: 'Add and remove mods' }
+      ]
+    }
   ];
   const ALL_PERMS = GRANT_GROUPS.flatMap((g) => g.perms);
 
@@ -70,7 +88,10 @@
   const canPower = $derived(session.can('server.power'));
   const canDelete = $derived(session.can('server.delete'));
   const canEditConfig = $derived(session.can('server.config.edit'));
-  const canWriteFiles = $derived(session.can('server.files.write'));
+  const canWriteFiles = $derived(session.can('server.files.write') || session.isAdmin);
+  const canBackups = $derived(session.can('server.backups.manage') || session.isAdmin);
+  const canSchedules = $derived(session.can('server.schedules.manage') || session.isAdmin);
+  const canMods = $derived(session.can('server.mods.manage') || session.isAdmin);
   const canConsole = $derived(session.can('server.console.write'));
   const canShare = $derived(canEditConfig || session.isAdmin);
 
@@ -78,19 +99,11 @@
   let template = $state<TemplateRecord | null>(null);
   let nodes = $state<ClusterNode[]>([]);
   let error = $state<string | null>(null);
-  let confirm = $state<'kill' | 'delete' | null>(null);
+  let confirm = $state<'kill' | 'delete' | 'reinstall' | null>(null);
   let grants = $state<Grant[]>([]);
 
   // --- Tabs: ?tab= keeps the place on reload and makes tabs linkable ---------------
   const tab = $derived(page.url.searchParams.get('tab') ?? 'console');
-  const tabs = $derived<TabItem[]>([
-    { value: 'console', label: 'Console' },
-    { value: 'files', label: 'Files' },
-    { value: 'startup', label: 'Startup' },
-    { value: 'network', label: 'Network', count: server?.ports.length },
-    { value: 'users', label: 'Users', count: grants.length || undefined },
-    { value: 'settings', label: 'Settings' }
-  ]);
   function setTab(v: string): void {
     const url = new URL(page.url);
     if (v === 'console') url.searchParams.delete('tab');
@@ -119,8 +132,11 @@
     try {
       const s = await api.get<ServerStats>(`/servers/${serverId}/stats`);
       stats = s;
-      cpuHistory = [...cpuHistory, s.cpuPct].slice(-40);
-      memHistory = [...memHistory, s.memoryMi].slice(-40);
+      if (server) {
+        const v = statsView(server, s);
+        if (v.cpuPct !== null) cpuHistory = [...cpuHistory, v.cpuPct].slice(-40);
+        if (v.memoryMi !== null) memHistory = [...memHistory, v.memoryMi].slice(-40);
+      }
     } catch {
       stats = null;
     }
@@ -167,6 +183,18 @@
   }
 
   const running = $derived(server ? server.status !== 'stopped' : false);
+  const live = $derived(server ? statsView(server, stats) : null);
+
+  async function reinstall(): Promise<void> {
+    try {
+      server = await api.post<Server>(`/servers/${serverId}/reinstall`, {});
+      pushToast({ title: 'Reinstall started', description: 'Files from the template are set up again; the volume stays.', tone: 'info' });
+    } catch (err) {
+      pushToast({ title: 'Reinstall failed', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      confirm = null;
+    }
+  }
   const address = $derived(server ? primaryAddress(server) : null);
 
   // --- Console --------------------------------------------------------------------------
@@ -207,9 +235,19 @@
   let filesLoading = $state(false);
   let filesError = $state<string | null>(null);
   let editing = $state<{ path: string; content: string; original: string } | null>(null);
-  let deleteTarget = $state<string | null>(null);
+  let deleteTargets = $state<string[]>([]);
   let newFileName = $state('');
-  let newFileOpen = $state(false);
+  let newEntry = $state<'file' | 'dir' | null>(null);
+  let selectedFiles = $state<string[]>([]);
+  let renameFrom = $state<string | null>(null);
+  let renameTo = $state('');
+  let compressOpen = $state(false);
+  let compressName = $state('archive.zip');
+  let uploadInput = $state<HTMLInputElement | null>(null);
+
+  const rel = (p: string) => p.replace(/^\/+/, '').replace(/\/+$/, '');
+  const inFolder = (name: string) => rel((path.endsWith('/') ? path : path + '/') + name);
+  const isArchive = (n: string) => /\.(zip|tar|tar\.gz|tgz)$/i.test(n);
 
   const kitEntries = $derived<KitFileEntry[]>(
     entries.map((e) => ({ name: e.name, dir: e.isDir, size: e.isDir ? undefined : e.size, modified: e.modified ?? undefined }))
@@ -223,6 +261,7 @@
       const res = await api.get<{ path: string; entries: FileEntry[] }>(`/servers/${serverId}/files?path=${encodeURIComponent(rel)}`);
       path = '/' + res.path.replace(/^\/+/, '');
       entries = res.entries;
+      selectedFiles = [];
     } catch (err) {
       filesError = errorMessage(err);
     } finally {
@@ -251,36 +290,96 @@
     }
   }
 
-  async function deleteFile(): Promise<void> {
-    if (!deleteTarget) return;
-    const p = deleteTarget;
+  async function deleteFiles(): Promise<void> {
+    const targets = deleteTargets;
     try {
-      await api.delete(`/servers/${serverId}/files?path=${encodeURIComponent(p.replace(/^\/+/, ''))}`);
-      pushToast({ title: 'Deleted', description: p, tone: 'info' });
+      for (const p of targets) await api.delete(`/servers/${serverId}/files?path=${encodeURIComponent(rel(p))}`);
+      pushToast({ title: targets.length === 1 ? 'Deleted' : `Deleted ${targets.length} items`, description: targets.length === 1 ? targets[0] : undefined, tone: 'info' });
       await loadFiles();
     } catch (err) {
       pushToast({ title: 'Delete failed', description: errorMessage(err), tone: 'danger' });
     } finally {
-      deleteTarget = null;
+      deleteTargets = [];
     }
   }
 
-  function createFile(ev: Event): void {
+  async function createEntry(ev: Event): Promise<void> {
     ev.preventDefault();
-    const name = newFileName.trim();
-    if (!name) return;
-    editing = { path: (path.endsWith('/') ? path : path + '/') + name, content: '', original: '\u0000' };
-    newFileOpen = false;
-    newFileName = '';
+    const name = newFileName.trim().replace(/^\/+/, '');
+    if (!name || !newEntry) return;
+    try {
+      if (newEntry === 'dir') {
+        await api.post(`/servers/${serverId}/files/mkdir`, { path: inFolder(name) });
+        pushToast({ title: `Folder ${name} created`, tone: 'success' });
+        await loadFiles();
+      } else {
+        editing = { path: (path.endsWith('/') ? path : path + '/') + name, content: '', original: '\u0000' };
+      }
+      newEntry = null;
+      newFileName = '';
+    } catch (err) {
+      pushToast({ title: 'Could not create it', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
+  async function submitRename(ev: Event): Promise<void> {
+    ev.preventDefault();
+    const to = renameTo.trim();
+    if (!renameFrom || !to) return;
+    try {
+      await api.post(`/servers/${serverId}/files/rename`, { from: rel(renameFrom), to: inFolder(to) });
+      pushToast({ title: `Renamed to ${to}`, tone: 'success' });
+      renameFrom = null;
+      await loadFiles();
+    } catch (err) {
+      pushToast({ title: 'Rename failed', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
+  async function upload(list: File[]): Promise<void> {
+    if (!canWriteFiles || !list.length) return;
+    try {
+      for (const f of list) await uploadServerFile(serverId, inFolder(f.name), f);
+      pushToast({ title: list.length === 1 ? `Uploaded ${list[0]!.name}` : `Uploaded ${list.length} files`, tone: 'success' });
+      await loadFiles();
+    } catch (err) {
+      pushToast({ title: 'Upload failed', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
+  async function extract(name: string): Promise<void> {
+    try {
+      await api.post(`/servers/${serverId}/files/extract`, { archive: inFolder(name), dest: rel(path) });
+      pushToast({ title: `Unpacked ${name}`, tone: 'success' });
+      await loadFiles();
+    } catch (err) {
+      pushToast({ title: 'Could not unpack it', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
+  async function compress(ev: Event): Promise<void> {
+    ev.preventDefault();
+    if (!selectedFiles.length || !compressName.trim()) return;
+    try {
+      await api.post(`/servers/${serverId}/files/compress`, { paths: selectedFiles.map(inFolder), dest: inFolder(compressName.trim()) });
+      compressOpen = false;
+      pushToast({ title: 'Archive created', description: compressName.trim(), tone: 'success' });
+      await loadFiles();
+    } catch (err) {
+      pushToast({ title: 'Could not pack them', description: errorMessage(err), tone: 'danger' });
+    }
   }
 
   function fileMenu(e: KitFileEntry): MenuItem[] {
     const full = (path.endsWith('/') ? path : path + '/') + e.name;
     return [
       e.dir ? { label: 'Open folder', onSelect: () => void loadFiles(full) } : { label: 'Edit', onSelect: () => void openFile(full) },
+      ...(e.dir ? [] : [{ label: 'Download', onSelect: () => void window.open(downloadServerFileUrl(serverId, rel(full)), '_blank') }]),
+      ...(!e.dir && isArchive(e.name) && canWriteFiles ? [{ label: 'Unpack here', onSelect: () => void extract(e.name) }] : []),
       { label: 'Copy path', onSelect: () => void navigator.clipboard?.writeText(full) },
       { separator: true },
-      { label: 'Delete', danger: true, disabled: !canWriteFiles, onSelect: () => (deleteTarget = full) }
+      { label: 'Rename', disabled: !canWriteFiles, onSelect: () => ((renameFrom = full), (renameTo = e.name)) },
+      { label: 'Delete', danger: true, disabled: !canWriteFiles, onSelect: () => (deleteTargets = [full]) }
     ];
   }
 
@@ -436,6 +535,297 @@
     { key: 'endpoint', label: 'Public address', render: endpointCell }
   ];
 
+  // --- Backups ---------------------------------------------------------------------------
+  let backups = $state<BackupRecord[]>([]);
+  let backupsLoading = $state(false);
+  let backupOpen = $state(false);
+  let backupName = $state('');
+  let creatingBackup = $state(false);
+  let deleteBackup = $state<BackupRecord | null>(null);
+
+  async function loadBackups(): Promise<void> {
+    backupsLoading = true;
+    try {
+      backups = await api.get<BackupRecord[]>(`/servers/${serverId}/backups`);
+    } catch {
+      backups = [];
+    } finally {
+      backupsLoading = false;
+    }
+  }
+
+  async function createBackup(ev: Event): Promise<void> {
+    ev.preventDefault();
+    creatingBackup = true;
+    try {
+      const b = await api.post<BackupRecord>(`/servers/${serverId}/backups`, { name: backupName.trim() || undefined });
+      backups = [b, ...backups];
+      backupOpen = false;
+      backupName = '';
+      pushToast({ title: 'Backup started', description: b.name, tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Backup failed', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      creatingBackup = false;
+    }
+  }
+
+  async function removeBackup(): Promise<void> {
+    const b = deleteBackup;
+    if (!b) return;
+    try {
+      await api.delete(`/servers/${serverId}/backups/${b.id}`);
+      backups = backups.filter((x) => x.id !== b.id);
+      pushToast({ title: 'Backup deleted', tone: 'info' });
+    } catch (err) {
+      pushToast({ title: 'Delete failed', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      deleteBackup = null;
+    }
+  }
+
+  const backupColumns: TableColumn<BackupRecord>[] = [
+    { key: 'name', label: 'Name', mono: true },
+    { key: 'createdAt', label: 'Made', text: (b) => when(b.createdAt) },
+    { key: 'sizeBytes', label: 'Size', num: true, mono: true, text: (b) => (b.sizeBytes ? formatBytes(b.sizeBytes) : '—') },
+    { key: 'backend', label: 'Stored in', text: (b) => (b.backend === 'snapshot' || b.snapshotName ? 'Volume snapshot' : b.backend) },
+    { key: 'status', label: 'State', render: backupState }
+  ];
+
+  // --- Schedules -------------------------------------------------------------------------
+  const ACTIONS: { value: ScheduleRecord['action']; label: string }[] = [
+    { value: 'backup', label: 'Make a backup' },
+    { value: 'restart', label: 'Restart the server' },
+    { value: 'start', label: 'Start the server' },
+    { value: 'stop', label: 'Stop the server' },
+    { value: 'command', label: 'Run a console command' }
+  ];
+  let schedules = $state<ScheduleRecord[]>([]);
+  let scheduleDrawer = $state(false);
+  let scheduleId = $state<string | null>(null);
+  let schedName = $state('');
+  let schedCron = $state('0 4 * * *');
+  let schedAction = $state<ScheduleRecord['action']>('backup');
+  let schedCommand = $state('');
+  let schedEnabled = $state(true);
+  let savingSchedule = $state(false);
+  let deleteSchedule = $state<ScheduleRecord | null>(null);
+
+  async function loadSchedules(): Promise<void> {
+    try {
+      schedules = await api.get<ScheduleRecord[]>(`/servers/${serverId}/schedules`);
+    } catch {
+      schedules = [];
+    }
+  }
+
+  function editSchedule(sc: ScheduleRecord | null): void {
+    scheduleId = sc?.id ?? null;
+    schedName = sc?.name ?? '';
+    schedCron = sc?.cronExpr ?? '0 4 * * *';
+    schedAction = sc?.action ?? 'backup';
+    schedCommand = typeof sc?.payload?.command === 'string' ? sc.payload.command : '';
+    schedEnabled = sc?.enabled ?? true;
+    scheduleDrawer = true;
+  }
+
+  async function saveSchedule(): Promise<void> {
+    if (!schedName.trim()) return;
+    savingSchedule = true;
+    const body = { name: schedName.trim(), cronExpr: schedCron.trim(), action: schedAction, payload: schedAction === 'command' ? { command: schedCommand.trim() } : {}, enabled: schedEnabled };
+    try {
+      if (scheduleId) {
+        const u = await api.patch<ScheduleRecord>(`/servers/${serverId}/schedules/${scheduleId}`, body);
+        schedules = schedules.map((x) => (x.id === u.id ? u : x));
+      } else {
+        schedules = [...schedules, await api.post<ScheduleRecord>(`/servers/${serverId}/schedules`, body)];
+      }
+      scheduleDrawer = false;
+      pushToast({ title: 'Schedule saved', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Could not save the schedule', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      savingSchedule = false;
+    }
+  }
+
+  async function toggleSchedule(sc: ScheduleRecord, enabled: boolean): Promise<void> {
+    try {
+      const u = await api.patch<ScheduleRecord>(`/servers/${serverId}/schedules/${sc.id}`, { enabled });
+      schedules = schedules.map((x) => (x.id === u.id ? u : x));
+    } catch (err) {
+      pushToast({ title: 'Could not change it', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
+  async function removeSchedule(): Promise<void> {
+    const sc = deleteSchedule;
+    if (!sc) return;
+    try {
+      await api.delete(`/servers/${serverId}/schedules/${sc.id}`);
+      schedules = schedules.filter((x) => x.id !== sc.id);
+      pushToast({ title: 'Schedule deleted', tone: 'info' });
+    } catch (err) {
+      pushToast({ title: 'Delete failed', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      deleteSchedule = null;
+    }
+  }
+
+  // --- Mods and plugins ------------------------------------------------------------------
+  let mods = $state<ModEntry[]>([]);
+  let modsLoading = $state(false);
+  let deleteMod = $state<ModEntry | null>(null);
+  let modInput = $state<HTMLInputElement | null>(null);
+
+  async function loadMods(): Promise<void> {
+    modsLoading = true;
+    try {
+      mods = await api.get<ModEntry[]>(`/servers/${serverId}/mods`);
+    } catch {
+      mods = [];
+    } finally {
+      modsLoading = false;
+    }
+  }
+
+  async function uploadMods(list: File[]): Promise<void> {
+    try {
+      for (const f of list) {
+        const folder = f.name.endsWith('.jar') && server?.templateSlug.includes('paper') ? 'plugins' : 'mods';
+        await uploadServerFile(serverId, `${folder}/${f.name}`, f);
+      }
+      pushToast({ title: list.length === 1 ? `Added ${list[0]!.name}` : `Added ${list.length} mods`, description: running ? 'Restart the server to load them.' : undefined, tone: 'success' });
+      await loadMods();
+    } catch (err) {
+      pushToast({ title: 'Upload failed', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
+  async function removeMod(): Promise<void> {
+    const m = deleteMod;
+    if (!m) return;
+    try {
+      await api.delete(`/servers/${serverId}/mods/${encodeURIComponent(m.name)}`);
+      mods = mods.filter((x) => x.name !== m.name);
+      pushToast({ title: `Removed ${m.name}`, tone: 'info' });
+    } catch (err) {
+      pushToast({ title: 'Could not remove it', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      deleteMod = null;
+    }
+  }
+
+  const modColumns: TableColumn<ModEntry>[] = [
+    { key: 'name', label: 'File', mono: true },
+    { key: 'path', label: 'Folder', mono: true, text: (m) => m.path.split('/').slice(0, -1).join('/') || '/' },
+    { key: 'size', label: 'Size', num: true, mono: true, text: (m) => formatBytes(m.size) },
+    { key: 'modified', label: 'Changed', text: (m) => when(m.modified) }
+  ];
+
+  // --- Ports -----------------------------------------------------------------------------
+  let portOpen = $state(false);
+  let portName = $state('rcon');
+  let portNum = $state(25575);
+  let portProto = $state<'TCP' | 'UDP'>('TCP');
+  let portExposure = $state<'loadbalancer' | 'nodeport' | 'hostport' | 'internal'>('loadbalancer');
+  let savingPort = $state(false);
+  let deletePort = $state<ServerPort | null>(null);
+
+  async function addPort(): Promise<void> {
+    savingPort = true;
+    try {
+      const p = await api.post<ServerPort>(`/servers/${serverId}/ports`, { name: portName.trim() || 'port', port: Number(portNum), protocol: portProto, exposure: portExposure });
+      if (server) server = { ...server, ports: [...server.ports, p] };
+      portOpen = false;
+      pushToast({ title: `Port ${p.port}/${p.protocol} added`, tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Could not add the port', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      savingPort = false;
+    }
+  }
+
+  async function removePort(): Promise<void> {
+    const p = deletePort;
+    if (!p) return;
+    try {
+      await api.delete(`/servers/${serverId}/ports/${p.id}`);
+      if (server) server = { ...server, ports: server.ports.filter((x) => x.id !== p.id) };
+      pushToast({ title: `Port ${p.name} removed`, tone: 'info' });
+    } catch (err) {
+      pushToast({ title: 'Could not remove the port', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      deletePort = null;
+    }
+  }
+
+  // --- Config files from the template ----------------------------------------------------
+  let applyingConfig = $state(false);
+  async function applyConfig(): Promise<void> {
+    applyingConfig = true;
+    try {
+      const res = await api.post<{ updated: string[] }>(`/servers/${serverId}/config/apply`, {});
+      const n = res.updated?.length ?? 0;
+      pushToast({ title: n ? `Updated ${n} config file${n === 1 ? '' : 's'}` : 'Config files already match', description: res.updated?.join(', '), tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Could not write the config files', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      applyingConfig = false;
+    }
+  }
+
+  // --- Activity --------------------------------------------------------------------------
+  let audit = $state<AuditLogRecord[]>([]);
+  let auditLoading = $state(false);
+  async function loadAudit(): Promise<void> {
+    auditLoading = true;
+    try {
+      audit = await api.get<AuditLogRecord[]>(`/servers/${serverId}/audit-logs?limit=50`);
+    } catch {
+      audit = [];
+    } finally {
+      auditLoading = false;
+    }
+  }
+  const auditColumns: TableColumn<AuditLogRecord>[] = [
+    { key: 'createdAt', label: 'When', text: (a) => when(a.createdAt) },
+    { key: 'actorUsername', label: 'Who', text: (a) => a.actorUsername || a.actorUserId || 'Halcyon' },
+    { key: 'action', label: 'What', text: (a) => a.action.replace(/^server\./, '').replaceAll('.', ' ').replaceAll('_', ' ') }
+  ];
+
+  function when(iso?: string | null): string {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  // Load each tab's data when it is opened; counts for the upkeep tabs come along at once.
+  $effect(() => {
+    void serverId;
+    void loadBackups();
+    void loadSchedules();
+    void loadMods();
+  });
+  $effect(() => {
+    if (tab === 'backups') void loadBackups();
+    if (tab === 'mods') void loadMods();
+    if (tab === 'activity') void loadAudit();
+  });
+
+  const tabs = $derived<TabItem[]>([
+    { value: 'console', label: 'Console' },
+    { value: 'files', label: 'Files' },
+    { value: 'backups', label: 'Backups', count: backups.length || undefined },
+    { value: 'schedules', label: 'Schedules', count: schedules.length || undefined },
+    { value: 'mods', label: 'Mods', count: mods.length || undefined },
+    { value: 'startup', label: 'Startup' },
+    { value: 'network', label: 'Network', count: server?.ports.length },
+    { value: 'users', label: 'Users', count: grants.length || undefined },
+    { value: 'activity', label: 'Activity' },
+    { value: 'settings', label: 'Settings' }
+  ]);
+
   // --- Settings --------------------------------------------------------------------------
   let rename = $state('');
   $effect(() => {
@@ -476,6 +866,10 @@
 
 {#snippet endpointCell(p: ServerPort)}
   {#if p.externalIp}<CopyValue value={`${p.externalIp}:${p.externalPort || p.port}`} />{:else}<span class="u-muted">{p.exposure === 'internal' ? 'Cluster only' : 'Waiting for an address'}</span>{/if}
+{/snippet}
+
+{#snippet backupState(b: BackupRecord)}
+  <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={b.status === 'pending' || b.status === 'running'}>{b.status}</Status>
 {/snippet}
 
 {#snippet stat(label: string, value: string, sub?: string)}
@@ -533,47 +927,112 @@
         />
         <aside class="sd-side">
           {@render stat('Address', address ?? '—')}
-          {@render stat('Uptime', stats ? formatUptime(stats.uptimeSec) : '—', stats?.players ? `${stats.players.online} of ${stats.players.max} players online` : undefined)}
+          {@render stat('Uptime', stats?.available ? formatUptime(stats.startedAt) : '—', stats?.restartCount ? `Restarted ${stats.restartCount}× by Kubernetes` : undefined)}
           <div class="sd-stat">
             <span class="sd-stat-label">CPU</span>
-            <span class="sd-stat-value">{stats?.running ? `${stats.cpuPct} %` : 'Offline'}</span>
-            <span class="sd-stat-sub u-muted">Limit {stats ? stats.cpuLimitPct : '—'} %</span>
+            <span class="sd-stat-value">{live?.cpuPct != null ? `${live.cpuPct} %` : running ? '—' : 'Offline'}</span>
+            <span class="sd-stat-sub u-muted">of {server?.resourceLimits.cpuLimit ?? '—'} CPU{stats && !stats.available && stats.message ? ` · ${stats.message}` : ''}</span>
             {#if cpuHistory.length > 1}<Sparkline data={cpuHistory} min={0} width={220} height={36} label="CPU over the last two minutes" />{/if}
           </div>
           <div class="sd-stat">
             <span class="sd-stat-label">Memory</span>
-            <span class="sd-stat-value">{stats?.running ? formatMi(stats.memoryMi) : 'Offline'}</span>
-            <span class="sd-stat-sub u-muted">of {stats ? formatMi(stats.memoryLimitMi) : server?.resourceLimits.memoryLimit}</span>
+            <span class="sd-stat-value">{live?.memoryMi != null ? formatMi(live.memoryMi) : running ? '—' : 'Offline'}</span>
+            <span class="sd-stat-sub u-muted">of {live ? formatMi(live.memoryLimitMi) : server?.resourceLimits.memoryLimit}</span>
             {#if memHistory.length > 1}<Sparkline data={memHistory} min={0} width={220} height={36} label="Memory over the last two minutes" />{/if}
           </div>
-          {@render stat('Disk', stats ? formatMi(stats.diskMi) : '—', stats ? `of ${formatMi(stats.diskLimitMi)}` : undefined)}
-          {@render stat('Network', stats?.running ? `↓ ${stats.netRxKbps} kb/s` : '—', stats?.running ? `↑ ${stats.netTxKbps} kb/s` : undefined)}
+          {@render stat('Disk', server ? `${server.storageSizeGi} GiB` : '—', server ? `volume on ${server.storageClass}` : undefined)}
         </aside>
       </div>
     {:else if tab === 'files'}
       {#if filesError}<Callout tone="danger" word="Files">{filesError}</Callout>{/if}
+      <input bind:this={uploadInput} type="file" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; void upload(el.files ? [...el.files] : []); el.value = ''; }} />
       <FileBrowser
         {path}
         entries={kitEntries}
         loading={filesLoading}
         rootLabel="container"
+        bind:selected={selectedFiles}
         onnavigate={(p) => void loadFiles(p)}
         onopen={(_, p) => void openFile(p)}
+        onupload={canWriteFiles ? (files) => void upload(files) : undefined}
         menu={fileMenu}
       >
         {#snippet toolbar()}
           <Button size="sm" icon="refresh" onclick={() => void loadFiles()}>Refresh</Button>
           {#if canWriteFiles}
-            <Button size="sm" icon="plus" onclick={() => (newFileOpen = true)}>New file</Button>
+            <Button size="sm" icon="plus" onclick={() => (newEntry = 'file')}>New file</Button>
+            <Button size="sm" icon="folder-open" onclick={() => (newEntry = 'dir')}>New folder</Button>
+            <Button size="sm" icon="upload" onclick={() => uploadInput?.click()}>Upload</Button>
+          {/if}
+        {/snippet}
+        {#snippet bulk(names)}
+          {#if canWriteFiles}
+            <Button size="sm" icon="archive" onclick={() => ((compressName = `${names.length === 1 ? names[0] : 'files'}.zip`), (compressOpen = true))}>Pack as zip</Button>
+            <Button size="sm" variant="danger" onclick={() => (deleteTargets = names.map((n) => (path.endsWith('/') ? path : path + '/') + n))}>Delete {names.length}</Button>
           {/if}
         {/snippet}
       </FileBrowser>
+      {#if canWriteFiles}<p class="u-muted sd-hint">Drop files onto the list to upload them here.</p>{/if}
+    {:else if tab === 'backups'}
+      <div class="sd-users-head">
+        <p class="u-muted">A backup is a copy of the whole volume. Make one before an update or a big change to the world.</p>
+        {#if canBackups}<Button size="sm" variant="primary" icon="plus" onclick={() => ((backupName = ''), (backupOpen = true))}>Make a backup</Button>{/if}
+      </div>
+      <Table columns={backupColumns} rows={backups} loading={backupsLoading} rowKey={(b) => b.id}>
+        {#snippet rowActions(b)}
+          {#if canBackups}<Button size="sm" variant="ghost" onclick={() => (deleteBackup = b)}>Delete</Button>{/if}
+        {/snippet}
+        {#snippet empty()}
+          <EmptyState title="No backups yet" description="Make one now, or let a schedule make one every night." />
+        {/snippet}
+      </Table>
+    {:else if tab === 'schedules'}
+      <div class="sd-users-head">
+        <p class="u-muted">Let Halcyon restart, back up or run a command on its own, for example every night at 4.</p>
+        {#if canSchedules}<Button size="sm" variant="primary" icon="plus" onclick={() => editSchedule(null)}>New schedule</Button>{/if}
+      </div>
+      {#if schedules.length}
+        <ul class="sd-sched">
+          {#each schedules as sc (sc.id)}
+            <li>
+              <button type="button" class="sd-sched-main" disabled={!canSchedules} onclick={() => editSchedule(sc)}>
+                <strong>{sc.name}</strong>
+                <span class="u-muted">{ACTIONS.find((a) => a.value === sc.action)?.label}{sc.action === 'command' && typeof sc.payload.command === 'string' ? `: ${sc.payload.command}` : ''} · {describeCron(sc.cronExpr)}</span>
+                <span class="u-muted sd-sched-last">{sc.lastRunAt ? `Last ran ${when(sc.lastRunAt)}` : 'Has not run yet'}</span>
+              </button>
+              <Switch checked={sc.enabled} disabled={!canSchedules} label={sc.enabled ? 'On' : 'Paused'} onchange={(on) => void toggleSchedule(sc, on)} />
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <EmptyState title="Nothing planned" description="A nightly backup is a good first schedule." />
+      {/if}
+    {:else if tab === 'mods'}
+      <input bind:this={modInput} type="file" accept=".jar,.zip" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; if (el.files?.length) void uploadMods([...el.files]); el.value = ''; }} />
+      <div class="sd-users-head">
+        <p class="u-muted">Mods and plugins in <span class="u-mono">/mods</span> and <span class="u-mono">/plugins</span>. New ones load on the next restart.</p>
+        <div class="sd-row">
+          <Button size="sm" variant="ghost" icon="refresh" onclick={() => void loadMods()}>Refresh</Button>
+          {#if canMods}<Button size="sm" variant="primary" icon="upload" onclick={() => modInput?.click()}>Add mod or plugin</Button>{/if}
+        </div>
+      </div>
+      <Table columns={modColumns} rows={mods} loading={modsLoading} rowKey={(m) => m.path}>
+        {#snippet rowActions(m)}
+          {#if canMods}<Button size="sm" variant="ghost" onclick={() => (deleteMod = m)}>Remove</Button>{/if}
+        {/snippet}
+        {#snippet empty()}
+          <EmptyState title="No mods or plugins" description="Add .jar or .zip files here, or drop them into the folder under Files." />
+        {/snippet}
+      </Table>
     {:else if tab === 'startup' && server}
       <div class="sd-startup">
         <Card title="Startup command" description="Variables are filled in when the container starts.">
           <pre class="sd-cmd u-mono">{startupCommand || 'The template has no startup command.'}</pre>
         </Card>
         <Card title="Variables" description="Set by the template; changes apply on the next start.">
+          {#snippet aside()}
+            {#if canEditConfig}<Button size="sm" loading={applyingConfig} onclick={() => void applyConfig()}>Write config files</Button>{/if}
+          {/snippet}
           <KeyValueEditor bind:rows={variables} keyLabel="Variable" valueLabel="Value" disabled={!canEditConfig} />
         </Card>
         <Card title="Placement" description="Which node the server runs on.">
@@ -603,7 +1062,14 @@
         {/if}
       </div>
     {:else if tab === 'network' && server}
+      <div class="sd-users-head">
+        <p class="u-muted">The ports players and tools connect to. The first public one is the join address.</p>
+        {#if canEditConfig}<Button size="sm" variant="primary" icon="plus" onclick={() => (portOpen = true)}>Add port</Button>{/if}
+      </div>
       <Table columns={portColumns} rows={server.ports} rowKey={(p) => p.id}>
+        {#snippet rowActions(p)}
+          {#if canEditConfig}<Button size="sm" variant="ghost" onclick={() => (deletePort = p)}>Remove</Button>{/if}
+        {/snippet}
         {#snippet empty()}This server exposes no ports.{/snippet}
       </Table>
     {:else if tab === 'users'}
@@ -619,6 +1085,16 @@
           <EmptyState title="Only the owner has access" description="Add a friend or an Authentik group to share this server." />
         {/snippet}
       </Table>
+    {:else if tab === 'activity'}
+      <div class="sd-users-head">
+        <p class="u-muted">Who started, changed or backed up this server, newest first.</p>
+        <Button size="sm" variant="ghost" icon="refresh" onclick={() => void loadAudit()}>Refresh</Button>
+      </div>
+      <Table columns={auditColumns} rows={audit} loading={auditLoading} rowKey={(a) => a.id}>
+        {#snippet empty()}
+          <EmptyState title="Nothing recorded yet" description="Power actions, edits and backups show up here." />
+        {/snippet}
+      </Table>
     {:else if tab === 'settings' && server}
       <div class="sd-startup">
         <Card title="Server name">
@@ -631,6 +1107,7 @@
           <KeyValue
             items={[
               { label: 'Server ID', value: server.id, mono: true, copy: true },
+              { label: 'Image', value: server.image || 'Template default', mono: true },
               { label: 'Runtime', value: server.runtime, mono: true },
               { label: 'Namespace', value: server.k8sNamespace, mono: true },
               { label: 'Volume', value: `${server.storageSizeGi} GiB on ${server.storageClass}` },
@@ -638,6 +1115,9 @@
               { label: 'Created', value: new Date(server.createdAt).toLocaleString() }
             ]}
           />
+        </Card>
+        <Card title="Reinstall" description="Runs the template's setup again. Files it creates are replaced; the volume and your worlds stay.">
+          <div><Button disabled={!canEditConfig} onclick={() => (confirm = 'reinstall')}>Reinstall {server.name}</Button></div>
         </Card>
         <Card title="Delete server" description="Removes the pod, its volume with all files, and the ports. This cannot be undone.">
           <div><Button variant="danger" disabled={!canDelete} onclick={() => (confirm = 'delete')}>Delete {server.name}</Button></div>
@@ -663,11 +1143,68 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={newFileOpen} title="New file" description={`In ${path}`} width="420px" onclose={() => (newFileOpen = false)}>
-  <form id="new-file" onsubmit={createFile}><Input bind:value={newFileName} label="File name" placeholder="config.yml" mono /></form>
+<Drawer open={newEntry !== null} title={newEntry === 'dir' ? 'New folder' : 'New file'} description={`In ${path}`} width="420px" onclose={() => (newEntry = null)}>
+  <form id="new-entry" onsubmit={createEntry}><Input bind:value={newFileName} label="Name" placeholder={newEntry === 'dir' ? 'plugins' : 'config.yml'} mono /></form>
   {#snippet footer()}
-    <Button variant="ghost" onclick={() => (newFileOpen = false)}>Cancel</Button>
-    <Button variant="primary" type="submit" form="new-file" disabled={!newFileName.trim()}>Create</Button>
+    <Button variant="ghost" onclick={() => (newEntry = null)}>Cancel</Button>
+    <Button variant="primary" type="submit" form="new-entry" disabled={!newFileName.trim()}>Create</Button>
+  {/snippet}
+</Drawer>
+
+<Drawer open={renameFrom !== null} title="Rename" description={renameFrom ?? ''} width="420px" onclose={() => (renameFrom = null)}>
+  <form id="rename-entry" onsubmit={submitRename}><Input bind:value={renameTo} label="New name" mono /></form>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (renameFrom = null)}>Cancel</Button>
+    <Button variant="primary" type="submit" form="rename-entry" disabled={!renameTo.trim()}>Rename</Button>
+  {/snippet}
+</Drawer>
+
+<Drawer open={compressOpen} title="Pack as zip" description={`${selectedFiles.length} selected in ${path}`} width="420px" onclose={() => (compressOpen = false)}>
+  <form id="compress" onsubmit={compress}><Input bind:value={compressName} label="Archive name" mono /></form>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (compressOpen = false)}>Cancel</Button>
+    <Button variant="primary" type="submit" form="compress" disabled={!compressName.trim()}>Pack</Button>
+  {/snippet}
+</Drawer>
+
+<Drawer open={backupOpen} title="Make a backup" description="Copies the whole volume. The server keeps running." width="420px" onclose={() => (backupOpen = false)}>
+  <form id="backup" onsubmit={createBackup}><Input bind:value={backupName} label="Name (optional)" placeholder="before-update" /></form>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (backupOpen = false)}>Cancel</Button>
+    <Button variant="primary" type="submit" form="backup" loading={creatingBackup}>Make backup</Button>
+  {/snippet}
+</Drawer>
+
+<Drawer open={scheduleDrawer} title={scheduleId ? 'Edit schedule' : 'New schedule'} description="What Halcyon does, and when." width="480px" onclose={() => (scheduleDrawer = false)}>
+  <div class="sd-grant">
+    <Input bind:value={schedName} label="Name" placeholder="Nightly backup" />
+    <Select value={schedAction} label="What" options={ACTIONS} onchange={(v) => (schedAction = v as ScheduleRecord['action'])} />
+    {#if schedAction === 'command'}<Input bind:value={schedCommand} label="Command" placeholder="say Restarting in 5 minutes" mono />{/if}
+    <CronInput bind:value={schedCron} label="When" />
+    <Switch bind:checked={schedEnabled} label="On" description="Paused schedules stay saved but do not run." />
+  </div>
+  {#snippet footer()}
+    {#if scheduleId}<Button variant="ghost" onclick={() => ((deleteSchedule = schedules.find((x) => x.id === scheduleId) ?? null), (scheduleDrawer = false))}>Delete</Button>{/if}
+    <span class="u-spacer"></span>
+    <Button variant="ghost" onclick={() => (scheduleDrawer = false)}>Cancel</Button>
+    <Button variant="primary" disabled={!schedName.trim()} loading={savingSchedule} onclick={() => void saveSchedule()}>Save</Button>
+  {/snippet}
+</Drawer>
+
+<Drawer open={portOpen} title="Add port" description="Another way in, for example RCON or a voice chat plugin." width="460px" onclose={() => (portOpen = false)}>
+  <div class="sd-grant">
+    <div class="sd-grid-2">
+      <Input bind:value={portName} label="Name" mono />
+      <NumberInput bind:value={portNum} label="Port" min={1} max={65535} />
+    </div>
+    <div class="sd-grid-2">
+      <Select value={portProto} label="Protocol" options={[{ value: 'TCP', label: 'TCP' }, { value: 'UDP', label: 'UDP' }]} onchange={(v) => (portProto = v === 'UDP' ? 'UDP' : 'TCP')} />
+      <Select value={portExposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer IP' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }, { value: 'internal', label: 'Inside the cluster only' }]} onchange={(v) => (portExposure = v as typeof portExposure)} />
+    </div>
+  </div>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (portOpen = false)}>Cancel</Button>
+    <Button variant="primary" loading={savingPort} onclick={() => void addPort()}>Add port</Button>
   {/snippet}
 </Drawer>
 
@@ -729,13 +1266,57 @@
   onconfirm={deleteServer}
 />
 <ConfirmDialog
-  open={Boolean(deleteTarget)}
-  title={`Delete ${deleteTarget ?? ''}?`}
-  description="The file or folder is removed from the server volume."
+  open={deleteTargets.length > 0}
+  title={deleteTargets.length === 1 ? `Delete ${deleteTargets[0]}?` : `Delete ${deleteTargets.length} items?`}
+  description="Removed from the server volume. A backup brings them back."
   confirmLabel="Delete"
   tone="danger"
-  onclose={() => (deleteTarget = null)}
-  onconfirm={deleteFile}
+  onclose={() => (deleteTargets = [])}
+  onconfirm={deleteFiles}
+/>
+<ConfirmDialog
+  open={confirm === 'reinstall'}
+  title={`Reinstall ${server?.name ?? 'server'}?`}
+  description="The template's setup runs again and replaces the files it creates. Worlds and the volume stay."
+  confirmLabel="Reinstall"
+  onclose={() => (confirm = null)}
+  onconfirm={reinstall}
+/>
+<ConfirmDialog
+  open={Boolean(deleteBackup)}
+  title={`Delete backup ${deleteBackup?.name ?? ''}?`}
+  description="This copy is gone for good. The server itself is not touched."
+  confirmLabel="Delete backup"
+  tone="danger"
+  onclose={() => (deleteBackup = null)}
+  onconfirm={removeBackup}
+/>
+<ConfirmDialog
+  open={Boolean(deleteSchedule)}
+  title={`Delete schedule ${deleteSchedule?.name ?? ''}?`}
+  description="It will not run any more."
+  confirmLabel="Delete"
+  tone="danger"
+  onclose={() => (deleteSchedule = null)}
+  onconfirm={removeSchedule}
+/>
+<ConfirmDialog
+  open={Boolean(deleteMod)}
+  title={`Remove ${deleteMod?.name ?? ''}?`}
+  description="The file is deleted. The server drops it on the next restart."
+  confirmLabel="Remove"
+  tone="danger"
+  onclose={() => (deleteMod = null)}
+  onconfirm={removeMod}
+/>
+<ConfirmDialog
+  open={Boolean(deletePort)}
+  title={`Remove port ${deletePort?.name ?? ''}?`}
+  description="Nobody can connect through it any more."
+  confirmLabel="Remove port"
+  tone="danger"
+  onclose={() => (deletePort = null)}
+  onconfirm={removePort}
 />
 
 <style>
@@ -768,6 +1349,15 @@
   .sd-link span { font-size: 12px; }
   .sd-inline { display: flex; align-items: flex-end; gap: var(--space-3); max-width: 520px; }
   .sd-inline :global(> :first-child) { flex: 1; }
+  .sd-hint { margin: 0; font-size: 12px; }
+  .sd-row { display: flex; gap: var(--space-2); }
+  .sd-sched { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-100); }
+  .sd-sched li { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); }
+  .sd-sched li + li { border-top: 1px solid var(--line); }
+  .sd-sched-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .sd-sched-main:disabled { cursor: default; }
+  .sd-sched-main span { font-size: 13px; }
+  .sd-sched-last { font-size: 12px !important; }
   .sd-grant { display: flex; flex-direction: column; gap: var(--space-4); }
   .sd-perm { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: var(--space-3) 0 0; border: 0; border-top: 1px solid var(--line); }
   .sd-perm legend { padding: 0 var(--space-2) 0 0; font-size: 13px; font-weight: 600; }

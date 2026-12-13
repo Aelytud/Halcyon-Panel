@@ -17,9 +17,17 @@ pub struct NodesResponse {
 }
 
 pub async fn list_nodes(
-    CurrentUser(_principal): CurrentUser,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
 ) -> Result<Json<NodesResponse>, AppError> {
+    if !principal.has_global_permission("node.select")
+        && !principal.has_global_permission("server.create")
+        && !principal.has_global_permission("server.view")
+    {
+        return Err(AppError::Forbidden(
+            "missing permission node.select, server.create, or server.view".to_string(),
+        ));
+    }
     let driver = state.drivers.get(RuntimeKind::K8sPod)?;
     match driver.list_nodes().await {
         Ok(nodes) => Ok(Json(NodesResponse {

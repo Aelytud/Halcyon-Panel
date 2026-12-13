@@ -2104,8 +2104,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-auth"
-version = "0.2.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.0#349f0339cdeff50d1bf97b36d411c849d1ceb090"
+version = "0.2.1"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.1#a6889627eabc2fe83be0cfab2666a5090acc9528"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2137,8 +2137,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-config"
-version = "0.2.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.0#349f0339cdeff50d1bf97b36d411c849d1ceb090"
+version = "0.2.1"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.1#a6889627eabc2fe83be0cfab2666a5090acc9528"
 dependencies = [
  "figment",
  "schemars 1.2.3",
@@ -2149,8 +2149,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-db"
-version = "0.2.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.0#349f0339cdeff50d1bf97b36d411c849d1ceb090"
+version = "0.2.1"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.1#a6889627eabc2fe83be0cfab2666a5090acc9528"
 dependencies = [
  "anyhow",
  "kronos-config",
@@ -2163,8 +2163,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-http"
-version = "0.2.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.0#349f0339cdeff50d1bf97b36d411c849d1ceb090"
+version = "0.2.1"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.1#a6889627eabc2fe83be0cfab2666a5090acc9528"
 dependencies = [
  "anyhow",
  "axum",
@@ -2187,8 +2187,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-rbac"
-version = "0.2.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.0#349f0339cdeff50d1bf97b36d411c849d1ceb090"
+version = "0.2.1"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.1#a6889627eabc2fe83be0cfab2666a5090acc9528"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2205,8 +2205,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-telemetry"
-version = "0.2.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.0#349f0339cdeff50d1bf97b36d411c849d1ceb090"
+version = "0.2.1"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.2.1#a6889627eabc2fe83be0cfab2666a5090acc9528"
 dependencies = [
  "metrics-exporter-prometheus",
  "schemars 1.2.3",

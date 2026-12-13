@@ -14,7 +14,7 @@ spec:
     alternatives:
       - ghcr.io/pterodactyl/games:source
   startup:
-    command: "/config/init.sh"
+    command: "/init.sh"
     stop:
       method: signal
       command: ""
@@ -34,7 +34,6 @@ spec:
       protocol: TCP
       exposure: loadbalancer
   storage:
-    storageClass: longhorn-game-fast
     sizeGi: 25
     mountPath: /config
   resources:

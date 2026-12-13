@@ -44,6 +44,10 @@ impl WorkloadDriver for KubeVirtDriver {
         RuntimeKind::KubeVirt
     }
 
+    fn is_implemented(&self) -> bool {
+        false
+    }
+
     async fn ensure_server(&self, _s: &Server, _t: &GameTemplate) -> Result<(), RuntimeError> {
         Err(RuntimeError::NotImplemented(
             "Phase 3: KubeVirt VirtualMachine + CDI + noVNC driver".to_string(),

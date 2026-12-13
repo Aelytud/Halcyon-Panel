@@ -155,24 +155,39 @@ const grants: Record<string, { id: string; principalType: 'user' | 'group'; prin
 const startedAt: Record<string, number> = { 'mc-survival': Date.now() - 26 * 3_600_000, 'valheim-vikings': Date.now() - 3 * 3_600_000, 'factorio-megabase': Date.now() - 50 * 60_000 };
 function stats(s: Server) {
   const running = s.status === 'running' || s.status === 'degraded';
-  const memLimitMi = parseInt(s.resourceLimits.memoryLimit) * 1024;
-  const cpuLimit = parseInt(s.resourceLimits.cpuLimit) / 10;
+  const cpuLimitM = s.resourceLimits.cpuLimit.endsWith('m') ? parseInt(s.resourceLimits.cpuLimit) : parseFloat(s.resourceLimits.cpuLimit) * 1000;
+  const memLimitB = parseInt(s.resourceLimits.memoryLimit) * 1024 ** 3;
   const wobble = (base: number, spread: number) => Math.max(0, base + (Math.random() - 0.5) * spread);
-  return {
-    serverId: s.id,
-    running,
-    uptimeSec: running && startedAt[s.id] ? Math.round((Date.now() - startedAt[s.id]!) / 1000) : 0,
-    cpuPct: running ? Math.round(wobble(s.id.startsWith('factorio') ? 160 : 38, 18)) : 0,
-    cpuLimitPct: cpuLimit,
-    memoryMi: running ? Math.round(wobble(memLimitMi * 0.55, 200)) : 0,
-    memoryLimitMi: memLimitMi,
-    diskMi: Math.round(s.storageSizeGi * 1024 * 0.31),
-    diskLimitMi: s.storageSizeGi * 1024,
-    netRxKbps: running ? Math.round(wobble(420, 300)) : 0,
-    netTxKbps: running ? Math.round(wobble(1280, 600)) : 0,
-    players: running && s.templateSlug === 'paper' ? { online: 3, max: Number(s.envVars.MAX_PLAYERS ?? 20) } : null
-  };
+  return running
+    ? {
+        available: true,
+        cpuMillicores: Math.round(wobble(cpuLimitM * (s.id.startsWith('factorio') ? 0.8 : 0.2), cpuLimitM * 0.1)),
+        memoryBytes: Math.round(wobble(memLimitB * 0.55, memLimitB * 0.05)),
+        restartCount: s.status === 'degraded' ? 3 : 0,
+        startedAt: new Date(startedAt[s.id] ?? Date.now() - 600_000).toISOString()
+      }
+    : { available: false, message: 'Not running', restartCount: 0 };
 }
+
+// --- Backups, schedules, mods, activity ----------------------------------------------
+type Rec = Record<string, unknown> & { id: string };
+const backups: Record<string, Rec[]> = {
+  'mc-survival': [
+    { id: 'bk-1', serverId: 'mc-survival', name: 'nightly-2026-12-12', backend: 'snapshot', snapshotName: 'mc-survival-1212', sizeBytes: 3_400_000_000, status: 'ready', createdAt: mockUtil.ago(26 * 3_600_000) },
+    { id: 'bk-2', serverId: 'mc-survival', name: 'before-1.21.4', backend: 'snapshot', snapshotName: 'mc-survival-pre', sizeBytes: 3_100_000_000, status: 'ready', createdAt: mockUtil.ago(6 * 86_400_000) }
+  ]
+};
+const schedules: Record<string, Rec[]> = {
+  'mc-survival': [
+    { id: 'sc-1', serverId: 'mc-survival', name: 'Nightly backup', cronExpr: '0 4 * * *', action: 'backup', payload: {}, enabled: true, lastRunAt: mockUtil.ago(20 * 3_600_000), createdAt: mockUtil.ago(30 * 86_400_000) },
+    { id: 'sc-2', serverId: 'mc-survival', name: 'Restart warning', cronExpr: '55 5 * * 1', action: 'command', payload: { command: 'say Restart in 5 minutes' }, enabled: false, lastRunAt: null, createdAt: mockUtil.ago(9 * 86_400_000) }
+  ]
+};
+const audit = (id: string) => [
+  { id: 'a1', actorUsername: 'elia', action: 'server.power.restart', targetType: 'server', targetId: id, metadata: {}, createdAt: mockUtil.ago(3 * 3_600_000) },
+  { id: 'a2', actorUsername: null, action: 'server.backup.create', targetType: 'server', targetId: id, metadata: {}, createdAt: mockUtil.ago(20 * 3_600_000) },
+  { id: 'a3', actorUsername: 'mara', action: 'server.files.write', targetType: 'server', targetId: id, metadata: { path: 'server.properties' }, createdAt: mockUtil.ago(2 * 86_400_000) }
+];
 
 function server(id: string): Server {
   return servers.find((s) => s.id === id) ?? mockError(404, `Server ${id} not found`);
@@ -251,6 +266,86 @@ export const halcyonMock: Record<string, MockHandler> = {
     const name = parts.pop()!;
     const dir = walk(params.id!, parts.join('/'));
     if (dir && typeof dir !== 'string') delete dir[name];
+  },
+  'POST /servers/:id/files/mkdir': ({ params, body }) => {
+    const parts = (body as { path: string }).path.split('/').filter(Boolean);
+    const name = parts.pop()!;
+    const dir = walk(params.id!, parts.join('/'));
+    if (!dir || typeof dir === 'string') mockError(404, 'Folder not found');
+    dir[name] = {};
+    return { ok: true };
+  },
+  'POST /servers/:id/files/rename': ({ params, body }) => {
+    const b = body as { from: string; to: string };
+    const from = b.from.split('/').filter(Boolean);
+    const fromName = from.pop()!;
+    const src = walk(params.id!, from.join('/'));
+    const to = b.to.split('/').filter(Boolean);
+    const toName = to.pop()!;
+    const dst = walk(params.id!, to.join('/'));
+    if (!src || typeof src === 'string' || !dst || typeof dst === 'string' || !(fromName in src)) mockError(404, 'Not found');
+    dst[toName] = src[fromName]!;
+    delete src[fromName];
+    return { ok: true };
+  },
+  'POST /servers/:id/files/compress': ({ params, body }) => {
+    const parts = (body as { dest: string }).dest.split('/').filter(Boolean);
+    const name = parts.pop()!;
+    const dir = walk(params.id!, parts.join('/'));
+    if (dir && typeof dir !== 'string') dir[name] = 'PK (mock archive)';
+    return { ok: true };
+  },
+  'POST /servers/:id/files/extract': () => ({ ok: true }),
+  'GET /servers/:id/backups': ({ params }) => backups[params.id!] ?? [],
+  'POST /servers/:id/backups': ({ params, body }) => {
+    const b: Rec = { id: mockUtil.id('bk-'), serverId: params.id!, name: (body as { name?: string }).name || `manual-${new Date().toISOString().slice(0, 10)}`, backend: 'snapshot', sizeBytes: null, status: 'pending', createdAt: now() };
+    (backups[params.id!] ??= []).unshift(b);
+    setTimeout(() => Object.assign(b, { status: 'ready', sizeBytes: 3_200_000_000 }), 4000);
+    return b;
+  },
+  'DELETE /servers/:id/backups/:bid': ({ params }) => {
+    backups[params.id!] = (backups[params.id!] ?? []).filter((b) => b.id !== params.bid);
+  },
+  'GET /servers/:id/schedules': ({ params }) => schedules[params.id!] ?? [],
+  'POST /servers/:id/schedules': ({ params, body }) => {
+    const sc: Rec = { id: mockUtil.id('sc-'), serverId: params.id!, lastRunAt: null, createdAt: now(), ...(body as object) };
+    (schedules[params.id!] ??= []).push(sc);
+    return sc;
+  },
+  'PATCH /servers/:id/schedules/:sid': ({ params, body }) => {
+    const sc = (schedules[params.id!] ?? []).find((x) => x.id === params.sid) ?? mockError(404, 'Schedule not found');
+    return Object.assign(sc, body as object);
+  },
+  'DELETE /servers/:id/schedules/:sid': ({ params }) => {
+    schedules[params.id!] = (schedules[params.id!] ?? []).filter((x) => x.id !== params.sid);
+  },
+  'GET /servers/:id/mods': ({ params }) => {
+    const out: { name: string; path: string; size: number; modified: string }[] = [];
+    for (const folder of ['mods', 'plugins']) {
+      const dir = walk(params.id!, folder);
+      if (dir && typeof dir !== 'string') for (const [name, v] of Object.entries(dir)) if (typeof v === 'string' && /\.(jar|zip)$/.test(name)) out.push({ name, path: `${folder}/${name}`, size: sizeOf(v), modified: mockUtil.ago(name.length * 3_600_000) });
+    }
+    return out;
+  },
+  'DELETE /servers/:id/mods/:name': ({ params }) => {
+    for (const folder of ['mods', 'plugins']) {
+      const dir = walk(params.id!, folder);
+      if (dir && typeof dir !== 'string') delete dir[params.name!];
+    }
+  },
+  'GET /servers/:id/audit-logs': ({ params }) => audit(params.id!),
+  'POST /servers/:id/config/apply': () => ({ updated: ['server.properties'] }),
+  'POST /servers/:id/reinstall': ({ params }) => server(params.id!),
+  'POST /servers/:id/ports': ({ params, body }) => {
+    const s = server(params.id!);
+    const b = body as { name: string; port: number; protocol: 'TCP' | 'UDP'; exposure: string };
+    const p = { id: mockUtil.id('pt-'), serverId: s.id, name: b.name, port: b.port, protocol: b.protocol, exposure: b.exposure, externalIp: b.exposure === 'internal' ? null : s.ports[0]?.externalIp ?? null, externalPort: b.port };
+    s.ports = [...s.ports, p as unknown as Server['ports'][number]];
+    return p;
+  },
+  'DELETE /servers/:id/ports/:pid': ({ params }) => {
+    const s = server(params.id!);
+    s.ports = s.ports.filter((p) => p.id !== params.pid);
   },
   'GET /servers/:id/permissions': ({ params }) => grants[params.id!] ?? [],
   'POST /servers/:id/permissions': ({ params, body }) => {

@@ -1,0 +1,367 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use chrono::{Datelike, Timelike, Utc};
+use halcyon_core::{CronSchedule, GameTemplate, PortProtocol, PowerAction, RuntimeKind};
+use halcyon_runtime::{RuntimeError, RuntimePortStatus, ServerRuntimeState};
+use kronos_http::CancellationToken;
+use sqlx::Row;
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+use crate::audit::record_audit;
+use crate::routes::servers::{load_server_record, load_template_by_id_or_slug, status_to_str};
+use crate::state::AppState;
+
+/// Spawns a background task every 10s to synchronize Kubernetes pod/service runtime state
+/// into `servers` and `server_ports` without N+1 API storms during `GET /api/v1/servers`.
+pub fn spawn_status_reconciler(state: AppState, shutdown: CancellationToken) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                _ = interval.tick() => {
+                    if let Err(err) = reconcile_once(&state).await {
+                        debug!(error = %err, "status reconciler tick skipped");
+                    }
+                }
+            }
+        }
+    });
+}
+
+async fn reconcile_once(state: &AppState) -> Result<(), String> {
+    let driver = state
+        .drivers
+        .get(RuntimeKind::K8sPod)
+        .map_err(|e| e.to_string())?;
+    let runtime_states = match driver
+        .list_namespace_runtime_states(&state.config.kubernetes.namespace)
+        .await
+    {
+        Ok(s) => s,
+        Err(RuntimeError::ClusterUnavailable(msg)) => return Err(msg),
+        Err(err) => {
+            warn!(error = %err, "failed to list namespace runtime states");
+            return Err(err.to_string());
+        }
+    };
+
+    let server_rows = sqlx::query(
+        "SELECT id, status, active_node, status_message FROM servers WHERE runtime = 'k8s-pod' AND k8s_namespace = $1",
+    )
+    .bind(&state.config.kubernetes.namespace)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if server_rows.is_empty() {
+        return Ok(());
+    }
+
+    let port_rows = sqlx::query(
+        "SELECT id, server_id, name, port, protocol, external_ip, external_port FROM server_ports WHERE server_id = ANY($1)",
+    )
+    .bind(
+        server_rows
+            .iter()
+            .map(|r| r.get::<Uuid, _>("id"))
+            .collect::<Vec<_>>(),
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut ports_by_server: HashMap<Uuid, Vec<DbPortRow>> = HashMap::new();
+    for pr in port_rows {
+        let sid: Uuid = pr.get("server_id");
+        let proto_str: String = pr.get("protocol");
+        ports_by_server.entry(sid).or_default().push(DbPortRow {
+            id: pr.get("id"),
+            name: pr.get("name"),
+            port: pr.get("port"),
+            protocol: PortProtocol::parse(&proto_str).unwrap_or(PortProtocol::Tcp),
+            external_ip: pr.get("external_ip"),
+            external_port: pr.get("external_port"),
+        });
+    }
+
+    for sr in server_rows {
+        let sid: Uuid = sr.get("id");
+        let old_status: String = sr.get("status");
+        let old_node: Option<String> = sr.get("active_node");
+        let old_msg: Option<String> = sr.get("status_message");
+
+        let (new_status, new_node, new_msg, live_ports): (
+            &'static str,
+            Option<String>,
+            Option<String>,
+            Vec<RuntimePortStatus>,
+        ) = if let Some(ServerRuntimeState {
+            status,
+            status_message,
+            active_node,
+            ports,
+        }) = runtime_states.get(&sid)
+        {
+            (
+                status_to_str(*status),
+                active_node.clone(),
+                status_message.clone(),
+                ports.clone(),
+            )
+        } else {
+            if old_status == "stopped" && old_node.is_none() && old_msg.is_none() {
+                continue;
+            }
+            ("stopped", None, None, Vec::new())
+        };
+
+        if old_status != new_status || old_node != new_node || old_msg != new_msg {
+            let _ = sqlx::query(
+                "UPDATE servers SET status = $2, active_node = $3, status_message = $4, updated_at = NOW() WHERE id = $1",
+            )
+            .bind(sid)
+            .bind(new_status)
+            .bind(&new_node)
+            .bind(&new_msg)
+            .execute(&state.db)
+            .await;
+        }
+
+        if let Some(db_ports) = ports_by_server.get(&sid) {
+            for dbp in db_ports {
+                let matched = match_runtime_port(dbp, &live_ports);
+                let (ext_ip, ext_port) = matched.map_or((None, None), |lp| {
+                    (lp.external_ip.clone(), lp.external_port)
+                });
+                if dbp.external_ip != ext_ip || dbp.external_port != ext_port {
+                    let _ = sqlx::query(
+                        "UPDATE server_ports SET external_ip = $2, external_port = $3 WHERE id = $1",
+                    )
+                    .bind(dbp.id)
+                    .bind(&ext_ip)
+                    .bind(ext_port)
+                    .execute(&state.db)
+                    .await;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+struct DbPortRow {
+    id: Uuid,
+    name: String,
+    port: i32,
+    protocol: PortProtocol,
+    external_ip: Option<String>,
+    external_port: Option<i32>,
+}
+
+fn match_runtime_port<'a>(
+    db_port: &DbPortRow,
+    live: &'a [RuntimePortStatus],
+) -> Option<&'a RuntimePortStatus> {
+    live.iter()
+        .find(|p| p.name == db_port.name && p.protocol == db_port.protocol)
+        .or_else(|| {
+            live.iter()
+                .find(|p| p.port == db_port.port && p.protocol == db_port.protocol)
+        })
+}
+
+/// Spawns a background task every 30s to evaluate enabled cron schedules and execute them.
+pub fn spawn_schedule_runner(state: AppState, shutdown: CancellationToken) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                _ = interval.tick() => {
+                    run_due_schedules(&state).await;
+                }
+            }
+        }
+    });
+}
+
+async fn run_due_schedules(state: &AppState) {
+    let rows = match sqlx::query(
+        "SELECT id, server_id, name, cron_expr, action, payload, last_run_at FROM schedules WHERE enabled = TRUE",
+    )
+    .fetch_all(&state.db)
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            warn!(error = %err, "failed to load enabled schedules");
+            return;
+        }
+    };
+
+    let now = Utc::now();
+    for r in rows {
+        let sched_id: Uuid = r.get("id");
+        let server_id: Uuid = r.get("server_id");
+        let sched_name: String = r.get("name");
+        let cron_expr: String = r.get("cron_expr");
+        let action: String = r.get("action");
+        let payload: serde_json::Value = r.get("payload");
+        let last_run_at: Option<chrono::DateTime<Utc>> = r.get("last_run_at");
+
+        if let Some(prev) = last_run_at
+            && prev.year() == now.year()
+            && prev.month() == now.month()
+            && prev.day() == now.day()
+            && prev.hour() == now.hour()
+            && prev.minute() == now.minute()
+        {
+            continue;
+        }
+
+        let Ok(cron) = CronSchedule::parse(&cron_expr) else {
+            continue;
+        };
+        if !cron.matches(now) {
+            continue;
+        }
+
+        let _ = sqlx::query("UPDATE schedules SET last_run_at = NOW() WHERE id = $1")
+            .bind(sched_id)
+            .execute(&state.db)
+            .await;
+
+        let res = execute_scheduled_action(state, server_id, &action, &payload).await;
+        let status_label = if res.is_ok() { "ok" } else { "error" };
+        if let Err(err) = &res {
+            warn!(schedule_id = %sched_id, server_id = %server_id, action, error = %err, "scheduled task failed");
+        }
+        record_audit(
+            &state.db,
+            None,
+            &format!("schedule.{action}"),
+            "schedule",
+            Some(&sched_id.to_string()),
+            serde_json::json!({
+                "serverId": server_id,
+                "name": sched_name,
+                "status": status_label,
+                "error": res.err(),
+            }),
+        )
+        .await;
+    }
+}
+
+async fn execute_scheduled_action(
+    state: &AppState,
+    server_id: Uuid,
+    action: &str,
+    payload: &serde_json::Value,
+) -> Result<(), String> {
+    let server = load_server_record(&state.db, server_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (_, tpl): (Uuid, GameTemplate) =
+        load_template_by_id_or_slug(&state.db, Some(server.template_id), None)
+            .await
+            .map_err(|e| e.to_string())?;
+    let driver = state
+        .drivers
+        .get(server.runtime)
+        .map_err(|e| e.to_string())?;
+
+    match action {
+        "start" => {
+            driver
+                .power_action(&server, &tpl, PowerAction::Start)
+                .await
+                .map_err(|e| e.to_string())?;
+            let _ = sqlx::query(
+                "UPDATE servers SET status = 'starting', updated_at = NOW() WHERE id = $1",
+            )
+            .bind(server_id)
+            .execute(&state.db)
+            .await;
+        }
+        "stop" => {
+            driver
+                .power_action(&server, &tpl, PowerAction::Stop)
+                .await
+                .map_err(|e| e.to_string())?;
+            let _ = sqlx::query(
+                "UPDATE servers SET status = 'stopped', updated_at = NOW() WHERE id = $1",
+            )
+            .bind(server_id)
+            .execute(&state.db)
+            .await;
+        }
+        "restart" => {
+            driver
+                .power_action(&server, &tpl, PowerAction::Restart)
+                .await
+                .map_err(|e| e.to_string())?;
+            let _ = sqlx::query(
+                "UPDATE servers SET status = 'starting', updated_at = NOW() WHERE id = $1",
+            )
+            .bind(server_id)
+            .execute(&state.db)
+            .await;
+        }
+        "command" => {
+            let cmd = payload
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "missing payload.command".to_string())?;
+            driver
+                .send_stdin(&server, cmd)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        "backup" => {
+            let snap_name = format!(
+                "halcyon-{}-{}",
+                &server.id.to_string()[..8],
+                Utc::now().timestamp()
+            );
+            let backup_name = format!("Scheduled backup {}", Utc::now().format("%Y-%m-%d %H:%M"));
+            let row = sqlx::query(
+                r"
+                INSERT INTO backups (server_id, name, backend, snapshot_name, status)
+                VALUES ($1, $2, 'longhorn-snapshot', $3, 'creating')
+                RETURNING id
+                ",
+            )
+            .bind(server_id)
+            .bind(&backup_name)
+            .bind(&snap_name)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+            let backup_id: Uuid = row.get("id");
+            match driver.create_volume_snapshot(&server, &snap_name).await {
+                Ok(()) => {
+                    let _ = sqlx::query("UPDATE backups SET status = 'completed' WHERE id = $1")
+                        .bind(backup_id)
+                        .execute(&state.db)
+                        .await;
+                }
+                Err(err) => {
+                    let _ = sqlx::query("UPDATE backups SET status = 'failed' WHERE id = $1")
+                        .bind(backup_id)
+                        .execute(&state.db)
+                        .await;
+                    return Err(err.to_string());
+                }
+            }
+        }
+        other => return Err(format!("unknown schedule action '{other}'")),
+    }
+    Ok(())
+}

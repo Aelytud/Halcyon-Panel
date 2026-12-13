@@ -3,8 +3,10 @@
 //! routes and maps the signed-in user to Halcyon's database RBAC ([`actor::CurrentUser`]).
 
 pub mod actor;
+pub mod audit;
 pub mod error;
 pub mod rbac_store;
+pub mod reconciler;
 pub mod routes;
 pub mod state;
 

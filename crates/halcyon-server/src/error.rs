@@ -16,7 +16,11 @@ pub enum AppError {
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    PayloadTooLarge(String),
     #[error("{0}")]
     ServiceUnavailable(String),
     #[error("{0}")]
@@ -30,6 +34,13 @@ pub enum AppError {
     Api(ApiError),
 }
 
+pub fn is_pg_error_code(err: &sqlx::Error, code: &str) -> bool {
+    matches!(
+        err,
+        sqlx::Error::Database(db) if db.code().as_deref() == Some(code)
+    )
+}
+
 impl From<ApiError> for AppError {
     fn from(err: ApiError) -> Self {
         Self::Api(err)
@@ -38,9 +49,23 @@ impl From<ApiError> for AppError {
 
 impl From<RuntimeError> for AppError {
     fn from(err: RuntimeError) -> Self {
+        if let Some((code, msg)) = err.kube_api_status() {
+            return match code {
+                404 => Self::NotFound(msg.to_string()),
+                400 | 422 => Self::BadRequest(msg.to_string()),
+                403 => Self::Forbidden(msg.to_string()),
+                409 => Self::Conflict(msg.to_string()),
+                503 | 504 => Self::ServiceUnavailable(msg.to_string()),
+                _ => Self::Internal(format!("kubernetes API error ({code}): {msg}")),
+            };
+        }
+
         match err {
             RuntimeError::ClusterUnavailable(msg) => Self::ServiceUnavailable(msg),
             RuntimeError::NotImplemented(msg) => Self::NotImplemented(msg),
+            RuntimeError::WorkloadNotReady(msg) => Self::Conflict(msg),
+            RuntimeError::NotFound(msg) => Self::NotFound(msg),
+            RuntimeError::PayloadTooLarge(msg) => Self::PayloadTooLarge(msg),
             RuntimeError::InvalidState(msg) => Self::BadRequest(msg),
             RuntimeError::Kube(e) => Self::Internal(format!("kubernetes API error: {e}")),
             RuntimeError::Io(e) => Self::Internal(format!("runtime I/O error: {e}")),
@@ -66,7 +91,11 @@ impl From<AppError> for ApiError {
             AppError::Unauthorized(d) => ApiError::unauthorized(d),
             AppError::Forbidden(d) => ApiError::forbidden(d),
             AppError::NotFound(d) => ApiError::not_found(d),
+            AppError::Conflict(d) => ApiError::conflict(d),
             AppError::BadRequest(d) => ApiError::bad_request(d),
+            AppError::PayloadTooLarge(d) => {
+                ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large").detail(d)
+            }
             AppError::ServiceUnavailable(d) => ApiError::unavailable(d),
             AppError::NotImplemented(d) => ApiError::not_implemented(d),
             AppError::Database(sqlx::Error::RowNotFound) => {

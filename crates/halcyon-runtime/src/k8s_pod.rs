@@ -1,89 +1,116 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::{AsyncBufReadExt, TryStreamExt};
+use chrono::DateTime;
+use futures::io::AsyncReadExt as _;
+use futures::stream;
 use halcyon_core::{
-    ClusterNode, FileEntry, GameTemplate, PortExposure, PowerAction, RuntimeKind, SchedulingMode,
-    Server, ServerStatus,
+    ClusterNode, FileEntry, GameTemplate, PortExposure, PortProtocol, PowerAction, RuntimeKind,
+    SchedulingMode, Server, ServerStats, ServerStatus, memory_to_mib, parse_memory_bytes,
+    port_env_key,
 };
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
+use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
-    Affinity, Container, ContainerPort, EnvVar, Node, NodeAffinity, NodeSelector,
+    Affinity, Container, ContainerPort, EnvVar, Event, Node, NodeAffinity, NodeSelector,
     NodeSelectorRequirement, NodeSelectorTerm, PersistentVolumeClaim, PersistentVolumeClaimSpec,
-    Pod, PodSpec, PodTemplateSpec, PreferredSchedulingTerm, ResourceRequirements, Service,
-    ServicePort, ServiceSpec, Volume, VolumeMount, VolumeResourceRequirements,
+    PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec, PodTemplateSpec,
+    PreferredSchedulingTerm, Probe, ResourceRequirements, Service, ServicePort, ServiceSpec,
+    TCPSocketAction, Volume, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
-use kube::api::{AttachParams, DeleteParams, ListParams, LogParams, Patch, PatchParams};
+use kube::api::{
+    ApiResource, AttachParams, DeleteParams, DynamicObject, ListParams, LogParams, Patch,
+    PatchParams, PostParams,
+};
 use kube::{Api, Client};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::OnceCell;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::RwLock;
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use crate::driver::{
     LogByteStream, RuntimeError, RuntimePortStatus, ServerRuntimeState, WorkloadDriver,
 };
 
+const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_WRITE_FILE_BYTES: usize = 5 * 1024 * 1024;
+
 pub struct K8sPodDriver {
-    client: OnceCell<Option<Client>>,
+    client: RwLock<Option<Client>>,
     default_namespace: String,
 }
 
 impl K8sPodDriver {
     pub fn new(default_namespace: String) -> Self {
         Self {
-            client: OnceCell::new(),
+            client: RwLock::new(None),
             default_namespace,
         }
     }
 
     pub async fn try_client(&self) -> Result<Client, RuntimeError> {
-        let maybe_client = self
-            .client
-            .get_or_init(|| async {
-                match Client::try_default().await {
-                    Ok(c) => Some(c),
-                    Err(err) => {
-                        warn!("kubernetes client not configured (running in degraded/offline mode): {err}");
-                        None
-                    }
-                }
-            })
-            .await;
-
-        maybe_client.clone().ok_or_else(|| {
-            RuntimeError::ClusterUnavailable(
-                "no in-cluster config or kubeconfig available".to_string(),
-            )
-        })
-    }
-
-    fn resource_name(server: &Server) -> String {
-        let short_id = server.id.to_string();
-        let prefix = &short_id[..8];
-        let mut name = format!("halcyon-{}-{}", server.slug, prefix);
-        if name.len() > 63 {
-            name.truncate(63);
-            while name.ends_with('-') {
-                name.pop();
+        {
+            let guard = self.client.read().await;
+            if let Some(client) = guard.as_ref() {
+                return Ok(client.clone());
             }
         }
-        name
+
+        let mut guard = self.client.write().await;
+        if let Some(client) = guard.as_ref() {
+            return Ok(client.clone());
+        }
+
+        match Client::try_default().await {
+            Ok(client) => {
+                *guard = Some(client.clone());
+                Ok(client)
+            }
+            Err(err) => {
+                warn!("kubernetes client not configured (running in degraded/offline mode): {err}");
+                Err(RuntimeError::ClusterUnavailable(
+                    "no in-cluster config or kubeconfig available".to_string(),
+                ))
+            }
+        }
+    }
+
+    /// Generates a Kubernetes-safe base resource name of at most 54 characters so suffixes
+    /// (`-internal`, `-lb-tcp`, `-lb-udp`, `-data`, `-0`, `-reinstall`) never exceed 63 chars
+    /// and the 8-character UUID prefix is always preserved.
+    pub fn resource_name(server: &Server) -> String {
+        let short_id = server.id.to_string();
+        let prefix = &short_id[..8];
+        let mut slug_part: String = server.slug.chars().take(37).collect();
+        while slug_part.ends_with('-') {
+            slug_part.pop();
+        }
+        if slug_part.is_empty() {
+            slug_part = "srv".to_string();
+        }
+        format!("halcyon-{slug_part}-{prefix}")
     }
 
     fn pod_name(server: &Server) -> String {
         format!("{}-0", Self::resource_name(server))
     }
 
-    fn base_labels(server: &Server) -> BTreeMap<String, String> {
+    fn selector_labels(server: &Server) -> BTreeMap<String, String> {
         let mut labels = BTreeMap::new();
         labels.insert(
             "app.kubernetes.io/managed-by".to_string(),
             "halcyon".to_string(),
         );
         labels.insert("halcyon.io/server-id".to_string(), server.id.to_string());
+        labels
+    }
+
+    fn base_labels(server: &Server) -> BTreeMap<String, String> {
+        let mut labels = Self::selector_labels(server);
         labels.insert("halcyon.io/server-slug".to_string(), server.slug.clone());
         labels.insert(
             "halcyon.io/template".to_string(),
@@ -101,13 +128,25 @@ impl K8sPodDriver {
     }
 }
 
+fn ignore_not_found<T>(res: Result<T, kube::Error>) -> Result<(), RuntimeError> {
+    match res {
+        Ok(_) => Ok(()),
+        Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(()),
+        Err(err) => Err(RuntimeError::Kube(err)),
+    }
+}
+
 pub fn build_pvc(server: &Server, template: &GameTemplate) -> PersistentVolumeClaim {
     let name = format!("{}-data", K8sPodDriver::resource_name(server));
     let labels = K8sPodDriver::base_labels(server);
     let storage_class = if server.storage_class.trim().is_empty() {
-        template.spec.storage.storage_class.clone()
+        template
+            .spec
+            .storage
+            .effective_storage_class()
+            .map(ToString::to_string)
     } else {
-        server.storage_class.clone()
+        Some(server.storage_class.trim().to_string())
     };
     let size_gi = server.storage_size_gi.max(1);
 
@@ -123,7 +162,7 @@ pub fn build_pvc(server: &Server, template: &GameTemplate) -> PersistentVolumeCl
         },
         spec: Some(PersistentVolumeClaimSpec {
             access_modes: Some(vec!["ReadWriteOnce".to_string()]),
-            storage_class_name: Some(storage_class),
+            storage_class_name: storage_class,
             resources: Some(VolumeResourceRequirements {
                 requests: Some(requests),
                 ..Default::default()
@@ -136,40 +175,26 @@ pub fn build_pvc(server: &Server, template: &GameTemplate) -> PersistentVolumeCl
 
 pub fn build_services(server: &Server, template: &GameTemplate) -> Vec<Service> {
     let base_name = K8sPodDriver::resource_name(server);
-    let mut selector = BTreeMap::new();
-    selector.insert("halcyon.io/server-id".to_string(), server.id.to_string());
+    let selector = K8sPodDriver::selector_labels(server);
     let labels = K8sPodDriver::base_labels(server);
 
-    let ports_source: Vec<(String, i32, String, PortExposure)> = if server.ports.is_empty() {
+    let ports_source: Vec<(String, i32, PortProtocol, PortExposure)> = if server.ports.is_empty() {
         template
             .spec
             .ports
             .iter()
-            .map(|p| {
-                (
-                    p.name.clone(),
-                    p.port,
-                    p.protocol.as_k8s_str().to_string(),
-                    p.exposure,
-                )
-            })
+            .map(|p| (p.name.clone(), p.port, p.protocol, p.exposure))
             .collect()
     } else {
         server
             .ports
             .iter()
-            .map(|p| {
-                (
-                    p.name.clone(),
-                    p.port,
-                    p.protocol.as_k8s_str().to_string(),
-                    p.exposure,
-                )
-            })
+            .map(|p| (p.name.clone(), p.port, p.protocol, p.exposure))
             .collect()
     };
 
-    let mut external_ports = Vec::new();
+    let mut lb_tcp_ports = Vec::new();
+    let mut lb_udp_ports = Vec::new();
     let mut nodeport_ports = Vec::new();
     let mut internal_ports = Vec::new();
 
@@ -178,18 +203,73 @@ pub fn build_services(server: &Server, template: &GameTemplate) -> Vec<Service> 
             name: Some(name),
             port,
             target_port: Some(IntOrString::Int(port)),
-            protocol: Some(proto),
+            protocol: Some(proto.as_k8s_str().to_string()),
             ..Default::default()
         };
         match exposure {
-            PortExposure::LoadBalancer => external_ports.push(sp),
-            PortExposure::NodePort | PortExposure::HostPort => nodeport_ports.push(sp),
+            PortExposure::LoadBalancer => match proto {
+                PortProtocol::Tcp => lb_tcp_ports.push(sp),
+                PortProtocol::Udp => lb_udp_ports.push(sp),
+            },
+            PortExposure::NodePort => nodeport_ports.push(sp),
+            PortExposure::HostPort => {}
             PortExposure::Internal => internal_ports.push(sp),
         }
     }
 
     let mut services = Vec::new();
-    if !external_ports.is_empty() {
+    let mixed_lb = !lb_tcp_ports.is_empty() && !lb_udp_ports.is_empty();
+    if mixed_lb {
+        let mut annotations = BTreeMap::new();
+        annotations.insert(
+            "io.cilium/lb-ipam-sharing-key".to_string(),
+            base_name.clone(),
+        );
+        annotations.insert(
+            "metallb.universe.tf/allow-shared-ip".to_string(),
+            base_name.clone(),
+        );
+
+        services.push(Service {
+            metadata: ObjectMeta {
+                name: Some(format!("{base_name}-lb-tcp")),
+                namespace: Some(server.k8s_namespace.clone()),
+                labels: Some(labels.clone()),
+                annotations: Some(annotations.clone()),
+                ..Default::default()
+            },
+            spec: Some(ServiceSpec {
+                type_: Some("LoadBalancer".to_string()),
+                selector: Some(selector.clone()),
+                ports: Some(lb_tcp_ports),
+                external_traffic_policy: Some("Local".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        services.push(Service {
+            metadata: ObjectMeta {
+                name: Some(format!("{base_name}-lb-udp")),
+                namespace: Some(server.k8s_namespace.clone()),
+                labels: Some(labels.clone()),
+                annotations: Some(annotations),
+                ..Default::default()
+            },
+            spec: Some(ServiceSpec {
+                type_: Some("LoadBalancer".to_string()),
+                selector: Some(selector.clone()),
+                ports: Some(lb_udp_ports),
+                external_traffic_policy: Some("Local".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    } else if !lb_tcp_ports.is_empty() || !lb_udp_ports.is_empty() {
+        let ports = if lb_tcp_ports.is_empty() {
+            lb_udp_ports
+        } else {
+            lb_tcp_ports
+        };
         services.push(Service {
             metadata: ObjectMeta {
                 name: Some(format!("{base_name}-lb")),
@@ -200,7 +280,7 @@ pub fn build_services(server: &Server, template: &GameTemplate) -> Vec<Service> 
             spec: Some(ServiceSpec {
                 type_: Some("LoadBalancer".to_string()),
                 selector: Some(selector.clone()),
-                ports: Some(external_ports),
+                ports: Some(ports),
                 external_traffic_policy: Some("Local".to_string()),
                 ..Default::default()
             }),
@@ -254,66 +334,88 @@ pub fn build_statefulset(
 ) -> StatefulSet {
     let name = K8sPodDriver::resource_name(server);
     let pvc_name = format!("{name}-data");
+    let selector_labels = K8sPodDriver::selector_labels(server);
     let labels = K8sPodDriver::base_labels(server);
     let mount_path = template.spec.storage.mount_path.clone();
 
-    let mut env_vars = Vec::new();
+    let mut env_map: BTreeMap<String, String> = BTreeMap::new();
     for var in &template.spec.variables {
         let val = server
             .env_vars
             .get(&var.key)
             .cloned()
             .unwrap_or_else(|| var.default.clone());
-        env_vars.push(EnvVar {
-            name: var.key.clone(),
-            value: Some(val),
-            ..Default::default()
-        });
+        env_map.insert(var.key.clone(), val);
     }
     for (k, v) in &server.env_vars {
-        if !template.spec.variables.iter().any(|tv| &tv.key == k) {
-            env_vars.push(EnvVar {
-                name: k.clone(),
-                value: Some(v.clone()),
-                ..Default::default()
-            });
-        }
+        env_map.insert(k.clone(), v.clone());
     }
 
-    let container_ports: Vec<ContainerPort> = if server.ports.is_empty() {
+    let ports_slice: Vec<(String, i32, PortProtocol, PortExposure)> = if server.ports.is_empty() {
         template
             .spec
             .ports
             .iter()
-            .map(|p| ContainerPort {
-                name: Some(p.name.clone()),
-                container_port: p.port,
-                protocol: Some(p.protocol.as_k8s_str().to_string()),
-                host_port: if p.exposure == PortExposure::HostPort {
-                    Some(p.port)
-                } else {
-                    None
-                },
-                ..Default::default()
-            })
+            .map(|p| (p.name.clone(), p.port, p.protocol, p.exposure))
             .collect()
     } else {
         server
             .ports
             .iter()
-            .map(|p| ContainerPort {
-                name: Some(p.name.clone()),
-                container_port: p.port,
-                protocol: Some(p.protocol.as_k8s_str().to_string()),
-                host_port: if p.exposure == PortExposure::HostPort {
-                    Some(p.port)
-                } else {
-                    None
-                },
-                ..Default::default()
-            })
+            .map(|p| (p.name.clone(), p.port, p.protocol, p.exposure))
             .collect()
     };
+
+    for (pname, pport, _, _) in &ports_slice {
+        env_map
+            .entry(port_env_key(pname))
+            .or_insert_with(|| pport.to_string());
+    }
+    if let Some((_, first_port, _, _)) = ports_slice.first() {
+        env_map
+            .entry("SERVER_PORT".to_string())
+            .or_insert_with(|| first_port.to_string());
+    }
+    env_map
+        .entry("SERVER_MEMORY".to_string())
+        .or_insert_with(|| {
+            memory_to_mib(&server.resource_limits.memory_limit)
+                .unwrap_or(2048)
+                .to_string()
+        });
+    env_map
+        .entry("SERVER_IP".to_string())
+        .or_insert_with(|| "0.0.0.0".to_string());
+
+    let env_vars: Vec<EnvVar> = env_map
+        .into_iter()
+        .map(|(key, value)| EnvVar {
+            name: key,
+            value: Some(value),
+            ..Default::default()
+        })
+        .collect();
+
+    let mut has_internal_ports = false;
+    let mut first_tcp_port: Option<i32> = None;
+    let container_ports: Vec<ContainerPort> = ports_slice
+        .into_iter()
+        .map(|(pname, pport, pproto, pexposure)| {
+            if pexposure == PortExposure::Internal {
+                has_internal_ports = true;
+            }
+            if pproto == PortProtocol::Tcp && first_tcp_port.is_none() {
+                first_tcp_port = Some(pport);
+            }
+            ContainerPort {
+                name: Some(pname),
+                container_port: pport,
+                protocol: Some(pproto.as_k8s_str().to_string()),
+                host_port: (pexposure == PortExposure::HostPort).then_some(pport),
+                ..Default::default()
+            }
+        })
+        .collect();
 
     let mut requests = BTreeMap::new();
     requests.insert(
@@ -335,22 +437,38 @@ pub fn build_statefulset(
         Quantity(server.resource_limits.memory_limit.clone()),
     );
 
-    let startup_cmd = template.render_startup(&server.env_vars);
+    let startup_script = template.render_safe_startup_script(&server.ports);
+    let container_image = server
+        .image
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&template.spec.image.default)
+        .to_string();
+
+    let readiness_probe = first_tcp_port.map(|port| Probe {
+        tcp_socket: Some(TCPSocketAction {
+            port: IntOrString::Int(port),
+            host: None,
+        }),
+        initial_delay_seconds: Some(5),
+        period_seconds: Some(5),
+        timeout_seconds: Some(2),
+        failure_threshold: Some(6),
+        ..Default::default()
+    });
 
     let main_container = Container {
         name: "game".to_string(),
-        image: Some(template.spec.image.default.clone()),
+        image: Some(container_image),
         command: Some(vec!["/bin/sh".to_string(), "-c".to_string()]),
-        args: Some(vec![startup_cmd]),
+        args: Some(vec![startup_script]),
         working_dir: Some(mount_path.clone()),
         stdin: Some(true),
         tty: Some(true),
         env: Some(env_vars.clone()),
-        ports: if container_ports.is_empty() {
-            None
-        } else {
-            Some(container_ports)
-        },
+        ports: (!container_ports.is_empty()).then_some(container_ports),
+        readiness_probe,
         resources: Some(ResourceRequirements {
             requests: Some(requests),
             limits: Some(limits),
@@ -358,7 +476,7 @@ pub fn build_statefulset(
         }),
         volume_mounts: Some(vec![VolumeMount {
             name: "data".to_string(),
-            mount_path: mount_path.clone(),
+            mount_path,
             ..Default::default()
         }]),
         ..Default::default()
@@ -444,9 +562,9 @@ pub fn build_statefulset(
         },
         spec: StatefulSetSpec {
             replicas: Some(desired_replicas),
-            service_name: Some(format!("{name}-internal")),
+            service_name: has_internal_ports.then(|| format!("{name}-internal")),
             selector: LabelSelector {
-                match_labels: Some(labels.clone()),
+                match_labels: Some(selector_labels),
                 ..Default::default()
             },
             template: PodTemplateSpec {
@@ -455,6 +573,11 @@ pub fn build_statefulset(
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
+                    automount_service_account_token: Some(false),
+                    security_context: Some(PodSecurityContext {
+                        fs_group: Some(1000),
+                        ..Default::default()
+                    }),
                     init_containers,
                     containers: vec![main_container],
                     affinity,
@@ -464,12 +587,10 @@ pub fn build_statefulset(
                     )),
                     volumes: Some(vec![Volume {
                         name: "data".to_string(),
-                        persistent_volume_claim: Some(
-                            k8s_openapi::api::core::v1::PersistentVolumeClaimVolumeSource {
-                                claim_name: pvc_name,
-                                ..Default::default()
-                            },
-                        ),
+                        persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                            claim_name: pvc_name,
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     }]),
                     ..Default::default()
@@ -479,6 +600,141 @@ pub fn build_statefulset(
         },
         ..Default::default()
     }
+}
+
+/// Derives `(ServerStatus, active_node, status_message)` from a Kubernetes `Pod`.
+pub fn derive_pod_state(pod: &Pod) -> (ServerStatus, Option<String>, Option<String>) {
+    let node = pod.spec.as_ref().and_then(|s| s.node_name.clone());
+    if pod.metadata.deletion_timestamp.is_some() {
+        return (
+            ServerStatus::Stopped,
+            node,
+            Some("Pod terminating".to_string()),
+        );
+    }
+
+    let Some(status) = pod.status.as_ref() else {
+        return (ServerStatus::Starting, node, None);
+    };
+
+    if let Some(init_statuses) = status.init_container_statuses.as_ref() {
+        for ic in init_statuses {
+            if let Some(state) = ic.state.as_ref() {
+                if let Some(wait) = state.waiting.as_ref() {
+                    let reason = wait.reason.as_deref().unwrap_or("");
+                    if matches!(
+                        reason,
+                        "ImagePullBackOff"
+                            | "ErrImagePull"
+                            | "CrashLoopBackOff"
+                            | "CreateContainerConfigError"
+                            | "InvalidImageName"
+                    ) {
+                        let msg = format!(
+                            "init ({}): {} {}",
+                            ic.name,
+                            reason,
+                            wait.message.as_deref().unwrap_or("")
+                        )
+                        .trim()
+                        .to_string();
+                        return (ServerStatus::Degraded, node, Some(msg));
+                    }
+                }
+                if let Some(term) = state.terminated.as_ref()
+                    && term.exit_code != 0
+                {
+                    let msg = format!(
+                        "init ({}) exited with code {}: {}",
+                        ic.name,
+                        term.exit_code,
+                        term.message
+                            .as_deref()
+                            .or(term.reason.as_deref())
+                            .unwrap_or("install failed")
+                    );
+                    return (ServerStatus::Failed, node, Some(msg));
+                }
+                if state.running.is_some() {
+                    return (
+                        ServerStatus::Starting,
+                        node,
+                        Some("Installing server files...".to_string()),
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(game) = status
+        .container_statuses
+        .as_ref()
+        .and_then(|cs| cs.iter().find(|c| c.name == "game"))
+    {
+        if let Some(state) = game.state.as_ref() {
+            if let Some(wait) = state.waiting.as_ref() {
+                let reason = wait.reason.as_deref().unwrap_or("Waiting");
+                if matches!(
+                    reason,
+                    "CrashLoopBackOff"
+                        | "ImagePullBackOff"
+                        | "ErrImagePull"
+                        | "CreateContainerConfigError"
+                        | "CreateContainerError"
+                        | "InvalidImageName"
+                ) {
+                    let msg = format!("{reason}: {}", wait.message.as_deref().unwrap_or(""))
+                        .trim()
+                        .trim_end_matches(':')
+                        .to_string();
+                    return (ServerStatus::Degraded, node, Some(msg));
+                }
+                if !reason.is_empty() && reason != "ContainerCreating" {
+                    return (ServerStatus::Starting, node, Some(reason.to_string()));
+                }
+            }
+            if let Some(term) = state.terminated.as_ref() {
+                if term.reason.as_deref() == Some("OOMKilled") || term.exit_code != 0 {
+                    let reason = term.reason.as_deref().unwrap_or("Exited");
+                    let msg = format!(
+                        "{reason} (exit {}): {}",
+                        term.exit_code,
+                        term.message.as_deref().unwrap_or("")
+                    )
+                    .trim()
+                    .trim_end_matches(':')
+                    .to_string();
+                    return (ServerStatus::Failed, node, Some(msg));
+                }
+                return (ServerStatus::Stopped, node, term.reason.clone());
+            }
+        }
+        if game.ready {
+            return (ServerStatus::Running, node, None);
+        }
+    }
+
+    if let Some(conds) = status.conditions.as_ref()
+        && let Some(sched) = conds
+            .iter()
+            .find(|c| c.type_ == "PodScheduled" && c.status == "False")
+    {
+        let msg = sched
+            .message
+            .clone()
+            .or_else(|| sched.reason.clone())
+            .unwrap_or_else(|| "Unschedulable".to_string());
+        return (ServerStatus::Degraded, node, Some(msg));
+    }
+
+    let phase = status.phase.as_deref().unwrap_or("Unknown");
+    let st = match phase {
+        "Running" | "Pending" => ServerStatus::Starting,
+        "Failed" => ServerStatus::Failed,
+        "Succeeded" => ServerStatus::Stopped,
+        _ => ServerStatus::Unknown,
+    };
+    (st, node, status.message.clone())
 }
 
 pub fn sanitize_rel_path(rel_path: &str) -> Result<String, RuntimeError> {
@@ -502,6 +758,16 @@ pub fn sanitize_rel_path(rel_path: &str) -> Result<String, RuntimeError> {
     Ok(parts.join("/"))
 }
 
+fn require_non_empty_rel_path(rel_path: &str) -> Result<String, RuntimeError> {
+    let clean = sanitize_rel_path(rel_path)?;
+    if clean.is_empty() {
+        return Err(RuntimeError::InvalidState(
+            "file path must not be empty".to_string(),
+        ));
+    }
+    Ok(clean)
+}
+
 #[async_trait]
 impl WorkloadDriver for K8sPodDriver {
     fn kind(&self) -> RuntimeKind {
@@ -520,12 +786,48 @@ impl WorkloadDriver for K8sPodDriver {
         let pvc = build_pvc(server, template);
         let pvc_name = pvc.metadata.name.clone().unwrap_or_default();
         let pvcs: Api<PersistentVolumeClaim> = Api::namespaced(client.clone(), &ns);
-        pvcs.patch(&pvc_name, &apply, &Patch::Apply(&pvc)).await?;
+        if let Some(existing_pvc) = pvcs.get_opt(&pvc_name).await? {
+            let requested_gi = u64::try_from(server.storage_size_gi.max(1)).unwrap_or(1);
+            let existing_bytes = existing_pvc
+                .spec
+                .as_ref()
+                .and_then(|s| s.resources.as_ref())
+                .and_then(|r| r.requests.as_ref())
+                .and_then(|req| req.get("storage"))
+                .and_then(|q| parse_memory_bytes(&q.0).ok())
+                .unwrap_or(0);
+            let desired_bytes = requested_gi.saturating_mul(1024 * 1024 * 1024);
+            if desired_bytes > existing_bytes {
+                let resize_patch = serde_json::json!({
+                    "spec": { "resources": { "requests": { "storage": format!("{requested_gi}Gi") } } }
+                });
+                pvcs.patch(
+                    &pvc_name,
+                    &PatchParams::default(),
+                    &Patch::Merge(&resize_patch),
+                )
+                .await?;
+            }
+        } else {
+            pvcs.patch(&pvc_name, &apply, &Patch::Apply(&pvc)).await?;
+        }
 
         let svcs: Api<Service> = Api::namespaced(client.clone(), &ns);
-        for svc in build_services(server, template) {
+        let desired_services = build_services(server, template);
+        let mut desired_names = Vec::with_capacity(desired_services.len());
+        for svc in desired_services {
             let svc_name = svc.metadata.name.clone().unwrap_or_default();
+            desired_names.push(svc_name.clone());
             svcs.patch(&svc_name, &apply, &Patch::Apply(&svc)).await?;
+        }
+
+        let base_name = Self::resource_name(server);
+        let dp = DeleteParams::default();
+        for suffix in ["lb", "lb-tcp", "lb-udp", "np", "internal"] {
+            let candidate = format!("{base_name}-{suffix}");
+            if !desired_names.contains(&candidate) {
+                ignore_not_found(svcs.delete(&candidate, &dp).await)?;
+            }
         }
 
         let desired_replicas = match server.status {
@@ -548,15 +850,18 @@ impl WorkloadDriver for K8sPodDriver {
         let dp = DeleteParams::default();
 
         let stss: Api<StatefulSet> = Api::namespaced(client.clone(), &ns);
-        let _ = stss.delete(&base_name, &dp).await;
+        ignore_not_found(stss.delete(&base_name, &dp).await)?;
 
         let svcs: Api<Service> = Api::namespaced(client.clone(), &ns);
-        for suffix in ["lb", "np", "internal"] {
-            let _ = svcs.delete(&format!("{base_name}-{suffix}"), &dp).await;
+        for suffix in ["lb", "lb-tcp", "lb-udp", "np", "internal"] {
+            ignore_not_found(svcs.delete(&format!("{base_name}-{suffix}"), &dp).await)?;
         }
 
+        let jobs: Api<Job> = Api::namespaced(client.clone(), &ns);
+        ignore_not_found(jobs.delete(&format!("{base_name}-reinstall"), &dp).await)?;
+
         let pvcs: Api<PersistentVolumeClaim> = Api::namespaced(client, &ns);
-        let _ = pvcs.delete(&format!("{base_name}-data"), &dp).await;
+        ignore_not_found(pvcs.delete(&format!("{base_name}-data"), &dp).await)?;
 
         Ok(())
     }
@@ -571,6 +876,7 @@ impl WorkloadDriver for K8sPodDriver {
         let ns = self.namespace(server);
         let sts_name = Self::resource_name(server);
         let stss: Api<StatefulSet> = Api::namespaced(client.clone(), &ns);
+        let pods: Api<Pod> = Api::namespaced(client, &ns);
 
         match action {
             PowerAction::Start => {
@@ -581,39 +887,53 @@ impl WorkloadDriver for K8sPodDriver {
             PowerAction::Stop => {
                 if template.spec.startup.stop.method == "stdin"
                     && !template.spec.startup.stop.command.is_empty()
-                {
-                    let _ = self
+                    && self
                         .send_stdin(server, &template.spec.startup.stop.command)
-                        .await;
+                        .await
+                        .is_ok()
+                {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
                 let patch = serde_json::json!({ "spec": { "replicas": 0 } });
-                stss.patch(&sts_name, &PatchParams::default(), &Patch::Merge(&patch))
-                    .await?;
+                ignore_not_found(
+                    stss.patch(&sts_name, &PatchParams::default(), &Patch::Merge(&patch))
+                        .await,
+                )?;
             }
             PowerAction::Kill => {
-                let pods: Api<Pod> = Api::namespaced(client, &ns);
-                let _ = pods
-                    .delete(
+                let patch = serde_json::json!({ "spec": { "replicas": 0 } });
+                ignore_not_found(
+                    stss.patch(&sts_name, &PatchParams::default(), &Patch::Merge(&patch))
+                        .await,
+                )?;
+                ignore_not_found(
+                    pods.delete(
                         &Self::pod_name(server),
                         &DeleteParams::background().grace_period(0),
                     )
-                    .await;
-                let patch = serde_json::json!({ "spec": { "replicas": 0 } });
-                stss.patch(&sts_name, &PatchParams::default(), &Patch::Merge(&patch))
-                    .await?;
+                    .await,
+                )?;
             }
             PowerAction::Restart => {
+                if stss.get_opt(&sts_name).await?.is_none() {
+                    let mut srv = server.clone();
+                    srv.status = ServerStatus::Starting;
+                    self.ensure_server(&srv, template).await?;
+                    return Ok(());
+                }
                 if template.spec.startup.stop.method == "stdin"
                     && !template.spec.startup.stop.command.is_empty()
-                {
-                    let _ = self
+                    && self
                         .send_stdin(server, &template.spec.startup.stop.command)
-                        .await;
+                        .await
+                        .is_ok()
+                {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                let pods: Api<Pod> = Api::namespaced(client, &ns);
-                let _ = pods
-                    .delete(&Self::pod_name(server), &DeleteParams::default())
-                    .await;
+                ignore_not_found(
+                    pods.delete(&Self::pod_name(server), &DeleteParams::default())
+                        .await,
+                )?;
                 let patch = serde_json::json!({ "spec": { "replicas": 1 } });
                 stss.patch(&sts_name, &PatchParams::default(), &Patch::Merge(&patch))
                     .await?;
@@ -622,67 +942,308 @@ impl WorkloadDriver for K8sPodDriver {
         Ok(())
     }
 
+    async fn reinstall_server(
+        &self,
+        server: &Server,
+        template: &GameTemplate,
+    ) -> Result<(), RuntimeError> {
+        if template.spec.install.is_none() {
+            return Err(RuntimeError::InvalidState(
+                "template has no install step configured".to_string(),
+            ));
+        }
+        let client = self.try_client().await?;
+        let ns = self.namespace(server);
+        let base_name = Self::resource_name(server);
+        let pod_name = Self::pod_name(server);
+        let pods: Api<Pod> = Api::namespaced(client.clone(), &ns);
+
+        if self.ensure_game_container_running(server).await.is_ok() {
+            self.exec_command_bytes(
+                server,
+                vec![
+                    "rm".to_string(),
+                    "-f".to_string(),
+                    "/mnt/server/.halcyon-installed".to_string(),
+                    format!(
+                        "{}/.halcyon-installed",
+                        template.spec.storage.mount_path.trim_end_matches('/')
+                    ),
+                ],
+                16 * 1024,
+            )
+            .await?;
+            ignore_not_found(pods.delete(&pod_name, &DeleteParams::default()).await)?;
+            let mut srv = server.clone();
+            srv.status = ServerStatus::Starting;
+            return self.ensure_server(&srv, template).await;
+        }
+
+        // Pod is not running: scale down to release RWO PVC, run a quick marker-cleanup Job,
+        // then scale back up so the initContainer runs on boot.
+        let stss: Api<StatefulSet> = Api::namespaced(client.clone(), &ns);
+        let scale_down = serde_json::json!({ "spec": { "replicas": 0 } });
+        ignore_not_found(
+            stss.patch(
+                &base_name,
+                &PatchParams::default(),
+                &Patch::Merge(&scale_down),
+            )
+            .await,
+        )?;
+        ignore_not_found(pods.delete(&pod_name, &DeleteParams::default()).await)?;
+
+        let jobs: Api<Job> = Api::namespaced(client, &ns);
+        let job_name = format!("{base_name}-reinstall");
+        ignore_not_found(jobs.delete(&job_name, &DeleteParams::background()).await)?;
+
+        let job = Job {
+            metadata: ObjectMeta {
+                name: Some(job_name.clone()),
+                namespace: Some(ns),
+                labels: Some(Self::base_labels(server)),
+                ..Default::default()
+            },
+            spec: Some(JobSpec {
+                ttl_seconds_after_finished: Some(60),
+                backoff_limit: Some(1),
+                template: PodTemplateSpec {
+                    metadata: None,
+                    spec: Some(PodSpec {
+                        restart_policy: Some("Never".to_string()),
+                        automount_service_account_token: Some(false),
+                        security_context: Some(PodSecurityContext {
+                            fs_group: Some(1000),
+                            ..Default::default()
+                        }),
+                        containers: vec![Container {
+                            name: "clear-marker".to_string(),
+                            image: Some("busybox:1.36".to_string()),
+                            command: Some(vec![
+                                "sh".to_string(),
+                                "-c".to_string(),
+                                "rm -f /mnt/server/.halcyon-installed".to_string(),
+                            ]),
+                            volume_mounts: Some(vec![VolumeMount {
+                                name: "data".to_string(),
+                                mount_path: "/mnt/server".to_string(),
+                                ..Default::default()
+                            }]),
+                            ..Default::default()
+                        }],
+                        volumes: Some(vec![Volume {
+                            name: "data".to_string(),
+                            persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                                claim_name: format!("{base_name}-data"),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }]),
+                        ..Default::default()
+                    }),
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        jobs.create(&PostParams::default(), &job).await?;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if let Some(j) = jobs.get_opt(&job_name).await?
+                && let Some(st) = j.status.as_ref()
+            {
+                if st.succeeded.unwrap_or(0) > 0 {
+                    break;
+                }
+                if st.failed.unwrap_or(0) > 0 {
+                    ignore_not_found(jobs.delete(&job_name, &DeleteParams::background()).await)?;
+                    return Err(RuntimeError::Io(
+                        "reinstall marker cleanup job failed".to_string(),
+                    ));
+                }
+            }
+        }
+        ignore_not_found(jobs.delete(&job_name, &DeleteParams::background()).await)?;
+
+        let mut srv = server.clone();
+        srv.status = ServerStatus::Starting;
+        self.ensure_server(&srv, template).await
+    }
+
     async fn get_status(&self, server: &Server) -> Result<ServerRuntimeState, RuntimeError> {
         let client = self.try_client().await?;
         let ns = self.namespace(server);
         let pod_name = Self::pod_name(server);
         let pods: Api<Pod> = Api::namespaced(client.clone(), &ns);
 
-        let (status, active_node) = match pods.get_opt(&pod_name).await? {
-            None => (ServerStatus::Stopped, None),
-            Some(pod) => {
-                let node = pod.spec.as_ref().and_then(|s| s.node_name.clone());
-                let phase = pod
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.phase.as_deref())
-                    .unwrap_or("Unknown");
-                let ready = pod
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.container_statuses.as_ref())
-                    .and_then(|cs| cs.first())
-                    .is_some_and(|c| c.ready);
-                let st = match phase {
-                    "Running" if ready => ServerStatus::Running,
-                    "Running" | "Pending" => ServerStatus::Starting,
-                    "Failed" => ServerStatus::Failed,
-                    "Succeeded" => ServerStatus::Stopped,
-                    _ => ServerStatus::Unknown,
-                };
-                (st, node)
-            }
+        let (status, active_node, mut status_message) = match pods.get_opt(&pod_name).await? {
+            None => (ServerStatus::Stopped, None, None),
+            Some(pod) => derive_pod_state(&pod),
         };
+
+        if matches!(
+            status,
+            ServerStatus::Starting | ServerStatus::Degraded | ServerStatus::Failed
+        ) && status_message.is_none()
+        {
+            let events: Api<Event> = Api::namespaced(client.clone(), &ns);
+            let lp = ListParams::default().fields(&format!("involvedObject.name={pod_name}"));
+            if let Ok(ev_list) = events.list(&lp).await {
+                status_message = ev_list
+                    .items
+                    .into_iter()
+                    .rev()
+                    .find(|e| e.type_.as_deref() == Some("Warning"))
+                    .and_then(|e| e.message);
+            }
+        }
 
         let svcs: Api<Service> = Api::namespaced(client, &ns);
         let lp = ListParams::default().labels(&format!("halcyon.io/server-id={}", server.id));
         let svc_list = svcs.list(&lp).await?;
-        let mut ports = Vec::new();
-        for svc in svc_list.items {
-            let lb_ip = svc
-                .status
-                .as_ref()
-                .and_then(|s| s.load_balancer.as_ref())
-                .and_then(|lb| lb.ingress.as_ref())
-                .and_then(|ing| ing.first())
-                .and_then(|i| i.ip.clone().or_else(|| i.hostname.clone()));
-            if let Some(spec) = svc.spec {
-                for p in spec.ports.unwrap_or_default() {
-                    ports.push(RuntimePortStatus {
-                        name: p.name.unwrap_or_default(),
-                        port: p.port,
-                        external_ip: lb_ip.clone(),
-                        external_port: p.node_port.or(Some(p.port)),
-                    });
-                }
-            }
-        }
+        let ports = extract_ports_from_services(&svc_list.items);
 
         Ok(ServerRuntimeState {
             status,
+            status_message,
             active_node,
             ports,
         })
+    }
+
+    async fn list_namespace_runtime_states(
+        &self,
+        namespace: &str,
+    ) -> Result<HashMap<Uuid, ServerRuntimeState>, RuntimeError> {
+        let client = self.try_client().await?;
+        let lp = ListParams::default().labels("app.kubernetes.io/managed-by=halcyon");
+
+        let pods: Api<Pod> = Api::namespaced(client.clone(), namespace);
+        let pod_list = pods.list(&lp).await?;
+        let svcs: Api<Service> = Api::namespaced(client, namespace);
+        let svc_list = svcs.list(&lp).await?;
+
+        let mut states: HashMap<Uuid, ServerRuntimeState> = HashMap::new();
+        for pod in pod_list.items {
+            let Some(sid) = pod
+                .metadata
+                .labels
+                .as_ref()
+                .and_then(|l| l.get("halcyon.io/server-id"))
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            let (status, active_node, status_message) = derive_pod_state(&pod);
+            states.insert(
+                sid,
+                ServerRuntimeState {
+                    status,
+                    status_message,
+                    active_node,
+                    ports: Vec::new(),
+                },
+            );
+        }
+
+        for svc in svc_list.items {
+            let Some(sid) = svc
+                .metadata
+                .labels
+                .as_ref()
+                .and_then(|l| l.get("halcyon.io/server-id"))
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            let svc_ports = extract_ports_from_services(std::slice::from_ref(&svc));
+            let entry = states.entry(sid).or_insert(ServerRuntimeState {
+                status: ServerStatus::Stopped,
+                status_message: None,
+                active_node: None,
+                ports: Vec::new(),
+            });
+            entry.ports.extend(svc_ports);
+        }
+
+        Ok(states)
+    }
+
+    async fn get_stats(&self, server: &Server) -> Result<ServerStats, RuntimeError> {
+        let client = self.try_client().await?;
+        let ns = self.namespace(server);
+        let pod_name = Self::pod_name(server);
+        let pods: Api<Pod> = Api::namespaced(client.clone(), &ns);
+
+        let Some(pod) = pods.get_opt(&pod_name).await? else {
+            return Ok(ServerStats {
+                available: false,
+                message: Some("server is stopped".to_string()),
+                ..Default::default()
+            });
+        };
+
+        let game_status = pod
+            .status
+            .as_ref()
+            .and_then(|s| s.container_statuses.as_ref())
+            .and_then(|cs| cs.iter().find(|c| c.name == "game"));
+        let restart_count = game_status.map_or(0, |c| c.restart_count);
+        let started_at = game_status
+            .and_then(|c| c.state.as_ref())
+            .and_then(|s| s.running.as_ref())
+            .and_then(|r| r.started_at.as_ref())
+            .and_then(|t| DateTime::parse_from_rfc3339(&t.0.to_string()).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc));
+
+        let ar = ApiResource {
+            group: "metrics.k8s.io".to_string(),
+            version: "v1beta1".to_string(),
+            api_version: "metrics.k8s.io/v1beta1".to_string(),
+            kind: "PodMetrics".to_string(),
+            plural: "pods".to_string(),
+        };
+        let metrics_api: Api<DynamicObject> = Api::namespaced_with(client, &ns, &ar);
+        match metrics_api.get_opt(&pod_name).await {
+            Ok(Some(obj)) => {
+                let mut cpu_millicores = None;
+                let mut memory_bytes = None;
+                if let Some(containers) = obj.data.get("containers").and_then(|v| v.as_array()) {
+                    let target = containers
+                        .iter()
+                        .find(|c| c.get("name").and_then(|n| n.as_str()) == Some("game"))
+                        .or_else(|| containers.first());
+                    if let Some(usage) = target.and_then(|c| c.get("usage")) {
+                        cpu_millicores = usage
+                            .get("cpu")
+                            .and_then(|v| v.as_str())
+                            .and_then(parse_metrics_cpu_millicores);
+                        memory_bytes = usage
+                            .get("memory")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| parse_memory_bytes(s).ok());
+                    }
+                }
+                Ok(ServerStats {
+                    available: cpu_millicores.is_some() || memory_bytes.is_some(),
+                    message: None,
+                    cpu_millicores,
+                    memory_bytes,
+                    restart_count,
+                    started_at,
+                })
+            }
+            Ok(None) | Err(kube::Error::Api(_)) => Ok(ServerStats {
+                available: false,
+                message: Some("metrics-server data unavailable for pod".to_string()),
+                cpu_millicores: None,
+                memory_bytes: None,
+                restart_count,
+                started_at,
+            }),
+            Err(err) => Err(RuntimeError::Kube(err)),
+        }
     }
 
     async fn list_nodes(&self) -> Result<Vec<ClusterNode>, RuntimeError> {
@@ -698,7 +1259,7 @@ impl WorkloadDriver for K8sPodDriver {
                 .labels
                 .unwrap_or_default()
                 .into_iter()
-                .collect::<std::collections::HashMap<_, _>>();
+                .collect::<HashMap<_, _>>();
             let roles = labels
                 .keys()
                 .filter_map(|k| k.strip_prefix("node-role.kubernetes.io/"))
@@ -747,18 +1308,56 @@ impl WorkloadDriver for K8sPodDriver {
         let ns = self.namespace(server);
         let pods: Api<Pod> = Api::namespaced(client, &ns);
         let pod_name = Self::pod_name(server);
+
+        let pod = pods
+            .get_opt(&pod_name)
+            .await?
+            .ok_or_else(|| RuntimeError::WorkloadNotReady("server is stopped".to_string()))?;
+
+        let game_started = pod
+            .status
+            .as_ref()
+            .and_then(|s| s.container_statuses.as_ref())
+            .and_then(|cs| cs.iter().find(|c| c.name == "game"))
+            .and_then(|c| c.state.as_ref())
+            .is_some_and(|st| st.running.is_some() || st.terminated.is_some());
+        let has_install_init = pod
+            .status
+            .as_ref()
+            .and_then(|s| s.init_container_statuses.as_ref())
+            .is_some_and(|ics| ics.iter().any(|c| c.name == "halcyon-install"));
+
+        let container_name = if !game_started && has_install_init {
+            "halcyon-install"
+        } else if game_started {
+            "game"
+        } else {
+            let (_, _, msg) = derive_pod_state(&pod);
+            return Err(RuntimeError::WorkloadNotReady(
+                msg.unwrap_or_else(|| "container is starting".to_string()),
+            ));
+        };
+
         let params = LogParams {
             follow: true,
             tail_lines: Some(tail_lines),
-            container: Some("game".to_string()),
+            container: Some(container_name.to_string()),
             ..Default::default()
         };
         let reader = pods.log_stream(&pod_name, &params).await?;
-        let stream = reader.lines().map_err(|e| RuntimeError::Io(e.to_string()));
-        Ok(Box::pin(stream))
+        let chunk_stream = stream::try_unfold(reader, |mut r| async move {
+            let mut buf = [0u8; 4096];
+            match r.read(&mut buf).await {
+                Ok(0) => Ok(None),
+                Ok(n) => Ok(Some((String::from_utf8_lossy(&buf[..n]).into_owned(), r))),
+                Err(err) => Err(RuntimeError::Io(err.to_string())),
+            }
+        });
+        Ok(Box::pin(chunk_stream))
     }
 
     async fn send_stdin(&self, server: &Server, command: &str) -> Result<(), RuntimeError> {
+        self.ensure_game_container_running(server).await?;
         let client = self.try_client().await?;
         let ns = self.namespace(server);
         let pods: Api<Pod> = Api::namespaced(client, &ns);
@@ -781,7 +1380,9 @@ impl WorkloadDriver for K8sPodDriver {
                 .flush()
                 .await
                 .map_err(|e| RuntimeError::Io(e.to_string()))?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        drop(attached);
         Ok(())
     }
 
@@ -793,42 +1394,73 @@ impl WorkloadDriver for K8sPodDriver {
     ) -> Result<Vec<FileEntry>, RuntimeError> {
         let rel = sanitize_rel_path(rel_path)?;
         let root = template.spec.storage.mount_path.trim_end_matches('/');
-        let target = if rel.is_empty() {
-            root.to_string()
-        } else {
-            format!("{root}/{rel}")
-        };
 
-        let output = self
-            .exec_command(
+        let script = r#"
+ROOT="$1"
+REL="$2"
+R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || { echo "server root unavailable" >&2; exit 2; }
+if [ -z "$REL" ]; then
+  T="$R"
+else
+  T=$(cd -P -- "$ROOT/$REL" 2>/dev/null && pwd -P) || { echo "directory not found" >&2; exit 2; }
+fi
+case "$T" in
+  "$R"|"$R"/*) ;;
+  *) echo "path escapes server root" >&2; exit 3 ;;
+esac
+for f in "$T"/* "$T"/.[!.]* "$T"/..?*; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  base=$(basename -- "$f")
+  if [ -d "$f" ]; then
+    kind="d"
+  else
+    kind="f"
+  fi
+  if meta=$(stat -c '%s	%Y' -- "$f" 2>/dev/null); then
+    printf '%s\t%s\t%s\n' "$kind" "$meta" "$base"
+  else
+    size=$(wc -c < "$f" 2>/dev/null || echo 0)
+    printf '%s\t%s\t0\t%s\n' "$kind" "$size" "$base"
+  fi
+done
+"#;
+
+        let raw = self
+            .exec_command_bytes(
                 server,
                 vec![
                     "sh".to_string(),
                     "-c".to_string(),
-                    "ls -la --time-style=full-iso -- \"$1\" 2>/dev/null || ls -la -- \"$1\""
-                        .to_string(),
+                    script.to_string(),
                     "_".to_string(),
-                    target,
+                    root.to_string(),
+                    rel.clone(),
                 ],
+                MAX_READ_FILE_BYTES,
             )
             .await?;
 
+        let output = String::from_utf8_lossy(&raw);
         let mut entries = Vec::new();
         for line in output.lines() {
-            if line.starts_with("total ") || line.trim().is_empty() {
+            if line.trim().is_empty() {
                 continue;
             }
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() < 9 {
+            let parts: Vec<&str> = line.splitn(4, '\t').collect();
+            if parts.len() != 4 {
                 continue;
             }
-            let perms = parts[0];
-            let name = parts[8..].join(" ");
+            let is_dir = parts[0] == "d";
+            let size = parts[1].trim().parse::<u64>().unwrap_or(0);
+            let mtime_secs = parts[2].trim().parse::<i64>().unwrap_or(0);
+            let modified = (mtime_secs > 0)
+                .then(|| DateTime::from_timestamp(mtime_secs, 0))
+                .flatten()
+                .map(|dt| dt.to_rfc3339());
+            let name = parts[3].to_string();
             if name == "." || name == ".." {
                 continue;
             }
-            let is_dir = perms.starts_with('d');
-            let size = parts[4].parse::<u64>().unwrap_or(0);
             let path = if rel.is_empty() {
                 name.clone()
             } else {
@@ -839,9 +1471,10 @@ impl WorkloadDriver for K8sPodDriver {
                 path,
                 is_dir,
                 size,
-                modified: Some(format!("{} {}", parts[5], parts[6])),
+                modified,
             });
         }
+        entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
         Ok(entries)
     }
 
@@ -851,11 +1484,57 @@ impl WorkloadDriver for K8sPodDriver {
         template: &GameTemplate,
         rel_path: &str,
     ) -> Result<String, RuntimeError> {
-        let rel = sanitize_rel_path(rel_path)?;
+        let bytes = self.read_file_bytes(server, template, rel_path).await?;
+        String::from_utf8(bytes).map_err(|_| {
+            RuntimeError::InvalidState(
+                "file contains binary data; use binary download endpoint".to_string(),
+            )
+        })
+    }
+
+    async fn read_file_bytes(
+        &self,
+        server: &Server,
+        template: &GameTemplate,
+        rel_path: &str,
+    ) -> Result<Vec<u8>, RuntimeError> {
+        let rel = require_non_empty_rel_path(rel_path)?;
         let root = template.spec.storage.mount_path.trim_end_matches('/');
-        let target = format!("{root}/{rel}");
-        self.exec_command(server, vec!["cat".to_string(), "--".to_string(), target])
-            .await
+
+        let script = r#"
+ROOT="$1"
+REL="$2"
+R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || { echo "server root unavailable" >&2; exit 2; }
+TARGET="$ROOT/$REL"
+[ -f "$TARGET" ] || { echo "file not found" >&2; exit 2; }
+PARENT=$(cd -P -- "$(dirname -- "$TARGET")" 2>/dev/null && pwd -P) || { echo "invalid parent" >&2; exit 2; }
+case "$PARENT" in
+  "$R"|"$R"/*) ;;
+  *) echo "path escapes server root" >&2; exit 3 ;;
+esac
+if [ -L "$TARGET" ]; then
+  RP=$(readlink -f -- "$TARGET" 2>/dev/null || true)
+  case "$RP" in
+    "$R"/*) ;;
+    *) echo "symlink escapes server root" >&2; exit 3 ;;
+  esac
+fi
+cat -- "$TARGET"
+"#;
+
+        self.exec_command_bytes(
+            server,
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+                "_".to_string(),
+                root.to_string(),
+                rel,
+            ],
+            MAX_READ_FILE_BYTES,
+        )
+        .await
     }
 
     async fn write_file(
@@ -865,9 +1544,27 @@ impl WorkloadDriver for K8sPodDriver {
         rel_path: &str,
         content: &str,
     ) -> Result<(), RuntimeError> {
-        let rel = sanitize_rel_path(rel_path)?;
+        self.write_file_bytes(server, template, rel_path, content.as_bytes())
+            .await
+    }
+
+    async fn write_file_bytes(
+        &self,
+        server: &Server,
+        template: &GameTemplate,
+        rel_path: &str,
+        data: &[u8],
+    ) -> Result<(), RuntimeError> {
+        if data.len() > MAX_WRITE_FILE_BYTES {
+            return Err(RuntimeError::PayloadTooLarge(format!(
+                "file size {} exceeds 5 MiB limit",
+                data.len()
+            )));
+        }
+        let rel = require_non_empty_rel_path(rel_path)?;
         let root = template.spec.storage.mount_path.trim_end_matches('/');
-        let target = format!("{root}/{rel}");
+        self.ensure_game_container_running(server).await?;
+
         let client = self.try_client().await?;
         let ns = self.namespace(server);
         let pods: Api<Pod> = Api::namespaced(client, &ns);
@@ -877,22 +1574,32 @@ impl WorkloadDriver for K8sPodDriver {
             .stdin(true)
             .stdout(true)
             .stderr(true);
+
+        let script = r#"
+ROOT="$1"
+REL="$2"
+R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || { echo "server root unavailable" >&2; exit 2; }
+TARGET="$ROOT/$REL"
+DIR=$(dirname -- "$TARGET")
+mkdir -p -- "$DIR"
+PARENT=$(cd -P -- "$DIR" 2>/dev/null && pwd -P) || { echo "invalid parent" >&2; exit 2; }
+case "$PARENT" in
+  "$R"|"$R"/*) ;;
+  *) echo "path escapes server root" >&2; exit 3 ;;
+esac
+if [ -L "$TARGET" ]; then
+  echo "refusing to overwrite symlink" >&2
+  exit 3
+fi
+cat > "$TARGET"
+"#;
+
         let mut attached = pods
-            .exec(
-                &pod_name,
-                [
-                    "sh",
-                    "-c",
-                    "mkdir -p -- \"$(dirname -- \"$1\")\" && cat > \"$1\"",
-                    "_",
-                    &target,
-                ],
-                &ap,
-            )
+            .exec(&pod_name, ["sh", "-c", script, "_", root, &rel], &ap)
             .await?;
         if let Some(mut stdin) = attached.stdin() {
             stdin
-                .write_all(content.as_bytes())
+                .write_all(data)
                 .await
                 .map_err(|e| RuntimeError::Io(e.to_string()))?;
             stdin
@@ -900,21 +1607,25 @@ impl WorkloadDriver for K8sPodDriver {
                 .await
                 .map_err(|e| RuntimeError::Io(e.to_string()))?;
         }
-        let mut stderr_buf = Vec::new();
-        if let Some(mut stderr) = attached.stderr() {
-            let _ = stderr.read_to_end(&mut stderr_buf).await;
-        }
-        let status = if let Some(status_fut) = attached.take_status() {
-            status_fut.await
-        } else {
-            None
+        let stdout_opt = attached.stdout();
+        let stderr_opt = attached.stderr();
+        let (stdout_res, stderr_res) = tokio::join!(
+            read_capped(stdout_opt, 64 * 1024),
+            read_capped(stderr_opt, 64 * 1024),
+        );
+        let _ = stdout_res?;
+        let stderr_buf = stderr_res?;
+
+        let status = match attached.take_status() {
+            Some(fut) => fut.await,
+            None => None,
         };
         if let Some(st) = status
             && st.status.as_deref() == Some("Failure")
         {
             let err_txt = String::from_utf8_lossy(&stderr_buf);
             let msg = st.message.unwrap_or_else(|| "write failed".to_string());
-            return Err(RuntimeError::Io(format!("{msg}: {err_txt}")));
+            return Err(map_exec_failure(&msg, &err_txt));
         }
         Ok(())
     }
@@ -925,25 +1636,237 @@ impl WorkloadDriver for K8sPodDriver {
         template: &GameTemplate,
         rel_path: &str,
     ) -> Result<(), RuntimeError> {
-        let rel = sanitize_rel_path(rel_path)?;
-        if rel.is_empty() {
-            return Err(RuntimeError::InvalidState(
-                "refusing to delete server root directory".to_string(),
-            ));
-        }
+        let rel = require_non_empty_rel_path(rel_path)?;
         let root = template.spec.storage.mount_path.trim_end_matches('/');
-        let target = format!("{root}/{rel}");
-        self.exec_command(
+        let script = r#"
+ROOT="$1"
+REL="$2"
+R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || { echo "server root unavailable" >&2; exit 2; }
+TARGET="$ROOT/$REL"
+PARENT=$(cd -P -- "$(dirname -- "$TARGET")" 2>/dev/null && pwd -P) || { echo "invalid parent" >&2; exit 2; }
+case "$PARENT" in
+  "$R"|"$R"/*) ;;
+  *) echo "path escapes server root" >&2; exit 3 ;;
+esac
+rm -rf -- "$TARGET"
+"#;
+        self.exec_command_bytes(
             server,
             vec![
-                "rm".to_string(),
-                "-rf".to_string(),
-                "--".to_string(),
-                target,
+                "sh".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+                "_".to_string(),
+                root.to_string(),
+                rel,
             ],
+            64 * 1024,
         )
         .await?;
         Ok(())
+    }
+
+    async fn mkdir(
+        &self,
+        server: &Server,
+        template: &GameTemplate,
+        rel_path: &str,
+    ) -> Result<(), RuntimeError> {
+        let rel = require_non_empty_rel_path(rel_path)?;
+        let root = template.spec.storage.mount_path.trim_end_matches('/');
+        let script = r#"
+ROOT="$1"
+REL="$2"
+R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || exit 2
+mkdir -p -- "$ROOT/$REL"
+T=$(cd -P -- "$ROOT/$REL" 2>/dev/null && pwd -P) || exit 2
+case "$T" in
+  "$R"|"$R"/*) ;;
+  *) echo "path escapes server root" >&2; exit 3 ;;
+esac
+"#;
+        self.exec_command_bytes(
+            server,
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+                "_".to_string(),
+                root.to_string(),
+                rel,
+            ],
+            64 * 1024,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn rename_file(
+        &self,
+        server: &Server,
+        template: &GameTemplate,
+        from: &str,
+        to: &str,
+    ) -> Result<(), RuntimeError> {
+        let src = require_non_empty_rel_path(from)?;
+        let dst = require_non_empty_rel_path(to)?;
+        let root = template.spec.storage.mount_path.trim_end_matches('/');
+        let script = r#"
+ROOT="$1"
+SRC="$2"
+DST="$3"
+R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || exit 2
+[ -e "$ROOT/$SRC" ] || { echo "source not found" >&2; exit 2; }
+SP=$(cd -P -- "$(dirname -- "$ROOT/$SRC")" 2>/dev/null && pwd -P) || exit 2
+mkdir -p -- "$(dirname -- "$ROOT/$DST")"
+DP=$(cd -P -- "$(dirname -- "$ROOT/$DST")" 2>/dev/null && pwd -P) || exit 2
+case "$SP" in "$R"|"$R"/*) ;; *) echo "source escapes root" >&2; exit 3 ;; esac
+case "$DP" in "$R"|"$R"/*) ;; *) echo "destination escapes root" >&2; exit 3 ;; esac
+mv -- "$ROOT/$SRC" "$ROOT/$DST"
+"#;
+        self.exec_command_bytes(
+            server,
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+                "_".to_string(),
+                root.to_string(),
+                src,
+                dst,
+            ],
+            64 * 1024,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn compress_files(
+        &self,
+        server: &Server,
+        template: &GameTemplate,
+        paths: &[String],
+        dest: &str,
+    ) -> Result<(), RuntimeError> {
+        if paths.is_empty() {
+            return Err(RuntimeError::InvalidState(
+                "at least one path is required to compress".to_string(),
+            ));
+        }
+        let dest_rel = require_non_empty_rel_path(dest)?;
+        let mut clean_paths = Vec::with_capacity(paths.len());
+        for p in paths {
+            clean_paths.push(require_non_empty_rel_path(p)?);
+        }
+        let root = template.spec.storage.mount_path.trim_end_matches('/');
+        let script = r#"
+ROOT="$1"
+DEST="$2"
+shift 2
+R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || exit 2
+mkdir -p -- "$(dirname -- "$ROOT/$DEST")"
+DP=$(cd -P -- "$(dirname -- "$ROOT/$DEST")" 2>/dev/null && pwd -P) || exit 2
+case "$DP" in "$R"|"$R"/*) ;; *) echo "destination escapes root" >&2; exit 3 ;; esac
+cd -- "$R" && tar -czf "$ROOT/$DEST" -- "$@"
+"#;
+        let mut cmd = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            script.to_string(),
+            "_".to_string(),
+            root.to_string(),
+            dest_rel,
+        ];
+        cmd.extend(clean_paths);
+        self.exec_command_bytes(server, cmd, 64 * 1024).await?;
+        Ok(())
+    }
+
+    async fn extract_archive(
+        &self,
+        server: &Server,
+        template: &GameTemplate,
+        archive: &str,
+        dest: &str,
+    ) -> Result<(), RuntimeError> {
+        let arch_rel = require_non_empty_rel_path(archive)?;
+        let dest_rel = sanitize_rel_path(dest)?;
+        let root = template.spec.storage.mount_path.trim_end_matches('/');
+        let script = r#"
+ROOT="$1"
+ARCH="$2"
+DEST="$3"
+R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || exit 2
+[ -f "$ROOT/$ARCH" ] || { echo "archive not found" >&2; exit 2; }
+TARGET_DIR="$R"
+if [ -n "$DEST" ]; then
+  mkdir -p -- "$ROOT/$DEST"
+  TARGET_DIR=$(cd -P -- "$ROOT/$DEST" 2>/dev/null && pwd -P) || exit 2
+fi
+case "$TARGET_DIR" in "$R"|"$R"/*) ;; *) echo "destination escapes root" >&2; exit 3 ;; esac
+case "$ARCH" in
+  *.zip) unzip -o -- "$ROOT/$ARCH" -d "$TARGET_DIR" ;;
+  *) tar -xf "$ROOT/$ARCH" -C "$TARGET_DIR" ;;
+esac
+"#;
+        self.exec_command_bytes(
+            server,
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+                "_".to_string(),
+                root.to_string(),
+                arch_rel,
+                dest_rel,
+            ],
+            64 * 1024,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn create_volume_snapshot(
+        &self,
+        server: &Server,
+        snapshot_name: &str,
+    ) -> Result<(), RuntimeError> {
+        let client = self.try_client().await?;
+        let ns = self.namespace(server);
+        let pvc_name = format!("{}-data", Self::resource_name(server));
+        let ar = volume_snapshot_api_resource();
+        let api: Api<DynamicObject> = Api::namespaced_with(client, &ns, &ar);
+
+        let obj: DynamicObject = serde_json::from_value(serde_json::json!({
+            "apiVersion": "snapshot.storage.k8s.io/v1",
+            "kind": "VolumeSnapshot",
+            "metadata": {
+                "name": snapshot_name,
+                "namespace": ns,
+                "labels": Self::base_labels(server)
+            },
+            "spec": {
+                "source": {
+                    "persistentVolumeClaimName": pvc_name
+                }
+            }
+        }))
+        .map_err(|e| RuntimeError::InvalidState(e.to_string()))?;
+
+        api.create(&PostParams::default(), &obj).await?;
+        Ok(())
+    }
+
+    async fn delete_volume_snapshot(
+        &self,
+        server: &Server,
+        snapshot_name: &str,
+    ) -> Result<(), RuntimeError> {
+        let client = self.try_client().await?;
+        let ns = self.namespace(server);
+        let ar = volume_snapshot_api_resource();
+        let api: Api<DynamicObject> = Api::namespaced_with(client, &ns, &ar);
+        ignore_not_found(api.delete(snapshot_name, &DeleteParams::default()).await)
     }
 
     fn render_manifests_yaml(
@@ -967,11 +1890,39 @@ impl WorkloadDriver for K8sPodDriver {
 }
 
 impl K8sPodDriver {
-    async fn exec_command(
+    async fn ensure_game_container_running(&self, server: &Server) -> Result<(), RuntimeError> {
+        let client = self.try_client().await?;
+        let ns = self.namespace(server);
+        let pods: Api<Pod> = Api::namespaced(client, &ns);
+        let pod_name = Self::pod_name(server);
+        let Some(pod) = pods.get_opt(&pod_name).await? else {
+            return Err(RuntimeError::WorkloadNotReady(
+                "server is stopped; start the server before accessing files or console".to_string(),
+            ));
+        };
+        let is_running = pod
+            .status
+            .as_ref()
+            .and_then(|s| s.container_statuses.as_ref())
+            .and_then(|cs| cs.iter().find(|c| c.name == "game"))
+            .and_then(|c| c.state.as_ref())
+            .is_some_and(|st| st.running.is_some());
+        if is_running {
+            return Ok(());
+        }
+        let (_, _, msg) = derive_pod_state(&pod);
+        Err(RuntimeError::WorkloadNotReady(msg.unwrap_or_else(|| {
+            "game container is not running yet".to_string()
+        })))
+    }
+
+    async fn exec_command_bytes(
         &self,
         server: &Server,
         cmd: Vec<String>,
-    ) -> Result<String, RuntimeError> {
+        max_stdout_bytes: u64,
+    ) -> Result<Vec<u8>, RuntimeError> {
+        self.ensure_game_container_running(server).await?;
         let client = self.try_client().await?;
         let ns = self.namespace(server);
         let pods: Api<Pod> = Api::namespaced(client, &ns);
@@ -982,27 +1933,113 @@ impl K8sPodDriver {
             .stdout(true)
             .stderr(true);
         let mut attached = pods.exec(&pod_name, cmd, &ap).await?;
-        let mut stdout_buf = Vec::new();
-        if let Some(mut stdout) = attached.stdout() {
-            let _ = stdout.read_to_end(&mut stdout_buf).await;
+        let stdout_opt = attached.stdout();
+        let stderr_opt = attached.stderr();
+        let (stdout_res, stderr_res) = tokio::join!(
+            read_capped(stdout_opt, max_stdout_bytes.saturating_add(1)),
+            read_capped(stderr_opt, 64 * 1024),
+        );
+        let stdout_buf = stdout_res?;
+        let stderr_buf = stderr_res?;
+
+        if (stdout_buf.len() as u64) > max_stdout_bytes {
+            return Err(RuntimeError::PayloadTooLarge(format!(
+                "file exceeds {max_stdout_bytes} byte limit"
+            )));
         }
-        let mut stderr_buf = Vec::new();
-        if let Some(mut stderr) = attached.stderr() {
-            let _ = stderr.read_to_end(&mut stderr_buf).await;
-        }
-        let status = if let Some(status_fut) = attached.take_status() {
-            status_fut.await
-        } else {
-            None
+
+        let status = match attached.take_status() {
+            Some(fut) => fut.await,
+            None => None,
         };
         if let Some(st) = status
             && st.status.as_deref() == Some("Failure")
         {
             let err_txt = String::from_utf8_lossy(&stderr_buf);
             let msg = st.message.unwrap_or_else(|| "pod exec failed".to_string());
-            return Err(RuntimeError::Io(format!("{msg}: {err_txt}")));
+            return Err(map_exec_failure(&msg, &err_txt));
         }
-        Ok(String::from_utf8_lossy(&stdout_buf).into_owned())
+        Ok(stdout_buf)
+    }
+}
+
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
+    reader_opt: Option<R>,
+    limit: u64,
+) -> Result<Vec<u8>, RuntimeError> {
+    let Some(reader) = reader_opt else {
+        return Ok(Vec::new());
+    };
+    let mut buf = Vec::new();
+    let mut limited = reader.take(limit);
+    limited
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|e| RuntimeError::Io(e.to_string()))?;
+    Ok(buf)
+}
+
+fn map_exec_failure(msg: &str, stderr: &str) -> RuntimeError {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("not found") || lower.contains("no such file") {
+        RuntimeError::NotFound(stderr.trim().to_string())
+    } else if lower.contains("escapes") || lower.contains("symlink") {
+        RuntimeError::InvalidState(stderr.trim().to_string())
+    } else {
+        RuntimeError::Io(format!("{msg}: {stderr}"))
+    }
+}
+
+fn extract_ports_from_services(services: &[Service]) -> Vec<RuntimePortStatus> {
+    let mut ports = Vec::new();
+    for svc in services {
+        let lb_ip = svc
+            .status
+            .as_ref()
+            .and_then(|s| s.load_balancer.as_ref())
+            .and_then(|lb| lb.ingress.as_ref())
+            .and_then(|ing| ing.first())
+            .and_then(|i| i.ip.clone().or_else(|| i.hostname.clone()));
+        if let Some(spec) = svc.spec.as_ref() {
+            for p in spec.ports.as_deref().unwrap_or(&[]) {
+                let protocol = p
+                    .protocol
+                    .as_deref()
+                    .and_then(PortProtocol::parse)
+                    .unwrap_or(PortProtocol::Tcp);
+                ports.push(RuntimePortStatus {
+                    name: p.name.clone().unwrap_or_default(),
+                    port: p.port,
+                    protocol,
+                    external_ip: lb_ip.clone(),
+                    external_port: p.node_port.or(Some(p.port)),
+                });
+            }
+        }
+    }
+    ports
+}
+
+fn parse_metrics_cpu_millicores(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if let Some(n) = s.strip_suffix('n') {
+        let nanos: u64 = n.parse().ok()?;
+        return Some((nanos / 1_000_000).max(1));
+    }
+    if let Some(u) = s.strip_suffix('u') {
+        let micros: u64 = u.parse().ok()?;
+        return Some((micros / 1_000).max(1));
+    }
+    halcyon_core::parse_cpu_millicores(s).ok()
+}
+
+fn volume_snapshot_api_resource() -> ApiResource {
+    ApiResource {
+        group: "snapshot.storage.k8s.io".to_string(),
+        version: "v1".to_string(),
+        api_version: "snapshot.storage.k8s.io/v1".to_string(),
+        kind: "VolumeSnapshot".to_string(),
+        plural: "volumesnapshots".to_string(),
     }
 }
 
@@ -1012,6 +2049,10 @@ mod tests {
 
     use chrono::Utc;
     use halcyon_core::{OwnerType, PortProtocol, ResourceLimits, ServerPort};
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateRunning, ContainerStateWaiting, ContainerStatus,
+        PodCondition, PodStatus,
+    };
     use uuid::Uuid;
 
     use super::*;
@@ -1036,11 +2077,13 @@ mod tests {
             preferred_node: node.map(ToString::to_string),
             scheduling_mode: mode,
             k8s_namespace: "halcyon-games".to_string(),
-            storage_class: "longhorn-game-fast".to_string(),
+            storage_class: String::new(),
             storage_size_gi: 30,
             env_vars: HashMap::from([("MAXPLAYERS".to_string(), "8".to_string())]),
             resource_limits: ResourceLimits::default(),
             status: ServerStatus::Running,
+            status_message: None,
+            image: None,
             active_node: None,
             ports: vec![
                 ServerPort {
@@ -1071,14 +2114,25 @@ mod tests {
     }
 
     #[test]
-    fn builds_pvc_with_longhorn_storage_class() {
+    fn resource_name_never_exceeds_63_chars_with_suffixes() {
+        let (mut server, _) = test_server(SchedulingMode::Preferred, None);
+        server.slug = "a-very-long-kubernetes-server-slug-that-could-overflow-63-chars".to_string();
+        let base = K8sPodDriver::resource_name(&server);
+        assert!(base.len() <= 54, "base len {} > 54 ({base})", base.len());
+        assert!(format!("{base}-internal").len() <= 63);
+        assert!(format!("{base}-lb-udp").len() <= 63);
+        assert!(format!("{base}-data").len() <= 63);
+        assert!(format!("{base}-0").len() <= 63);
+        let short_id = server.id.to_string();
+        assert!(base.ends_with(&short_id[..8]));
+    }
+
+    #[test]
+    fn builds_pvc_with_none_storage_class_when_unset() {
         let (server, tpl) = test_server(SchedulingMode::Preferred, Some("pve-02"));
         let pvc = build_pvc(&server, &tpl);
         let spec = pvc.spec.unwrap();
-        assert_eq!(
-            spec.storage_class_name.as_deref(),
-            Some("longhorn-game-fast")
-        );
+        assert_eq!(spec.storage_class_name, None);
         assert_eq!(
             spec.resources.unwrap().requests.unwrap()["storage"].0,
             "30Gi"
@@ -1086,31 +2140,54 @@ mod tests {
     }
 
     #[test]
-    fn builds_loadbalancer_service_with_tcp_and_udp() {
+    fn builds_split_loadbalancer_services_for_mixed_tcp_and_udp() {
         let (server, tpl) = test_server(SchedulingMode::Preferred, None);
         let svcs = build_services(&server, &tpl);
-        assert_eq!(svcs.len(), 1);
-        let spec = svcs[0].spec.as_ref().unwrap();
-        assert_eq!(spec.type_.as_deref(), Some("LoadBalancer"));
-        let ports = spec.ports.as_ref().unwrap();
-        assert_eq!(ports.len(), 2);
-        assert_eq!(ports[0].protocol.as_deref(), Some("TCP"));
-        assert_eq!(ports[1].protocol.as_deref(), Some("UDP"));
+        assert_eq!(svcs.len(), 2);
+        let tcp_spec = svcs[0].spec.as_ref().unwrap();
+        let udp_spec = svcs[1].spec.as_ref().unwrap();
+        assert_eq!(tcp_spec.type_.as_deref(), Some("LoadBalancer"));
+        assert_eq!(udp_spec.type_.as_deref(), Some("LoadBalancer"));
+        assert!(
+            svcs[0]
+                .metadata
+                .annotations
+                .as_ref()
+                .unwrap()
+                .contains_key("io.cilium/lb-ipam-sharing-key")
+        );
+        assert_eq!(
+            tcp_spec.ports.as_ref().unwrap()[0].protocol.as_deref(),
+            Some("TCP")
+        );
+        assert_eq!(
+            udp_spec.ports.as_ref().unwrap()[0].protocol.as_deref(),
+            Some("UDP")
+        );
     }
 
     #[test]
-    fn builds_preferred_and_pinned_node_affinity() {
+    fn hostport_does_not_create_nodeport_service() {
+        let (mut server, tpl) = test_server(SchedulingMode::Preferred, None);
+        server.ports[0].exposure = PortExposure::HostPort;
+        server.ports[1].exposure = PortExposure::HostPort;
+        let svcs = build_services(&server, &tpl);
+        assert_eq!(svcs.len(), 0);
+    }
+
+    #[test]
+    fn builds_preferred_and_pinned_node_affinity_and_hardened_pod() {
         let (pref_srv, tpl) = test_server(SchedulingMode::Preferred, Some("k8s-node-1"));
         let pref_sts = build_statefulset(&pref_srv, &tpl, 1);
-        let pref_aff = pref_sts
-            .spec
-            .template
-            .spec
-            .unwrap()
-            .affinity
-            .unwrap()
-            .node_affinity
-            .unwrap();
+        assert_eq!(pref_sts.spec.service_name, None);
+        let selector_labels = pref_sts.spec.selector.match_labels.as_ref().unwrap();
+        assert_eq!(selector_labels.len(), 2);
+        assert!(!selector_labels.contains_key("halcyon.io/server-slug"));
+
+        let pod_spec = pref_sts.spec.template.spec.unwrap();
+        assert_eq!(pod_spec.automount_service_account_token, Some(false));
+        assert_eq!(pod_spec.security_context.unwrap().fs_group, Some(1000));
+        let pref_aff = pod_spec.affinity.unwrap().node_affinity.unwrap();
         assert!(
             pref_aff
                 .preferred_during_scheduling_ignored_during_execution
@@ -1150,9 +2227,11 @@ mod tests {
         let (mut srv, _) = test_server(SchedulingMode::Preferred, Some("pve-01"));
         srv.template_slug = "minecraft-paper".to_string();
         let sts = build_statefulset(&srv, &tpl, 1);
-        let init = sts.spec.template.spec.unwrap().init_containers.unwrap();
+        let pod_spec = sts.spec.template.spec.unwrap();
+        let init = pod_spec.init_containers.unwrap();
         assert_eq!(init.len(), 1);
         assert_eq!(init[0].name, "halcyon-install");
+        assert!(pod_spec.containers[0].args.as_ref().unwrap()[0].contains("exec java"));
     }
 
     #[test]
@@ -1167,24 +2246,68 @@ mod tests {
     }
 
     #[test]
-    fn statefulset_uses_server_ports_override() {
-        let (mut srv, tpl) = test_server(SchedulingMode::Preferred, None);
-        srv.ports = vec![ServerPort {
-            id: Uuid::new_v4(),
-            server_id: srv.id,
-            name: "custom-port".to_string(),
-            port: 19999,
-            protocol: PortProtocol::Udp,
-            exposure: PortExposure::LoadBalancer,
-            external_ip: None,
-            external_port: None,
-        }];
-        let sts = build_statefulset(&srv, &tpl, 1);
-        let ports = sts.spec.template.spec.unwrap().containers[0]
-            .ports
-            .clone()
-            .unwrap();
-        assert_eq!(ports.len(), 1);
-        assert_eq!(ports[0].container_port, 19999);
+    fn derive_pod_state_reports_unschedulable_crashloop_and_running() {
+        let unsched = Pod {
+            status: Some(PodStatus {
+                phase: Some("Pending".to_string()),
+                conditions: Some(vec![PodCondition {
+                    type_: "PodScheduled".to_string(),
+                    status: "False".to_string(),
+                    reason: Some("Unschedulable".to_string()),
+                    message: Some(
+                        "0/1 nodes are available: persistentvolumeclaim not bound".to_string(),
+                    ),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (st, _, msg) = derive_pod_state(&unsched);
+        assert_eq!(st, ServerStatus::Degraded);
+        assert!(msg.unwrap().contains("persistentvolumeclaim"));
+
+        let crash = Pod {
+            status: Some(PodStatus {
+                phase: Some("Running".to_string()),
+                container_statuses: Some(vec![ContainerStatus {
+                    name: "game".to_string(),
+                    ready: false,
+                    state: Some(ContainerState {
+                        waiting: Some(ContainerStateWaiting {
+                            reason: Some("CrashLoopBackOff".to_string()),
+                            message: Some("back-off 40s restarting failed container".to_string()),
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (st2, _, msg2) = derive_pod_state(&crash);
+        assert_eq!(st2, ServerStatus::Degraded);
+        assert!(msg2.unwrap().contains("CrashLoopBackOff"));
+
+        let running = Pod {
+            status: Some(PodStatus {
+                phase: Some("Running".to_string()),
+                container_statuses: Some(vec![ContainerStatus {
+                    name: "game".to_string(),
+                    ready: true,
+                    state: Some(ContainerState {
+                        running: Some(ContainerStateRunning::default()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (st3, _, msg3) = derive_pod_state(&running);
+        assert_eq!(st3, ServerStatus::Running);
+        assert!(msg3.is_none());
     }
 }

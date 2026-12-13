@@ -1,4 +1,4 @@
-import type { Tone } from "@aelytud/kronos-ui";
+import type { RailIconName, SemanticColor, Tone } from "@aelytud/kronos-ui";
 
 /** `GET /api/v1/access` – Halcyon RBAC of the signed-in user (identity: `session.user`). */
 export interface Access {
@@ -48,11 +48,63 @@ export interface Server {
   resourceLimits: ResourceLimits;
   status:
     "stopped" | "starting" | "running" | "degraded" | "failed" | "unknown";
+  statusMessage?: string | null;
+  image?: string | null;
   activeNode?: string | null;
   ports: ServerPort[];
   createdAt: string;
   updatedAt: string;
   clusterWarning?: string | null;
+}
+
+export interface ServerStats {
+  available: boolean;
+  message?: string | null;
+  cpuMillicores?: number | null;
+  memoryBytes?: number | null;
+  restartCount: number;
+  startedAt?: string | null;
+}
+
+export interface BackupRecord {
+  id: string;
+  serverId: string;
+  name: string;
+  backend: string;
+  snapshotName?: string | null;
+  sizeBytes?: number | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  serverId: string;
+  name: string;
+  cronExpr: string;
+  action: "start" | "stop" | "restart" | "command" | "backup";
+  payload: Record<string, unknown>;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  actorUserId?: string | null;
+  actorUsername?: string | null;
+  action: string;
+  targetType: string;
+  targetId?: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ModEntry {
+  name: string;
+  path: string;
+  size: number;
+  modified?: string | null;
 }
 
 export interface TemplateVariable {
@@ -177,23 +229,6 @@ export function statusTone(status: string): Tone | undefined {
   }
 }
 
-/** `GET /api/v1/servers/{id}/stats` – live resource use of the server pod. */
-export interface ServerStats {
-  serverId: string;
-  running: boolean;
-  uptimeSec: number;
-  /** 100 = one full core. */
-  cpuPct: number;
-  cpuLimitPct: number;
-  memoryMi: number;
-  memoryLimitMi: number;
-  diskMi: number;
-  diskLimitMi: number;
-  netRxKbps: number;
-  netTxKbps: number;
-  players?: { online: number; max: number } | null;
-}
-
 export function primaryAddress(srv: Server): string | null {
   const pub = srv.ports.find((p) => p.exposure !== "internal") ?? srv.ports[0];
   if (!pub) return null;
@@ -204,8 +239,11 @@ export function formatMi(mi: number): string {
   return mi >= 1024 ? `${(mi / 1024).toFixed(mi >= 10240 ? 0 : 1)} GiB` : `${Math.round(mi)} MiB`;
 }
 
-export function formatUptime(sec: number): string {
-  if (sec <= 0) return "—";
+/** "3d 4h" since the pod started, or "—" while it is not running. */
+export function formatUptime(startedAt?: string | null): string {
+  if (!startedAt) return "—";
+  const sec = Math.floor((Date.now() - Date.parse(startedAt)) / 1000);
+  if (!Number.isFinite(sec) || sec < 60) return sec >= 0 ? "Just started" : "—";
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
@@ -215,4 +253,60 @@ export function formatUptime(sec: number): string {
 /** Busy states draw a spinner in Status. */
 export function isTransitioning(status: string): boolean {
   return status === "starting" || status === "stopping";
+}
+
+/** Live use as a share of the server's limits, from `GET /servers/{id}/stats`. */
+export interface StatsView {
+  cpuPct: number | null;
+  memPct: number | null;
+  memoryMi: number | null;
+  memoryLimitMi: number;
+}
+
+export function statsView(srv: Server, stats: ServerStats | null): StatsView {
+  const cpuLimitM = parseCpu(srv.resourceLimits.cpuLimit);
+  const memLimitB = parseMem(srv.resourceLimits.memoryLimit);
+  const live = Boolean(stats?.available);
+  const cpu = live && stats?.cpuMillicores != null && cpuLimitM > 0 ? Math.round((stats.cpuMillicores / cpuLimitM) * 100) : null;
+  const memB = live && stats?.memoryBytes != null ? stats.memoryBytes : null;
+  return {
+    cpuPct: cpu,
+    memPct: memB != null && memLimitB > 0 ? Math.round((memB / memLimitB) * 100) : null,
+    memoryMi: memB != null ? memB / 1024 ** 2 : null,
+    memoryLimitMi: memLimitB / 1024 ** 2
+  };
+}
+
+function parseCpu(q: string): number {
+  const s = q.trim();
+  const n = Number.parseFloat(s);
+  if (!Number.isFinite(n)) return 0;
+  return s.endsWith("m") ? n : n * 1000;
+}
+
+function parseMem(q: string): number {
+  const m = q.trim().match(/^([0-9.]+)\s*([A-Za-z]*)$/);
+  if (!m) return 0;
+  const mult: Record<string, number> = { "": 1, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4, K: 1e3, M: 1e6, G: 1e9, T: 1e12 };
+  return Number.parseFloat(m[1]!) * (mult[m[2]!] ?? 1);
+}
+
+export function templateColor(slugOrCategory: string): SemanticColor {
+  const s = slugOrCategory.toLowerCase();
+  if (s.includes("minecraft") || s.includes("paper") || s.includes("fabric") || s.includes("forge")) return "emerald";
+  if (s.includes("satisfactory") || s.includes("factorio")) return "orange";
+  if (s.includes("7dtd") || s.includes("rust") || s.includes("ark")) return "rose";
+  if (s.includes("valheim") || s.includes("terraria") || s.includes("palworld")) return "amber";
+  if (s.includes("vm") || s.includes("ubuntu") || s.includes("debian") || s.includes("linux")) return "sky";
+  if (s.includes("voice") || s.includes("teamspeak") || s.includes("discord")) return "violet";
+  return "teal";
+}
+
+export function templateIcon(slugOrCategory: string, runtime?: string): RailIconName {
+  if (runtime === "kubevirt" || runtime === "proxmox") return "monitor";
+  const s = slugOrCategory.toLowerCase();
+  if (s.includes("vm") || s.includes("ubuntu") || s.includes("debian")) return "monitor";
+  if (s.includes("web") || s.includes("proxy") || s.includes("velocity")) return "globe";
+  if (s.includes("db") || s.includes("postgres") || s.includes("redis")) return "database";
+  return "gamepad";
 }

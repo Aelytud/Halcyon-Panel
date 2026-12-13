@@ -22,12 +22,12 @@ halcyon-runtime = { path = "crates/halcyon-runtime" }
 halcyon-server = { path = "crates/halcyon-server" }
 
 # Kronos platform.
-kronos-telemetry = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
-kronos-config = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
-kronos-http = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
-kronos-auth = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
-kronos-rbac = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
-kronos-db = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
+kronos-telemetry = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.1" }
+kronos-config = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.1" }
+kronos-http = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.1" }
+kronos-auth = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.1" }
+kronos-rbac = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.1" }
+kronos-db = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.1" }
 
 # Async & web
 tokio = { version = "1.54", features = ["full"] }

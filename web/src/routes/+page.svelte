@@ -26,7 +26,9 @@
   import { session } from '$lib/state/session.svelte.js';
   import {
     formatMi,
+    formatUptime,
     isTransitioning,
+    statsView,
     primaryAddress,
     statusTone,
     type Server,
@@ -61,7 +63,7 @@
     const live = servers.filter((s) => s.status !== 'stopped');
     const results = await Promise.allSettled(live.map((s) => api.get<ServerStats>(`/servers/${s.id}/stats`)));
     const next: Record<string, ServerStats> = {};
-    results.forEach((r) => r.status === 'fulfilled' && (next[r.value.serverId] = r.value));
+    results.forEach((r, i) => r.status === 'fulfilled' && (next[live[i]!.id] = r.value));
     stats = next;
   }
 
@@ -125,23 +127,24 @@
     view = v === 'list' ? 'list' : 'cards';
     localStorage.setItem(VIEW_KEY, view);
   }
-  const players = (s: Server) => stats[s.id]?.players?.online ?? 0;
+  /** Live use as a share of the server's limits; null parts while it is not running. */
+  const sv = (s: Server) => statsView(s, stats[s.id] ?? null);
+  const busy = (s: Server) => sv(s).cpuPct ?? -1;
   const featured = $derived(
     servers
       .filter((s) => s.status === 'running' || s.status === 'degraded')
-      .sort((a, b) => players(b) - players(a))[0] ?? servers[0] ?? null
+      .sort((a, b) => busy(b) - busy(a))[0] ?? servers[0] ?? null
   );
-  const playersNow = $derived(Object.values(stats).reduce((n, st) => n + (st.players?.online ?? 0), 0));
+  /** What the servers may use together: their limits, not what they use right now. */
+  const allocated = $derived.by(() => {
+    const cores = servers.reduce((n, s) => n + (s.resourceLimits.cpuLimit.endsWith('m') ? parseFloat(s.resourceLimits.cpuLimit) / 1000 : parseFloat(s.resourceLimits.cpuLimit) || 0), 0);
+    const disk = servers.reduce((n, s) => n + s.storageSizeGi, 0);
+    return { cores: Math.round(cores * 10) / 10, disk };
+  });
   const troubled = $derived(servers.filter((s) => s.status === 'failed' || s.status === 'degraded'));
   const sorted = $derived(
-    filtered.slice().sort((a, b) => Number(b.status !== 'stopped') - Number(a.status !== 'stopped') || players(b) - players(a) || a.name.localeCompare(b.name))
+    filtered.slice().sort((a, b) => Number(b.status !== 'stopped') - Number(a.status !== 'stopped') || busy(b) - busy(a) || a.name.localeCompare(b.name))
   );
-  function uptime(sec: number): string {
-    const d = Math.floor(sec / 86400);
-    const h = Math.floor((sec % 86400) / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
-  }
   const words: Record<string, string> = { running: 'Online', starting: 'Starting', stopped: 'Asleep', degraded: 'Struggling', failed: 'Down', unknown: 'Unknown' };
 
   /** "3.2 / 6 GiB": one unit for both numbers keeps the bar label short. */
@@ -167,16 +170,16 @@
   {#if featured && !loading}
     {@const fg = gameOf(featured.templateSlug)}
     {@const fst = stats[featured.id]}
+    {@const fv = sv(featured)}
     {@const faddr = primaryAddress(featured)}
     <section class="hl-hero" aria-label="Featured server">
       <div class="hl-hero-art"><GameArt scene={fg.scene} seed={featured.id} dim={featured.status === 'stopped'} /></div>
       <div class="hl-hero-body">
-        <p class="hl-eyebrow">{fst?.players?.online ? 'Most played right now' : featured.status === 'stopped' ? 'Asleep' : 'Online now'} · {fg.name}</p>
+        <p class="hl-eyebrow">{featured.status === 'stopped' ? 'Asleep' : 'Online now'} · {fg.name}</p>
         <h1>{featured.name}</h1>
         <div class="hl-hero-facts">
-          {#if fst?.players}<span class="hl-big"><strong>{fst.players.online}</strong> / {fst.players.max} playing</span>{/if}
           <span class="hl-pill" data-s={featured.status}><span class="hl-dot"></span>{words[featured.status]}</span>
-          {#if fst?.running}<span>up {uptime(fst.uptimeSec)}</span>{/if}
+          {#if fst?.available && fst.startedAt}<span>up {formatUptime(fst.startedAt)}</span>{/if}
         </div>
         {#if faddr}<div class="hl-hero-addr"><span>Join at</span><CopyValue value={faddr} label="Copy address" /></div>{/if}
         <div class="hl-hero-actions">
@@ -190,18 +193,18 @@
           {/if}
         </div>
       </div>
-      {#if fst?.running}
+      {#if fv.cpuPct !== null || fv.memoryMi !== null}
         <div class="hl-hero-stats">
-          {@render bar('CPU', fst.cpuPct, fst.cpuLimitPct, `${fst.cpuPct} %`)}
-          {@render bar('Memory', fst.memoryMi, fst.memoryLimitMi, pair(fst.memoryMi, fst.memoryLimitMi))}
-          {@render bar('Disk', fst.diskMi, fst.diskLimitMi, pair(fst.diskMi, fst.diskLimitMi))}
+          {#if fv.cpuPct !== null}{@render bar('CPU', fv.cpuPct, 100, `${fv.cpuPct} %`)}{/if}
+          {#if fv.memoryMi !== null}{@render bar('Memory', fv.memoryMi, fv.memoryLimitMi, pair(fv.memoryMi, fv.memoryLimitMi))}{/if}
+          <div class="sv-res"><div class="sv-res-head"><span>Disk</span><span class="sv-res-num">{featured.storageSizeGi} GiB volume</span></div></div>
         </div>
       {/if}
     </section>
 
     <div class="hl-strip">
       <div><strong>{online}</strong><span>of {servers.length} online</span></div>
-      <div><strong>{playersNow}</strong><span>{playersNow === 1 ? 'player' : 'players'} right now</span></div>
+      <div><strong>{allocated.cores}</strong><span>vCPU · {allocated.disk} GiB disk given out</span></div>
       <div><strong>{nodes.length}</strong><span>{nodes.length === 1 ? 'node' : 'nodes'} in use</span></div>
       <div class:is-bad={troubled.length > 0}><strong>{troubled.length}</strong><span>{troubled.length ? 'need you' : 'problems'}</span></div>
     </div>
@@ -250,13 +253,12 @@
       <ul class="hl-grid">
         {#each sorted as srv (srv.id)}
           {@const g = gameOf(srv.templateSlug)}
-          {@const st = stats[srv.id]}
+          {@const v = sv(srv)}
           {@const addr = primaryAddress(srv)}
           <li class="hl-card" data-s={srv.status}>
             <a class="hl-cover" href={`/servers/${srv.id}`} aria-label={`Open ${srv.name}`}>
               <GameArt scene={g.scene} seed={srv.id} dim={srv.status === 'stopped'} />
               <span class="hl-pill is-over" data-s={srv.status}><span class="hl-dot"></span>{words[srv.status]}</span>
-              {#if st?.players}<span class="hl-players"><strong>{st.players.online}</strong>/{st.players.max}</span>{/if}
             </a>
             <div class="hl-card-body">
               <div class="hl-card-title">
@@ -280,7 +282,7 @@
             </div>
             <div class="hl-card-foot">
               {#if addr}<CopyValue value={addr} label="Copy address" />{:else}<span class="u-muted">No public address</span>{/if}
-              {#if st?.running}<span class="hl-mini">{st.cpuPct} % CPU · {pair(st.memoryMi, st.memoryLimitMi)}</span>{/if}
+              {#if v.cpuPct !== null && v.memoryMi !== null}<span class="hl-mini">{v.cpuPct} % CPU · {pair(v.memoryMi, v.memoryLimitMi)}</span>{/if}
             </div>
           </li>
         {/each}
@@ -288,7 +290,7 @@
     {:else}
       <ul class="sv-list">
         {#each filtered as srv (srv.id)}
-          {@const st = stats[srv.id]}
+          {@const v = sv(srv)}
           {@const addr = primaryAddress(srv)}
           {@const logo = matchBrandIcon({ name: srv.templateSlug, slug: srv.templateSlug })}
           <li class="sv-row" data-status={srv.status}>
@@ -303,17 +305,15 @@
               {#if addr}<CopyValue value={addr} />{:else}<span class="u-muted">No public address</span>{/if}
             </div>
             <div class="sv-stats">
-              {#if st?.running}
-                {@render bar('CPU', st.cpuPct, st.cpuLimitPct, `${st.cpuPct} %`)}
-                {@render bar('Memory', st.memoryMi, st.memoryLimitMi, pair(st.memoryMi, st.memoryLimitMi))}
-                {@render bar('Disk', st.diskMi, st.diskLimitMi, pair(st.diskMi, st.diskLimitMi))}
+              {#if v.cpuPct !== null && v.memoryMi !== null}
+                {@render bar('CPU', v.cpuPct, 100, `${v.cpuPct} %`)}
+                {@render bar('Memory', v.memoryMi, v.memoryLimitMi, pair(v.memoryMi, v.memoryLimitMi))}
               {:else}
                 <span class="u-muted sv-off">{srv.status === 'stopped' ? 'Offline' : srv.clusterWarning || 'No live stats'}</span>
               {/if}
             </div>
             <div class="sv-state">
               <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{srv.status}</Status>
-              {#if st?.players}<span class="u-muted u-mono sv-players">{st.players.online}/{st.players.max} players</span>{/if}
             </div>
             <div class="sv-actions">
               {#if canPower}
@@ -356,8 +356,6 @@
   .hl-eyebrow { margin: 0 0 6px; font-size: 13px; color: rgb(255 255 255 / 0.75); }
   .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; }
   .hl-hero-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 14px; font-size: 14px; color: rgb(255 255 255 / 0.8); }
-  .hl-big { font-size: 16px; color: white; }
-  .hl-big strong { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
   .hl-hero-addr { display: flex; align-items: center; gap: 10px; margin-top: 16px; font-size: 13px; color: rgb(255 255 255 / 0.75); }
   .hl-hero-addr :global(.u-copy) { background: rgb(255 255 255 / 0.12); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2); }
   .hl-hero-actions { display: flex; gap: 8px; margin-top: 20px; }
@@ -395,8 +393,6 @@
   .hl-cover :global(.ga) { transition: transform 400ms ease, filter 240ms ease; }
   .hl-card:hover .hl-cover :global(.ga) { transform: scale(1.04); }
   .hl-cover:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-  .hl-players { position: absolute; right: 10px; bottom: 8px; color: white; font-size: 13px; text-shadow: 0 1px 6px rgb(0 0 0 / 0.6); }
-  .hl-players strong { font-size: 22px; font-weight: 650; }
   .hl-card-body { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 12px 12px 4px 14px; }
   .hl-card-title { display: flex; flex-direction: column; min-width: 0; }
   .hl-card-title a { color: var(--ink); text-decoration: none; }
@@ -432,7 +428,7 @@
   .sv-title strong { font-weight: 600; }
   .sv-title span { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sv-addr, .sv-actions, .sv-stats { position: relative; z-index: 1; }
-  .sv-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-3); }
+  .sv-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-3); }
   .sv-off { grid-column: 1 / -1; font-size: 13px; }
   .sv-res { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .sv-res-num { font-family: var(--font-figure); font-variant-numeric: tabular-nums; color: var(--ink); }
@@ -442,7 +438,6 @@
   .sv-fill.is-warn { background: var(--warning); }
   .sv-fill.is-crit { background: var(--danger); }
   .sv-state { display: flex; flex-direction: column; gap: 2px; }
-  .sv-players { font-size: 11px; }
   .sv-actions { display: flex; gap: var(--space-1); justify-content: flex-end; }
   @media (max-width: 1100px) {
     .sv-row { grid-template-columns: 1fr auto; }

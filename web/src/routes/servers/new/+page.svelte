@@ -16,7 +16,7 @@
     type KeyValueRow
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import { getAccess } from '$lib/state/session.svelte.js';
+  import { getAccess, session } from '$lib/state/session.svelte.js';
   import { primaryAddress, type ClusterNode, type Group, type NodesResponse, type Server, type TemplateRecord, type UserSummary } from '$lib/types/halcyon.js';
 
   /*
@@ -108,7 +108,8 @@
   let preferredNode = $state('');
   let schedulingMode = $state<'preferred' | 'pinned'>('preferred');
   let exposure = $state<'loadbalancer' | 'nodeport' | 'hostport'>('loadbalancer');
-  let storageClass = $state('longhorn');
+  let storageClass = $state('');
+  let image = $state('');
   let startNow = $state(true);
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
@@ -156,7 +157,8 @@
     let n = 1;
     while (existing.includes(`${stem}-${n}`)) n++;
     if (!nameTouched) name = `${stem}-${n}`;
-    storageClass = tpl.spec.spec.storage.storageClass || 'longhorn';
+    storageClass = tpl.spec.spec.storage.storageClass || '';
+    image = tpl.spec.spec.image.default || '';
     variables = tpl.spec.spec.variables.map((v) => ({ key: v.key, value: v.default, fixedKey: true, secret: /PASS|TOKEN|SECRET/.test(v.key), description: `${v.label}. ${v.description}` }));
     applySize('recommended');
     const me = getAccess()?.userId;
@@ -173,6 +175,14 @@
     { value: 'custom', label: 'Custom' }
   ]);
 
+  /** The template's default image and the alternatives it allows (e.g. other Java versions). */
+  const imageOptions = $derived.by(() => {
+    if (!tpl) return [];
+    const img = tpl.spec.spec.image;
+    return [...new Set([img.default, ...(img.alternatives ?? [])].filter(Boolean))].map((x) => ({ value: x, label: x.split('/').pop() ?? x }));
+  });
+  const canSelectNode = $derived(session.can('node.select') || session.isAdmin);
+
   async function create(ev: Event): Promise<void> {
     ev.preventDefault();
     nameTouched = true;
@@ -184,12 +194,13 @@
       const created = await api.post<Server>('/servers', {
         name: name.trim(),
         templateSlug: tpl.slug,
+        image: image || undefined,
         ownerType,
         ownerUserId: ownerType === 'user' ? ownerUserId || undefined : undefined,
         ownerGroupId: ownerType === 'group' ? ownerGroupId || undefined : undefined,
-        preferredNode: preferredNode || null,
+        preferredNode: canSelectNode ? preferredNode || null : null,
         schedulingMode,
-        storageClass,
+        storageClass: storageClass.trim() || undefined,
         storageSizeGi: Math.max(1, Number(disk) || 20),
         portExposure: exposure,
         envVars: Object.fromEntries(variables.filter((v) => v.key).map((v) => [v.key, v.value])),
@@ -394,10 +405,13 @@
           <details class="nw-more">
             <summary><Icon name="chevron-right" size={14} /> Placement and network <span class="u-muted">(advanced)</span></summary>
             <div class="nw-more-body nw-2">
-              <Select bind:value={preferredNode} label="Node" options={[{ value: '', label: 'Any node' }, ...nodes.map((n) => ({ value: n.name, label: `${n.name}${n.ready ? '' : ' (not ready)'}` }))]} />
+              {#if imageOptions.length > 1}
+                <Select bind:value={image} label="Image" options={imageOptions} />
+              {/if}
+              <Select bind:value={preferredNode} label="Node" disabled={!canSelectNode} options={[{ value: '', label: 'Any node' }, ...nodes.map((n) => ({ value: n.name, label: `${n.name}${n.ready ? '' : ' (not ready)'}` }))]} />
               <Select value={schedulingMode} label="Rule" options={[{ value: 'preferred', label: 'Prefer this node' }, { value: 'pinned', label: 'Only this node' }]} onchange={(v) => (schedulingMode = v === 'pinned' ? 'pinned' : 'preferred')} />
               <Select value={exposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer IP' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }]} onchange={(v) => (exposure = v as typeof exposure)} />
-              <Input bind:value={storageClass} label="Storage class" mono />
+              <Input bind:value={storageClass} label="Storage class" placeholder="Cluster default" mono />
             </div>
           </details>
 

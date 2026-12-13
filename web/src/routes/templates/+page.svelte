@@ -1,23 +1,29 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import {
+    Badge,
     Button,
     Callout,
+    CodeBlock,
     ConfirmDialog,
     Dialog,
     Icon,
     Inspector,
     PageHeader,
+    Segmented,
     Table,
     pushToast,
+    type IconName,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import type { TemplateRecord } from '$lib/types/halcyon.js';
+  import { templateColor, templateIcon, type TemplateRecord } from '$lib/types/halcyon.js';
 
   type TemplateRow = TemplateRecord & Record<string, unknown>;
 
   let templates = $state<TemplateRecord[]>([]);
   let selectedId = $state<string | null>(null);
+  let viewMode = $state<'grid' | 'table'>('grid');
   let error = $state<string | null>(null);
 
   let showYamlModal = $state(false);
@@ -110,7 +116,7 @@
   const columns: TableColumn<TemplateRow>[] = [
     { key: 'name', label: 'Name', sortable: true, render: nameCell },
     { key: 'slug', label: 'ID', mono: true },
-    { key: 'category', label: 'Category' },
+    { key: 'category', label: 'Category', render: categoryCell },
     { key: 'runtime', label: 'Runtime', mono: true, text: (r) => r.spec.spec.runtime },
     { key: 'source', label: 'Source', mono: true, muted: true },
     {
@@ -126,6 +132,10 @@
   <span class="u-name">{r.name}</span>
 {/snippet}
 
+{#snippet categoryCell(r: TemplateRow)}
+  <Badge tone={templateColor(r.slug)}>{r.category}</Badge>
+{/snippet}
+
 <div style="display: flex; flex: 1; min-width: 0; min-height: 0">
   <div class="u-main-col">
     <PageHeader
@@ -135,8 +145,16 @@
       meta={[{ value: templates.length, label: 'templates' }]}
     >
       {#snippet actions()}
+        <Segmented
+          value={viewMode}
+          items={[
+            { value: 'grid', label: 'Cards' },
+            { value: 'table', label: 'Table' }
+          ]}
+          onchange={(v) => (viewMode = v === 'table' ? 'table' : 'grid')}
+        />
         <Button size="sm" onclick={() => (showYamlModal = true)}>Add YAML</Button>
-        <Button size="sm" variant="primary" onclick={() => (showEggModal = true)}>
+        <Button size="sm" variant="primary" icon="upload" onclick={() => (showEggModal = true)}>
           Import Pterodactyl egg
         </Button>
       {/snippet}
@@ -147,14 +165,54 @@
         <Callout tone="danger" word="Error">{error}</Callout>
       {/if}
 
-      <Table
-        {columns}
-        rows={templates as TemplateRow[]}
-        selected={selected?.id ?? null}
-        onrowclick={(row) => {
-          selectedId = row.id;
-        }}
-      />
+      {#if viewMode === 'grid'}
+        <div class="h-tpl-grid">
+          {#each templates as tpl (tpl.id)}
+            {@const c = templateColor(tpl.slug)}
+            {@const ic = templateIcon(tpl.slug, tpl.spec.spec.runtime)}
+            {@const isSel = selected?.id === tpl.id}
+            <article
+              class={['h-tpl-card', isSel && 'is-selected'].filter(Boolean).join(' ')}
+              style:--tpl-c={`var(--${c})`}
+            >
+              <button type="button" class="h-tpl-main" onclick={() => (selectedId = tpl.id)}>
+                <div class="h-tpl-head">
+                  <span style="display: inline-flex; align-items: center; gap: 8px; min-width: 0">
+                    <span class="h-tpl-ico" aria-hidden="true">
+                      <Icon name={ic as IconName} size={18} />
+                    </span>
+                    <span class="h-tpl-title">{tpl.name}</span>
+                  </span>
+                  <span class="h-tpl-meta-line u-mono">{tpl.category} · {tpl.spec.spec.runtime}</span>
+                </div>
+                <div class="h-tpl-desc">{tpl.spec.metadata.description || tpl.spec.spec.image.default}</div>
+              </button>
+              <div class="h-tpl-foot">
+                <span class="u-mono u-muted" style="font-size: 12px">
+                  {tpl.spec.spec.resources.limits.cpu} · {tpl.spec.spec.resources.limits.memory} · {tpl.spec.spec.storage.sizeGi} GiB
+                </span>
+                <Button
+                  size="sm"
+                  variant="success"
+                  icon="play"
+                  onclick={() => void goto(`/servers/new?template=${encodeURIComponent(tpl.slug)}`)}
+                >
+                  Deploy
+                </Button>
+              </div>
+            </article>
+          {/each}
+        </div>
+      {:else}
+        <Table
+          {columns}
+          rows={templates as TemplateRow[]}
+          selected={selected?.id ?? null}
+          onrowclick={(row) => {
+            selectedId = row.id;
+          }}
+        />
+      {/if}
     </div>
 
     <Dialog
@@ -217,6 +275,14 @@
   {#if selected}
     <Inspector title={selected.name} subtitle={`${selected.slug} · ${selected.source}`}>
       {#snippet actions()}
+        <Button
+          size="sm"
+          variant="success"
+          icon="play"
+          onclick={() => void goto(`/servers/new?template=${encodeURIComponent(selected.slug)}`)}
+        >
+          Deploy
+        </Button>
         <Button size="sm" variant="danger" onclick={() => (deleteTarget = selected)}>Delete</Button>
       {/snippet}
 
@@ -236,9 +302,7 @@
 
       <div class="u-section">
         <h2 class="u-section-title">YAML Spec</h2>
-        <div class="u-code">
-          <pre><code>{selected.yamlSpec}</code></pre>
-        </div>
+        <CodeBlock code={selected.yamlSpec} />
       </div>
     </Inspector>
   {/if}

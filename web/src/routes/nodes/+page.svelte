@@ -1,15 +1,20 @@
 <script lang="ts">
   import {
+    Badge,
     Button,
     Callout,
     EmptyState,
     Inspector,
+    KpiStrip,
     PageHeader,
+    Panel,
     Status,
     Table,
+    type KpiItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
+  import { parseCpuMillicores, parseMemoryBytes } from '$lib/api/halcyon.js';
   import type { ClusterNode, NodesResponse } from '$lib/types/halcyon.js';
 
   type NodeRow = ClusterNode & Record<string, unknown>;
@@ -41,9 +46,21 @@
     nodes.find((n) => n.name === selectedName) ?? nodes[0] ?? null
   );
 
+  const readyNodes = $derived(nodes.filter((n) => n.ready).length);
+  const offlineNodes = $derived(nodes.length - readyNodes);
+  const totalCpu = $derived(nodes.reduce((a, n) => a + parseCpuMillicores(n.cpuCapacity), 0) / 1000);
+  const totalMemGiB = $derived(nodes.reduce((a, n) => a + parseMemoryBytes(n.memoryCapacity), 0) / 1024 ** 3);
+
+  const clusterKpis = $derived<KpiItem[]>([
+    { label: 'Ready nodes', value: `${readyNodes} / ${nodes.length}` },
+    { label: 'Offline nodes', value: offlineNodes },
+    { label: 'Total CPU capacity', value: totalCpu.toFixed(0), unit: 'cores' },
+    { label: 'Total RAM capacity', value: totalMemGiB.toFixed(0), unit: 'GiB' }
+  ]);
+
   const columns: TableColumn<NodeRow>[] = [
     { key: 'name', label: 'Node', mono: true, sortable: true, render: nameCell },
-    { key: 'roles', label: 'Roles', mono: true, text: (r) => r.roles.join(', ') || 'worker' },
+    { key: 'roles', label: 'Roles', render: rolesCell },
     { key: 'cpuCapacity', label: 'CPU', mono: true },
     { key: 'memoryCapacity', label: 'Memory', mono: true },
     {
@@ -59,6 +76,14 @@
 
 {#snippet nameCell(r: NodeRow)}
   <span class="u-name is-mono">{r.name}</span>
+{/snippet}
+
+{#snippet rolesCell(r: NodeRow)}
+  <div style="display: flex; gap: 4px; flex-wrap: wrap">
+    {#each r.roles.length ? r.roles : ['worker'] as role (role)}
+      <Badge tone={role.includes('control') || role.includes('master') ? 'violet' : 'sky'}>{role}</Badge>
+    {/each}
+  </div>
 {/snippet}
 
 {#snippet stateCell(r: NodeRow)}
@@ -87,6 +112,12 @@
     </PageHeader>
 
     <div class="u-main-body">
+      {#if nodes.length > 0}
+        <Panel flush>
+          <KpiStrip items={clusterKpis} />
+        </Panel>
+      {/if}
+
       {#if infoMessage}
         <Callout tone="warning" word="Cluster">{infoMessage}</Callout>
       {/if}
