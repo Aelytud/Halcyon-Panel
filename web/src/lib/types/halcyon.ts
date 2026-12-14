@@ -221,6 +221,28 @@ export interface ClusterNode {
   cpuUsageMilli?: number | null;
   memoryUsageBytes?: number | null;
   workloads?: NodeWorkload[];
+  internalIp?: string | null;
+  kernelVersion?: string | null;
+  containerRuntime?: string | null;
+  architecture?: string | null;
+  /** When the node joined the cluster (RFC 3339). */
+  createdAt?: string | null;
+  /** When the node last turned Ready (RFC 3339). */
+  readySince?: string | null;
+  podsAllocatable?: number;
+  ephemeralStorageCapacityBytes?: number | null;
+  ephemeralStorageAllocatableBytes?: number | null;
+  conditions?: NodeCondition[];
+  /** `key=value:Effect` */
+  taints?: string[];
+}
+
+export interface NodeCondition {
+  kind: string;
+  status: string;
+  reason?: string | null;
+  message?: string | null;
+  since?: string | null;
 }
 
 export interface NodeWorkload {
@@ -233,6 +255,8 @@ export interface NodeWorkload {
   memoryRequestBytes: number;
   cpuLimitMilli: number;
   memoryLimitBytes: number;
+  restarts?: number;
+  startedAt?: string | null;
 }
 
 export interface NodesResponse {

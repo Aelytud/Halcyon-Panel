@@ -415,12 +415,12 @@
               {#if v.cpuPct !== null && v.memoryMi !== null}
                 {@render bar('CPU', v.cpuPct, 100, `${v.cpuPct} %`)}
                 {@render bar('Memory', v.memoryMi, v.memoryLimitMi, pair(v.memoryMi, v.memoryLimitMi))}
-              {:else}
-                <span class="u-muted sv-off">{srv.status === 'stopped' ? 'Offline' : said(srv.statusMessage) || srv.clusterWarning || 'No live stats'}</span>
+              {:else if srv.status !== 'stopped'}
+                <span class="u-muted sv-off">{said(srv.statusMessage) || srv.clusterWarning || 'No live numbers yet'}</span>
               {/if}
             </div>
             <div class="sv-state">
-              <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{srv.status}</Status>
+              <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{words[srv.status] ?? srv.status}</Status>
             </div>
             <div class="sv-actions">
               {#if canPowerServer(srv)}
@@ -543,11 +543,14 @@
   @media (max-width: 960px) {
     .hl-hero { grid-template-columns: 1fr; min-height: 300px; padding: 24px; }
   }
-  .sv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-100); overflow: hidden; }
+  /* One grid for the whole list: every row uses the same fixed columns, so addresses, numbers,
+     states and buttons line up from row to row. */
+  .sv-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(200px, 1fr) 210px minmax(200px, 280px) 110px 216px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-100); overflow: hidden; }
   .sv-row {
     position: relative;
     display: grid;
-    grid-template-columns: minmax(200px, 1.2fr) minmax(220px, auto) minmax(320px, 2.4fr) 110px auto;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
     align-items: center;
     gap: var(--space-6);
     padding: var(--space-3) var(--space-4);
@@ -575,7 +578,9 @@
   .sv-fill.is-crit { background: var(--danger); }
   .sv-state { display: flex; flex-direction: column; gap: 2px; }
   .sv-actions { display: flex; gap: var(--space-1); justify-content: flex-end; }
+  .sv-addr { justify-self: start; min-width: 0; }
   @media (max-width: 1100px) {
+    .sv-list { grid-template-columns: 1fr auto; }
     .sv-row { grid-template-columns: 1fr auto; }
     .sv-addr, .sv-stats { grid-column: 1 / -1; }
     .sv-state { grid-row: 1; grid-column: 2; }

@@ -7,8 +7,8 @@ use futures::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 use futures::stream;
 use halcyon_core::dns::{DnsConfig, DnsScope};
 use halcyon_core::{
-    ClusterNode, FileEntry, GameTemplate, NodeWorkload, PortExposure, PortProtocol, PowerAction,
-    RuntimeKind, SchedulingMode, Server, ServerStats, ServerStatus, memory_to_mib,
+    ClusterNode, FileEntry, GameTemplate, NodeCondition, NodeWorkload, PortExposure, PortProtocol,
+    PowerAction, RuntimeKind, SchedulingMode, Server, ServerStats, ServerStatus, memory_to_mib,
     parse_memory_bytes, port_env_key,
 };
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
@@ -1467,6 +1467,20 @@ impl WorkloadDriver for K8sPodDriver {
                     }
                     let (cpu_req, mem_req, cpu_lim, mem_lim) = pod_resources(&pod);
                     let labels = pod.metadata.labels.clone().unwrap_or_default();
+                    let restarts = pod
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.container_statuses.as_ref())
+                        .map_or(0, |cs| {
+                            cs.iter()
+                                .map(|c| u32::try_from(c.restart_count).unwrap_or(0))
+                                .sum()
+                        });
+                    let started_at = pod
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.start_time.as_ref())
+                        .map(|t| t.0.to_string());
                     workloads.entry(node_name).or_default().push(NodeWorkload {
                         name: pod.metadata.name.clone().unwrap_or_default(),
                         namespace: pod.metadata.namespace.clone().unwrap_or_default(),
@@ -1477,6 +1491,8 @@ impl WorkloadDriver for K8sPodDriver {
                         memory_request_bytes: mem_req,
                         cpu_limit_milli: cpu_lim,
                         memory_limit_bytes: mem_lim,
+                        restarts,
+                        started_at,
                     });
                 }
             }
@@ -1515,6 +1531,64 @@ impl WorkloadDriver for K8sPodDriver {
 
         let mut out = Vec::with_capacity(list.items.len());
         for node in list.items {
+            let created_at = node
+                .metadata
+                .creation_timestamp
+                .as_ref()
+                .map(|t| t.0.to_string());
+            let status = node.status.as_ref();
+            let internal_ip = status
+                .and_then(|s| s.addresses.as_ref())
+                .and_then(|a| a.iter().find(|a| a.type_ == "InternalIP"))
+                .map(|a| a.address.clone());
+            let conditions: Vec<NodeCondition> = status
+                .and_then(|s| s.conditions.as_ref())
+                .map_or_else(Vec::new, |cs| {
+                    cs.iter()
+                        .map(|c| NodeCondition {
+                            kind: c.type_.clone(),
+                            status: c.status.clone(),
+                            reason: c.reason.clone(),
+                            message: c.message.clone(),
+                            since: c.last_transition_time.as_ref().map(|t| t.0.to_string()),
+                        })
+                        .collect()
+                });
+            let ready_since = conditions
+                .iter()
+                .find(|c| c.kind == "Ready" && c.status == "True")
+                .and_then(|c| c.since.clone());
+            let pods_allocatable = status
+                .and_then(|s| s.allocatable.as_ref())
+                .and_then(|a| a.get("pods"))
+                .and_then(|q| q.0.parse::<u64>().ok())
+                .unwrap_or(0);
+            let storage = |key: &str, cap: bool| {
+                status
+                    .and_then(|s| {
+                        if cap {
+                            s.capacity.as_ref()
+                        } else {
+                            s.allocatable.as_ref()
+                        }
+                    })
+                    .and_then(|a| a.get(key))
+                    .and_then(|q| parse_memory_bytes(&q.0).ok())
+            };
+            let ephemeral_storage_capacity_bytes = storage("ephemeral-storage", true);
+            let ephemeral_storage_allocatable_bytes = storage("ephemeral-storage", false);
+            let taints = node
+                .spec
+                .as_ref()
+                .and_then(|s| s.taints.as_ref())
+                .map_or_else(Vec::new, |ts| {
+                    ts.iter()
+                        .map(|t| match &t.value {
+                            Some(v) if !v.is_empty() => format!("{}={}:{}", t.key, v, t.effect),
+                            _ => format!("{}:{}", t.key, t.effect),
+                        })
+                        .collect()
+                });
             let name = node.metadata.name.unwrap_or_default();
             let labels = node
                 .metadata
@@ -1584,6 +1658,17 @@ impl WorkloadDriver for K8sPodDriver {
                 cpu_usage_milli,
                 memory_usage_bytes,
                 workloads: pods,
+                internal_ip,
+                kernel_version: node_info.map(|i| i.kernel_version.clone()),
+                container_runtime: node_info.map(|i| i.container_runtime_version.clone()),
+                architecture: node_info.map(|i| i.architecture.clone()),
+                created_at,
+                ready_since,
+                pods_allocatable,
+                ephemeral_storage_capacity_bytes,
+                ephemeral_storage_allocatable_bytes,
+                conditions,
+                taints,
             });
         }
         Ok(out)

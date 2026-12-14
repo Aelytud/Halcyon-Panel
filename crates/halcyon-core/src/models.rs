@@ -365,6 +365,45 @@ pub struct ClusterNode {
     /// Pods on the node, largest CPU reservation first.
     #[serde(default)]
     pub workloads: Vec<NodeWorkload>,
+    /// Address the node is reached at inside the network.
+    #[serde(default)]
+    pub internal_ip: Option<String>,
+    #[serde(default)]
+    pub kernel_version: Option<String>,
+    #[serde(default)]
+    pub container_runtime: Option<String>,
+    #[serde(default)]
+    pub architecture: Option<String>,
+    /// When the node joined the cluster (RFC 3339).
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// When the node last turned Ready (RFC 3339): roughly its uptime.
+    #[serde(default)]
+    pub ready_since: Option<String>,
+    /// How many pods the node accepts.
+    #[serde(default)]
+    pub pods_allocatable: u64,
+    #[serde(default)]
+    pub ephemeral_storage_capacity_bytes: Option<u64>,
+    #[serde(default)]
+    pub ephemeral_storage_allocatable_bytes: Option<u64>,
+    /// Pressure and readiness conditions as Kubernetes reports them.
+    #[serde(default)]
+    pub conditions: Vec<NodeCondition>,
+    /// Taints, as `key=value:Effect`.
+    #[serde(default)]
+    pub taints: Vec<String>,
+}
+
+/// One node condition, such as `Ready`, `MemoryPressure`, `DiskPressure` or `PIDPressure`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeCondition {
+    pub kind: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+    pub since: Option<String>,
 }
 
 /// One pod on a node and what it reserves.
@@ -381,6 +420,12 @@ pub struct NodeWorkload {
     pub memory_request_bytes: u64,
     pub cpu_limit_milli: u64,
     pub memory_limit_bytes: u64,
+    /// Container restarts summed over the pod.
+    #[serde(default)]
+    pub restarts: u32,
+    /// When the pod started (RFC 3339).
+    #[serde(default)]
+    pub started_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

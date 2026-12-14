@@ -93,7 +93,8 @@
 .h-server-grid,
 .h-tpl-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  /* min(…, 100%): with a wide side panel the grid drops to one column instead of overflowing. */
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
   gap: var(--space-4);
 }
 
@@ -260,9 +261,10 @@
 
 .h-tpl-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 4px 10px;
 }
 
 .h-tpl-ico {
@@ -296,9 +298,10 @@
 
 .h-tpl-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
   padding: 10px 16px;
   border-top: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg-000) 40%, var(--bg-100));

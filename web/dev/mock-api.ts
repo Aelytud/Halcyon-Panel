@@ -359,7 +359,23 @@ function mockNode(name: string, ready: boolean, roles: string[], cpu: number, me
     cpuAllocatableMilli: cpu * 1000 - 200, memoryAllocatableBytes: (memGi - 1) * GiB,
     cpuRequestedMilli: ready ? cpuReq : 0, memoryRequestedBytes: ready ? memReq : 0,
     cpuUsageMilli: ready ? Math.round(cpuReq * 0.45) : null, memoryUsageBytes: ready ? Math.round(memReq * 0.7) : null,
-    workloads: ready ? workloads : []
+    workloads: ready ? workloads.map((w, i) => ({ ...w, restarts: i % 3 === 1 ? 2 : 0, startedAt: new Date(Date.now() - (i + 1) * 9_300_000).toISOString() })) : [],
+    internalIp: `10.10.11.${20 + name.length}`,
+    kernelVersion: '6.12.18-talos',
+    containerRuntime: 'containerd://2.0.3',
+    architecture: 'amd64',
+    createdAt: new Date(Date.now() - 41 * 86_400_000).toISOString(),
+    readySince: ready ? new Date(Date.now() - 3 * 86_400_000 - 7_200_000).toISOString() : null,
+    podsAllocatable: 110,
+    ephemeralStorageCapacityBytes: 120 * 1024 ** 3,
+    ephemeralStorageAllocatableBytes: 110 * 1024 ** 3,
+    conditions: [
+      { kind: 'Ready', status: ready ? 'True' : 'Unknown', reason: ready ? 'KubeletReady' : 'NodeStatusUnknown', message: null, since: new Date(Date.now() - 3 * 86_400_000).toISOString() },
+      { kind: 'MemoryPressure', status: 'False', reason: null, message: null, since: null },
+      { kind: 'DiskPressure', status: 'False', reason: null, message: null, since: null },
+      { kind: 'PIDPressure', status: 'False', reason: null, message: null, since: null }
+    ],
+    taints: roles.includes('control-plane') ? [] : ready ? [] : ['node.kubernetes.io/unreachable:NoSchedule']
   };
 }
 r.get('/api/v1/nodes', () => ({

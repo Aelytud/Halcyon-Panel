@@ -128,7 +128,7 @@
     });
   }
 
-  const columns: TableColumn<TemplateRow>[] = [
+  const columns = $derived<TableColumn<TemplateRow>[]>([
     { key: 'name', label: 'Name', sortable: true, render: nameCell },
     { key: 'slug', label: 'ID', mono: true },
     { key: 'category', label: 'Category', render: categoryCell },
@@ -138,10 +138,19 @@
       key: 'ports',
       label: 'Ports',
       mono: true,
-      text: (r) => r.spec.spec.ports.map((p) => `${p.port}/${p.protocol}`).join(', ')
-    }
-  ];
+      text: (r) => r.spec.spec.ports.map((p) => `${p.port}/${p.protocol}`).join(', '),
+      optional: true
+    },
+    ...(canCreateServer ? [{ key: 'deploy', label: '', width: 112, render: deployCell }] : [])
+  ]);
 </script>
+
+{#snippet deployCell(r: TemplateRow)}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <span class="h-tpl-deploy" onclick={(e) => e.stopPropagation()}>
+    <Button size="sm" variant="secondary" icon="play" onclick={() => void goto(`/servers/new?template=${encodeURIComponent(r.slug)}`)}>Deploy</Button>
+  </span>
+{/snippet}
 
 {#snippet nameCell(r: TemplateRow)}
   <span class="u-name">{r.name}</span>
