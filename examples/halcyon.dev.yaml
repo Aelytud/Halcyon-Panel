@@ -4,9 +4,9 @@
 #   cargo run --bin halcyon -- serve --config examples/halcyon.dev.yaml
 
 server:
-  bind: 127.0.0.1:8080
-  admin_bind: 127.0.0.1:9090
-  public_url: "http://localhost:5173"
+  bind: 127.0.0.1:8110
+  admin_bind: 127.0.0.1:9110
+  public_url: "http://localhost:5302"
 
 telemetry:
   log_level: debug

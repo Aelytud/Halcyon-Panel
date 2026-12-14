@@ -1,0 +1,93 @@
+# yaml-language-server: $schema=../../docs/game-template.schema.json
+apiVersion: halcyon.io/v1alpha1
+kind: GameTemplate
+metadata:
+  id: terraria
+  name: Terraria
+  category: sandbox
+  source: native
+  description: Official Terraria dedicated server; makes a world on first start and takes console commands.
+spec:
+  runtime: k8s-pod
+  image:
+    default: ghcr.io/parkervcp/yolks:debian
+    alternatives: []
+  startup:
+    command: "./TerrariaServer.bin.x86_64 -config serverconfig.txt"
+    stop:
+      method: stdin
+      command: "exit"
+      timeoutSeconds: 30
+    doneMarker: "Server started"
+  ports:
+    - name: game
+      port: 7777
+      protocol: TCP
+      exposure: loadbalancer
+  storage:
+    sizeGi: 5
+    mountPath: /home/container
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "3Gi"
+  scheduling:
+    defaultMode: preferred
+    nodeSelectorLabels: {}
+  variables:
+    - key: TERRARIA_VERSION
+      label: Server Version
+      description: Version without dots, as in the download name (1.4.4.9 is 1449).
+      default: "1449"
+      rules: "required|string"
+    - key: WORLD_NAME
+      label: World Name
+      description: Name of the world file; made on first start.
+      default: "halcyon"
+      rules: "required|string"
+    - key: WORLD_SIZE
+      label: World Size
+      description: 1 small, 2 medium, 3 large (only for a new world).
+      default: "2"
+      rules: "required|integer"
+    - key: MAX_PLAYERS
+      label: Max Players
+      description: Maximum players at once.
+      default: "8"
+      rules: "required|integer"
+  configFiles: []
+  install:
+    image: ghcr.io/pterodactyl/installers:debian
+    entrypoint: bash
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+      command -v unzip >/dev/null || (apt-get update -qq && apt-get install -y -qq unzip >/dev/null)
+      mkdir -p /mnt/server/saves/Worlds
+      cd /mnt/server
+      VER="${TERRARIA_VERSION:-1449}"
+      if [ ! -f TerrariaServer.bin.x86_64 ] || [ "$(cat .version 2>/dev/null)" != "${VER}" ]; then
+        curl -fsSL -o terraria.zip "https://terraria.org/api/download/pc-dedicated-server/terraria-server-${VER}.zip"
+        unzip -qo terraria.zip
+        cp -R "${VER}/Linux/." ./
+        rm -rf "${VER}" terraria.zip
+        chmod +x TerrariaServer.bin.x86_64
+        echo "${VER}" > .version
+      fi
+      if [ ! -f serverconfig.txt ]; then
+        cat > serverconfig.txt <<EOF
+      world=/home/container/saves/Worlds/${WORLD_NAME:-halcyon}.wld
+      autocreate=${WORLD_SIZE:-2}
+      worldname=${WORLD_NAME:-halcyon}
+      worldpath=/home/container/saves/Worlds
+      maxplayers=${MAX_PLAYERS:-8}
+      port=7777
+      EOF
+      fi
+  query:
+    protocol: none
+  mods:
+    providers: []

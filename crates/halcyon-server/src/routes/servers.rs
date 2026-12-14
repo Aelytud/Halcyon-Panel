@@ -12,7 +12,7 @@ use halcyon_core::{
     ServerPermissionGrant, ServerPort, ServerStatus, can_access_server, is_server_owner, slugify,
     validate_resource_limits,
 };
-use halcyon_runtime::RuntimeError;
+use halcyon_runtime::{LogStart, RuntimeError};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use tokio::time::Duration;
@@ -1156,7 +1156,7 @@ async fn handle_console_socket(
         return;
     };
 
-    let mut log_stream = match driver.stream_logs(&server, 200).await {
+    let mut log_stream = match driver.stream_logs(&server, LogStart::Tail(200)).await {
         Ok(s) => Some(s),
         Err(err) => {
             let _ = socket
@@ -1172,6 +1172,11 @@ async fn handle_console_socket(
     ping_interval.tick().await;
     let mut retry_interval = tokio::time::interval(Duration::from_secs(3));
     retry_interval.tick().await;
+    // When the stream ended. Re-attaching only asks for lines written since then, so a stopped
+    // container's output is not replayed every few seconds; and the "ended" marker is sent once
+    // per stretch of output instead of on every retry.
+    let mut ended_at: Option<std::time::Instant> = None;
+    let mut sent_since_end = true;
 
     loop {
         tokio::select! {
@@ -1183,6 +1188,7 @@ async fn handle_console_socket(
             } => {
                 match maybe_chunk {
                     Some(Ok(chunk)) => {
+                        sent_since_end = true;
                         if socket.send(Message::Text(chunk.into())).await.is_err() {
                             break;
                         }
@@ -1190,15 +1196,25 @@ async fn handle_console_socket(
                     Some(Err(err)) => {
                         let _ = socket.send(Message::Text(format!("[halcyon] stream error: {err}\n").into())).await;
                         log_stream = None;
+                        ended_at = Some(std::time::Instant::now());
                     }
                     None => {
-                        let _ = socket.send(Message::Text("[halcyon] log stream ended.\n".into())).await;
+                        if sent_since_end {
+                            let _ = socket.send(Message::Text("[halcyon] log stream ended.\n".into())).await;
+                            sent_since_end = false;
+                        }
                         log_stream = None;
+                        ended_at = Some(std::time::Instant::now());
                     }
                 }
             }
             _ = retry_interval.tick(), if log_stream.is_none() => {
-                if let Ok(stream) = driver.stream_logs(&server, 100).await {
+                let start = match ended_at {
+                    // Seconds since the end, rounded down, so lines from before it stay out.
+                    Some(at) => LogStart::SinceSeconds(i64::try_from(at.elapsed().as_secs()).unwrap_or(i64::MAX)),
+                    None => LogStart::Tail(200),
+                };
+                if let Ok(stream) = driver.stream_logs(&server, start).await {
                     log_stream = Some(stream);
                 }
             }

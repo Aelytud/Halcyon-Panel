@@ -1,0 +1,65 @@
+# yaml-language-server: $schema=../../docs/game-template.schema.json
+apiVersion: halcyon.io/v1alpha1
+kind: GameTemplate
+metadata:
+  id: factorio
+  name: Factorio
+  category: factory
+  source: native
+  description: Factorio headless server (factoriotools/factorio); creates a map on first start.
+spec:
+  runtime: k8s-pod
+  image:
+    default: factoriotools/factorio:stable
+    alternatives:
+      - factoriotools/factorio:latest
+  startup:
+    command: "/docker-entrypoint.sh"
+    stop:
+      method: signal
+      command: ""
+      timeoutSeconds: 45
+    doneMarker: "Hosting game at"
+  ports:
+    - name: game
+      port: 34197
+      protocol: UDP
+      exposure: loadbalancer
+    - name: rcon
+      port: 27015
+      protocol: TCP
+      exposure: internal
+  storage:
+    sizeGi: 10
+    mountPath: /factorio
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "1Gi"
+    limits:
+      cpu: "4000m"
+      memory: "4Gi"
+  scheduling:
+    defaultMode: preferred
+    nodeSelectorLabels: {}
+  variables:
+    - key: SAVE_NAME
+      label: Save Name
+      description: Save file to load from /factorio/saves.
+      default: "halcyon"
+      rules: "required|string"
+    - key: GENERATE_NEW_SAVE
+      label: Create Map If Missing
+      description: Generate a new map when the save does not exist yet.
+      default: "true"
+      rules: "required|string"
+    - key: LOAD_LATEST_SAVE
+      label: Load Latest Save
+      description: Load the newest save instead of SAVE_NAME.
+      default: "false"
+      rules: "required|string"
+  configFiles: []
+  query:
+    protocol: none
+  mods:
+    providers: []

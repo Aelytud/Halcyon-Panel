@@ -1,0 +1,79 @@
+# yaml-language-server: $schema=../../docs/game-template.schema.json
+apiVersion: halcyon.io/v1alpha1
+kind: GameTemplate
+metadata:
+  id: palworld
+  name: Palworld
+  category: survival
+  source: native
+  description: Palworld dedicated server (thijsvanloef/palworld-server-docker), updated through SteamCMD on start.
+spec:
+  runtime: k8s-pod
+  image:
+    default: thijsvanloef/palworld-server-docker:latest
+    alternatives: []
+  startup:
+    command: "/home/steam/server/init.sh"
+    stop:
+      method: signal
+      command: ""
+      timeoutSeconds: 60
+    doneMarker: "Running Palworld dedicated server"
+  ports:
+    - name: game
+      port: 8211
+      protocol: UDP
+      exposure: loadbalancer
+    - name: query
+      port: 27015
+      protocol: UDP
+      exposure: loadbalancer
+  storage:
+    sizeGi: 30
+    mountPath: /palworld
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "8Gi"
+    limits:
+      cpu: "4000m"
+      memory: "16Gi"
+  scheduling:
+    defaultMode: preferred
+    nodeSelectorLabels: {}
+  variables:
+    - key: SERVER_NAME
+      label: Server Name
+      description: Name shown in the server browser.
+      default: "Halcyon Palworld"
+      rules: "required|string"
+    - key: PLAYERS
+      label: Max Players
+      description: Maximum players at once (1-32).
+      default: "16"
+      rules: "required|integer"
+    - key: SERVER_PASSWORD
+      label: Password
+      description: Join password; leave empty for none.
+      default: ""
+      rules: "nullable|string"
+    - key: ADMIN_PASSWORD
+      label: Admin Password
+      description: Password for the in-game admin commands and RCON.
+      default: "changeme"
+      rules: "required|string"
+    - key: COMMUNITY
+      label: Community Server
+      description: List the server in the in-game community browser.
+      default: "false"
+      rules: "required|string"
+    - key: MULTITHREADING
+      label: Multithreading
+      description: Use more than one CPU core.
+      default: "true"
+      rules: "required|string"
+  configFiles: []
+  query:
+    protocol: steam
+  mods:
+    providers: []

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use halcyon_core::{ClusterNode, FileEntry, GameTemplate, PowerAction, RuntimeKind, Server};
 
-use crate::driver::{LogByteStream, RuntimeError, ServerRuntimeState, WorkloadDriver};
+use crate::driver::{LogByteStream, LogStart, RuntimeError, ServerRuntimeState, WorkloadDriver};
 
 /// Optional Proxmox VE native VM driver (Phase 3) to run heavy Windows VMs
 /// directly on physical Proxmox hosts without nested KVM overhead.
@@ -57,7 +57,7 @@ impl WorkloadDriver for ProxmoxDriver {
         Ok(Vec::new())
     }
 
-    async fn stream_logs(&self, _s: &Server, _t: i64) -> Result<LogByteStream, RuntimeError> {
+    async fn stream_logs(&self, _s: &Server, _start: LogStart) -> Result<LogByteStream, RuntimeError> {
         Err(RuntimeError::NotImplemented(
             "Phase 3: Proxmox VE console".to_string(),
         ))

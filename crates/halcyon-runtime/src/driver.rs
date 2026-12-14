@@ -68,6 +68,16 @@ pub struct VolumeSnapshotStatus {
 
 pub type LogByteStream = Pin<Box<dyn Stream<Item = Result<String, RuntimeError>> + Send>>;
 
+/// Where a console log stream starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogStart {
+    /// The last `n` lines, then follow. Used when a console first attaches.
+    Tail(i64),
+    /// Only lines written in the last `n` seconds, then follow. Used to re-attach after a
+    /// stream ended, so a stopped container's output is not replayed again.
+    SinceSeconds(i64),
+}
+
 #[async_trait]
 pub trait WorkloadDriver: Send + Sync {
     fn kind(&self) -> RuntimeKind;
@@ -123,7 +133,7 @@ pub trait WorkloadDriver: Send + Sync {
     async fn stream_logs(
         &self,
         server: &Server,
-        tail_lines: i64,
+        start: LogStart,
     ) -> Result<LogByteStream, RuntimeError>;
 
     async fn send_stdin(&self, server: &Server, command: &str) -> Result<(), RuntimeError>;

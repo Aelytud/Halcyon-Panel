@@ -20,7 +20,7 @@
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { hasPerm } from '$lib/state/session.svelte.js';
-  import { templateColor, templateIcon, type TemplateRecord } from '$lib/types/halcyon.js';
+  import { formatCores, formatMemory, templateColor, templateIcon, type TemplateRecord } from '$lib/types/halcyon.js';
 
   type TemplateRow = TemplateRecord & Record<string, unknown>;
 
@@ -207,8 +207,8 @@
                 <div class="h-tpl-desc">{tpl.spec.metadata.description || tpl.spec.spec.image.default}</div>
               </button>
               <div class="h-tpl-foot">
-                <span class="u-mono u-muted" style="font-size: 12px">
-                  {tpl.spec.spec.resources.limits.cpu} · {tpl.spec.spec.resources.limits.memory} · {tpl.spec.spec.storage.sizeGi} GiB
+                <span class="u-muted h-tpl-res" title="Default limits: CPU, memory and disk">
+                  {formatCores(tpl.spec.spec.resources.limits.cpu)} · {formatMemory(tpl.spec.spec.resources.limits.memory).replace('.0 ', ' ')} · {tpl.spec.spec.storage.sizeGi} GiB disk
                 </span>
                 {#if canCreateServer}
                   <Button
@@ -338,7 +338,7 @@
 
       <div class="u-section">
         <h2 class="u-section-title">YAML Spec</h2>
-        <CodeBlock code={selected.yamlSpec} />
+        <CodeBlock code={selected.yamlSpec} label="YAML" />
       </div>
     </Inspector>
   {/if}

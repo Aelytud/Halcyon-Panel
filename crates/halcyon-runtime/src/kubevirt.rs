@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use halcyon_core::{ClusterNode, FileEntry, GameTemplate, PowerAction, RuntimeKind, Server};
 use serde::{Deserialize, Serialize};
 
-use crate::driver::{LogByteStream, RuntimeError, ServerRuntimeState, WorkloadDriver};
+use crate::driver::{LogByteStream, LogStart, RuntimeError, ServerRuntimeState, WorkloadDriver};
 
 /// `KubeVirt` `VirtualMachine` CRD manifest stub (Phase 3 full implementation).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,7 +81,7 @@ impl WorkloadDriver for KubeVirtDriver {
         Ok(Vec::new())
     }
 
-    async fn stream_logs(&self, _s: &Server, _t: i64) -> Result<LogByteStream, RuntimeError> {
+    async fn stream_logs(&self, _s: &Server, _start: LogStart) -> Result<LogByteStream, RuntimeError> {
         Err(RuntimeError::NotImplemented(
             "Phase 3: KubeVirt serial console streaming".to_string(),
         ))

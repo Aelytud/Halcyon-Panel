@@ -5,20 +5,23 @@
    * that suits their kind of game (Unsplash, see static/images/CREDITS.md), picked by the seed.
    * Use `dim` for stopped servers and `large` for the hero.
    */
-  import { seeded, type Scene } from '$lib/games.js';
+  import { seeded, steamArt, type Scene } from '$lib/games.js';
 
   interface Props {
     scene: Scene;
     seed: string;
     /** The game's banner name, see `Game.art`. */
     art?: string;
+    /** Steam app id: the official banner from Steam's CDN when no rt is shipped. */
+    steam?: number;
     dim?: boolean;
     large?: boolean;
     /** Extra label for screen readers; the picture is decorative by default. */
     label?: string;
   }
-  let { scene, seed, art, dim = false, large = false, label }: Props = $props();
+  let { scene, seed, art, steam, dim = false, large = false, label }: Props = $props();
   let artFailed = $state(false);
+  let steamFailed = $state(false);
 
   const PER_SCENE = 2;
   const file = $derived(`/images/${scene}-${1 + Math.floor(seeded(`${scene}:${seed}`)() * PER_SCENE)}`);
@@ -33,6 +36,17 @@
   loading={large ? 'eager' : 'lazy'}
   decoding="async"
   onerror={() => (artFailed = true)}
+/>
+{:else if steam && !steamFailed}
+<img
+  class="ga"
+  class:is-dim={dim}
+  src={steamArt(steam, large)}
+  alt={label ?? ''}
+  loading={large ? 'eager' : 'lazy'}
+  decoding="async"
+  referrerpolicy="no-referrer"
+  onerror={() => (steamFailed = true)}
 />
 {:else}
 <img

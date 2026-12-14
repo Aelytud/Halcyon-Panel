@@ -34,7 +34,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::driver::{
-    LogByteStream, RuntimeError, RuntimePortStatus, ServerRuntimeState, VolumeSnapshotStatus,
+    LogByteStream, LogStart, RuntimeError, RuntimePortStatus, ServerRuntimeState, VolumeSnapshotStatus,
     WorkloadDriver,
 };
 
@@ -1494,7 +1494,7 @@ impl WorkloadDriver for K8sPodDriver {
     async fn stream_logs(
         &self,
         server: &Server,
-        tail_lines: i64,
+        start: LogStart,
     ) -> Result<LogByteStream, RuntimeError> {
         let client = self.try_client().await?;
         let ns = self.namespace(server);
@@ -1530,9 +1530,14 @@ impl WorkloadDriver for K8sPodDriver {
             ));
         };
 
+        let (tail_lines, since_seconds) = match start {
+            LogStart::Tail(n) => (Some(n), None),
+            LogStart::SinceSeconds(s) => (None, Some(s.max(1))),
+        };
         let params = LogParams {
             follow: true,
-            tail_lines: Some(tail_lines),
+            tail_lines,
+            since_seconds,
             container: Some(container_name.to_string()),
             ..Default::default()
         };

@@ -303,6 +303,15 @@
   background: color-mix(in srgb, var(--bg-000) 40%, var(--bg-100));
 }
 
+.h-tpl-res {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 .h-vars-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

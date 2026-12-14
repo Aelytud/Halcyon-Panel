@@ -170,7 +170,7 @@
     {@const fv = sv(featured)}
     {@const faddr = primaryAddress(featured)}
     <section class="hl-hero" aria-label="Featured server">
-      <div class="hl-hero-art"><GameArt scene={fg.scene} art={fg.art} seed={featured.id} dim={featured.status === 'stopped'} large /></div>
+      <div class="hl-hero-art"><GameArt scene={fg.scene} art={fg.art} steam={fg.steam} seed={featured.id} dim={featured.status === 'stopped'} large /></div>
       <div class="hl-hero-body">
         <h1>{featured.name}</h1>
         <p class="hl-hero-facts">
@@ -242,7 +242,7 @@
           {@const addr = primaryAddress(srv)}
           <li class="hl-card" data-s={srv.status}>
             <a class="hl-cover" href={`/servers/${srv.id}`} aria-label={`Open ${srv.name}`}>
-              <GameArt scene={g.scene} art={g.art} seed={srv.id} dim={srv.status === 'stopped'} />
+              <GameArt scene={g.scene} art={g.art} steam={g.steam} seed={srv.id} dim={srv.status === 'stopped'} />
             </a>
             <div class="hl-card-body">
               <div class="hl-card-title">
@@ -283,7 +283,7 @@
           {@const logo = matchBrandIcon({ name: srv.templateSlug, slug: srv.templateSlug })}
           <li class="sv-row" data-status={srv.status}>
             <a class="sv-main" href={`/servers/${srv.id}`}>
-              <span class="sv-glyph">{#if logo}<BrandMark icon={logo} size={18} />{:else}<GameArt scene={gameOf(srv.templateSlug).scene} art={gameOf(srv.templateSlug).art} seed={srv.id} />{/if}</span>
+              <span class="sv-glyph">{#if logo}<BrandMark icon={logo} size={18} />{:else}<GameArt scene={gameOf(srv.templateSlug).scene} art={gameOf(srv.templateSlug).art} steam={gameOf(srv.templateSlug).steam} seed={srv.id} />{/if}</span>
               <span class="sv-title">
                 <strong>{srv.name}</strong>
                 <span class="u-muted">{gameOf(srv.templateSlug).name} · {srv.activeNode || srv.preferredNode || 'auto'}{srv.ownerName ? ` · ${srv.ownerName}` : ''}</span>

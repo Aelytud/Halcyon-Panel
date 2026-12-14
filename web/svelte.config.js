@@ -13,7 +13,8 @@ const config = {
         'default-src': ['self'],
         'script-src': ['self'],
         'style-src': ['self', 'unsafe-inline'],
-        'img-src': ['self', 'data:', 'blob:'],
+        // Game banners not shipped with Halcyon load from Steam's CDN (see lib/games.ts).
+        'img-src': ['self', 'data:', 'blob:', 'https://cdn.akamai.steamstatic.com'],
         'font-src': ['self', 'data:'],
         'connect-src': ['self'],
         'object-src': ['none'],

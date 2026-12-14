@@ -7,7 +7,8 @@ export type Scene = 'blocks' | 'fjord' | 'industry' | 'desert' | 'night';
 interface Game {
   name: string;
   scene: Scene;
-  /** Steam app id, for the official banner. */
+  /** Steam app id: without a shipped banner, the official one loads from Steam's CDN. */
+  steam?: number;
   /** Name of the game's own banner in static/images/games (`{art}.jpg`, `{art}-hero.jpg`). */
   art?: string;
 }
@@ -29,7 +30,20 @@ const GAMES: Record<string, Game> = {
   csgo: { name: 'Counter-Strike', scene: 'desert', art: 'cs2' },
   rust: { name: 'Rust', scene: 'desert', art: 'rust' },
   arma3: { name: 'Arma 3', scene: 'desert', art: 'arma3' },
-  terraria: { name: 'Terraria', scene: 'night', art: 'terraria' }
+  terraria: { name: 'Terraria', scene: 'night', art: 'terraria' },
+  '7dtd': { name: '7 Days to Die', scene: 'night', steam: 251570 },
+  sdtd: { name: '7 Days to Die', scene: 'night', steam: 251570 },
+  palworld: { name: 'Palworld', scene: 'fjord', steam: 1623730 },
+  projectzomboid: { name: 'Project Zomboid', scene: 'night', steam: 108600 },
+  zomboid: { name: 'Project Zomboid', scene: 'night', steam: 108600 },
+  garrysmod: { name: "Garry's Mod", scene: 'industry', steam: 4000 },
+  gmod: { name: "Garry's Mod", scene: 'industry', steam: 4000 },
+  vrising: { name: 'V Rising', scene: 'night', steam: 1604030 },
+  corekeeper: { name: 'Core Keeper', scene: 'night', steam: 1621690 },
+  ark: { name: 'ARK: Survival Evolved', scene: 'fjord', steam: 346110 },
+  conanexiles: { name: 'Conan Exiles', scene: 'desert', steam: 440900 },
+  dontstarve: { name: "Don't Starve Together", scene: 'night', steam: 322330 },
+  soulmask: { name: 'Soulmask', scene: 'fjord', steam: 2646460 }
 };
 
 export function gameOf(templateSlug: string): Game {
@@ -50,4 +64,7 @@ export function seeded(seed: string): () => number {
   };
 }
 
-/** The official Steam banner: the wide hero art (no logo) or the store header (with logo). */
+/** The official Steam banner: the wide library hero (no logo) or the store header (with logo). */
+export function steamArt(appId: number, large: boolean): string {
+  return `https://cdn.akamai.steamstatic.com/steam/apps/${appId}/${large ? 'library_hero' : 'header'}.jpg`;
+}

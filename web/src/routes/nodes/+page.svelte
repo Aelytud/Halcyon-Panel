@@ -10,7 +10,7 @@
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import type { ClusterNode, NodesResponse } from '$lib/types/halcyon.js';
+  import { formatCores as cores, formatMemory as memory, type ClusterNode, type NodesResponse } from '$lib/types/halcyon.js';
 
   type NodeRow = ClusterNode & Record<string, unknown>;
 
@@ -46,8 +46,8 @@
   const columns: TableColumn<NodeRow>[] = [
     { key: 'name', label: 'Node', mono: true, sortable: true, render: nameCell },
     { key: 'roles', label: 'Roles', render: rolesCell },
-    { key: 'cpuCapacity', label: 'CPU', mono: true },
-    { key: 'memoryCapacity', label: 'Memory', mono: true },
+    { key: 'cpuCapacity', label: 'CPU', mono: true, text: (r) => cores(r.cpuCapacity) },
+    { key: 'memoryCapacity', label: 'Memory', mono: true, text: (r) => memory(r.memoryCapacity) },
     {
       key: 'kubeletVersion',
       label: 'Kubelet',

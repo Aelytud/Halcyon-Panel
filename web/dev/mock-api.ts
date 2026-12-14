@@ -1,0 +1,420 @@
+/*
+ * Fake Halcyon API for UI work without Postgres or a cluster: `npm run dev:mock`.
+ * Templates come from examples/templates (the same files the image ships); servers, logs and
+ * stats are simulated. Power actions change state after a few seconds, the console streams
+ * like the real one (including the "[halcyon] log stream ended." marker after a stop).
+ */
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { DAY, HOUR, MIN, MockError, MockRouter, acceptWebSocket, authRoutes, iso, mockPlugin, type MockSocket } from './mock-kit';
+
+// ---------------------------------------------------------------------------------------------
+// A small YAML subset reader (maps, lists, `|` blocks, quoted scalars): enough for templates.
+// ---------------------------------------------------------------------------------------------
+function parseYaml(src: string): any {
+  const lines = src.replace(/\r/g, '').split('\n');
+  let i = 0;
+  const indentOf = (l: string) => l.length - l.trimStart().length;
+  const skip = () => {
+    while (i < lines.length && (/^\s*(#.*)?$/.test(lines[i]!))) i++;
+  };
+  const scalar = (raw: string): any => {
+    const v = raw.trim();
+    if (v === '{}') return {};
+    if (v === '[]') return [];
+    if (/^".*"$/.test(v)) return v.slice(1, -1).replace(/\\"/g, '"');
+    if (/^'.*'$/.test(v)) return v.slice(1, -1);
+    if (v === 'true') return true;
+    if (v === 'false') return false;
+    if (v === 'null' || v === '~') return null;
+    if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+    return v;
+  };
+  const block = (indent: number): string => {
+    const out: string[] = [];
+    while (i < lines.length && (lines[i]!.trim() === '' || indentOf(lines[i]!) > indent)) {
+      out.push(lines[i]!);
+      i++;
+    }
+    const pad = Math.min(...out.filter((l) => l.trim()).map(indentOf));
+    return out.map((l) => l.slice(pad)).join('\n').replace(/\n+$/, '') + '\n';
+  };
+  const value = (rest: string, indent: number): any => {
+    const r = rest.replace(/\s+#.*$/, '');
+    if (r.trim() === '|' || r.trim() === '|-') return block(indent);
+    if (r.trim() !== '') return scalar(r);
+    skip();
+    if (i >= lines.length || indentOf(lines[i]!) <= indent) return null;
+    return node(indentOf(lines[i]!));
+  };
+  const node = (indent: number): any => {
+    skip();
+    if (lines[i]!.trimStart().startsWith('- ')) {
+      const arr: any[] = [];
+      while (i < lines.length) {
+        skip();
+        if (i >= lines.length) break;
+        const l = lines[i]!;
+        if (indentOf(l) !== indent || !l.trimStart().startsWith('- ')) break;
+        const item = l.trimStart().slice(2);
+        if (/^[\w.-]+:( |$)/.test(item)) {
+          // A map inside the list: rewrite "- key: v" as "  key: v" and parse as a map.
+          lines[i] = ' '.repeat(indent + 2) + item;
+          arr.push(node(indent + 2));
+        } else {
+          i++;
+          arr.push(scalar(item));
+        }
+      }
+      return arr;
+    }
+    const obj: Record<string, any> = {};
+    while (i < lines.length) {
+      skip();
+      if (i >= lines.length) break;
+      const l = lines[i]!;
+      if (indentOf(l) !== indent) break;
+      const m = l.trim().match(/^("?[^":]+"?):(.*)$/);
+      if (!m) break;
+      i++;
+      obj[m[1]!.replace(/"/g, '')] = value(m[2]!, indent);
+    }
+    return obj;
+  };
+  return node(0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Templates
+// ---------------------------------------------------------------------------------------------
+const TEMPLATE_DIR = resolve(process.cwd(), '../examples/templates');
+function loadTemplates() {
+  return readdirSync(TEMPLATE_DIR)
+    .filter((f) => f.endsWith('.yaml'))
+    .sort()
+    .map((f, n) => {
+      const yamlSpec = readFileSync(resolve(TEMPLATE_DIR, f), 'utf8');
+      const spec = parseYaml(yamlSpec);
+      return {
+        id: `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`,
+        slug: spec.metadata.id,
+        name: spec.metadata.name,
+        category: spec.metadata.category ?? 'game',
+        source: spec.metadata.source ?? 'native',
+        yamlSpec,
+        spec,
+        createdAt: iso(30 * DAY),
+        updatedAt: iso(2 * DAY)
+      };
+    });
+}
+let templates = loadTemplates();
+const tpl = (slug: string) => templates.find((t) => t.slug === slug) ?? templates[0]!;
+
+// ---------------------------------------------------------------------------------------------
+// Servers
+// ---------------------------------------------------------------------------------------------
+type Status = 'stopped' | 'starting' | 'stopping' | 'running' | 'degraded' | 'failed' | 'unknown';
+interface MockServer {
+  id: string;
+  name: string;
+  slug: string;
+  templateSlug: string;
+  status: Status;
+  statusMessage?: string | null;
+  startedAt: number | null;
+  cpu: string;
+  mem: string;
+  storageGi: number;
+  ip: string;
+  nodePort: number;
+  log: string[];
+  sockets: Set<MockSocket>;
+  dnsName?: string | null;
+}
+
+const PAPER_BOOT = [
+  'Starting org.bukkit.craftbukkit.Main',
+  '[{t}] INFO]: [bootstrap] Running Java 21 (OpenJDK 64-Bit Server VM 21.0.13.1+2-LTS) on Linux 6.18.65-talos (amd64)',
+  '[{t}] INFO]: [bootstrap] Loading Paper 1.21.11-133 for Minecraft 1.21.11',
+  '[{t}] INFO]: [PluginInitializerManager] Initializing plugins...',
+  '[{t}] INFO]: Loaded 1470 recipes',
+  '[{t}] INFO]: Starting minecraft server version 1.21.11',
+  '[{t}] INFO]: Default game type: SURVIVAL',
+  '[{t}] INFO]: Starting Minecraft server on *:25565',
+  '[{t}] INFO]: Preparing level "world"',
+  '[{t}] INFO]: Preparing spawn area: 100%',
+  '[{t}] INFO]: Done preparing level "world" (1.108s)',
+  '[{t}] INFO]: Done (18.910s)! For help, type "help"',
+  '[{t}] WARN]: You are running the latest build for your Minecraft version (1.21.11)'
+];
+const PAPER_STOP = [
+  '[{t}] INFO]: Stopping the server',
+  '[{t}] INFO]: Saving players',
+  '[{t}] INFO]: Saving worlds',
+  "[{t}] INFO]: Saving chunks for level 'ServerLevel[world]'/minecraft:overworld",
+  '[{t}] INFO]: ThreadedAnvilChunkStorage: All dimensions are saved',
+  '[{t}] INFO]: All RegionFile I/O tasks to complete'
+];
+const SDTD_BOOT = [
+  '[sdtdserver] Checking for updates (branch: stable)...',
+  '[sdtdserver] Server is up to date.',
+  '2026-12-14T10:00:41 0.512 INF Command line arguments: 7DaysToDieServer.x86_64 -configfile=serverconfig.xml',
+  '2026-12-14T10:00:44 3.112 INF [EOS] Initializing',
+  '2026-12-14T10:01:02 21.004 INF Loaded (local): worldglobal',
+  '2026-12-14T10:01:20 39.870 INF GameServer.Init successful',
+  '2026-12-14T10:01:21 40.002 INF [Web] Started Webserver on port 8080'
+];
+const now = () => new Date().toTimeString().slice(0, 8);
+const lines = (tplLines: string[]) => tplLines.map((l) => l.replace('{t}', now()));
+
+function mk(id: string, name: string, templateSlug: string, status: Status, opts: Partial<MockServer> = {}): MockServer {
+  const boot = templateSlug.includes('7dtd') ? SDTD_BOOT : PAPER_BOOT;
+  return {
+    id,
+    name,
+    slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    templateSlug,
+    status,
+    startedAt: status === 'running' ? Date.now() - 25 * MIN : null,
+    cpu: '4000m',
+    mem: '6Gi',
+    storageGi: 20,
+    ip: '10.10.20.201',
+    nodePort: 32495,
+    log: status === 'stopped' ? [...lines(boot), 'stop', ...lines(PAPER_STOP)] : lines(boot),
+    sockets: new Set(),
+    ...opts
+  };
+}
+
+const servers: MockServer[] = [
+  mk('7a1f0c55-1111-4c3a-9e01-000000000001', 'Survival', 'minecraft-paper', 'running', { dnsName: 'survival' }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000002', 'Horde Night', '7dtd', 'running', { cpu: '4000m', mem: '10Gi', storageGi: 25, nodePort: 32611 }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000003', 'Creative', 'minecraft-paper', 'stopped', { nodePort: 32496 }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000004', 'Factory', 'satisfactory', 'starting', { mem: '12Gi', storageGi: 30, nodePort: 32701 }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000005', 'Modpack test', 'minecraft-paper', 'failed', { statusMessage: 'Back-off restarting failed container game (exit code 1: java.lang.OutOfMemoryError)', nodePort: 32497 })
+];
+const find = (id: string) => {
+  const s = servers.find((x) => x.id === id);
+  if (!s) throw new MockError(404, 'not_found', 'server not found');
+  return s;
+};
+
+function emit(s: MockServer, text: string[]): void {
+  s.log.push(...text);
+  s.log = s.log.slice(-2000);
+  for (const ws of s.sockets) ws.send(text.join('\n') + '\n');
+}
+
+const SERVER_PERMS = ['server.view', 'server.create', 'server.delete', 'server.power', 'server.console.read', 'server.console.write', 'server.files.read', 'server.files.write', 'server.backups.manage', 'server.schedules.manage', 'server.config.edit', 'server.mods.manage'];
+
+function toDto(s: MockServer) {
+  const t = tpl(s.templateSlug);
+  const ports = (t.spec.spec.ports ?? []).map((p: any, n: number) => ({
+    id: `${s.id}-p${n}`,
+    serverId: s.id,
+    name: p.name,
+    port: p.port,
+    protocol: p.protocol,
+    exposure: p.exposure ?? 'loadbalancer',
+    externalIp: p.exposure === 'internal' ? null : s.ip,
+    externalPort: p.exposure === 'internal' ? null : s.nodePort + n
+  }));
+  return {
+    id: s.id,
+    name: s.name,
+    slug: s.slug,
+    templateId: t.id,
+    templateSlug: t.slug,
+    runtime: 'k8s-pod',
+    ownerType: 'user',
+    ownerUserId: 'dev-alex',
+    ownerName: 'alex',
+    preferredNode: null,
+    schedulingMode: 'preferred',
+    k8sNamespace: 'halcyon-games',
+    storageClass: 'game',
+    storageSizeGi: s.storageGi,
+    envVars: Object.fromEntries((t.spec.spec.variables ?? []).map((v: any) => [v.key, String(v.default ?? '')])),
+    resourceLimits: { cpuRequest: '1000m', memoryRequest: '2Gi', cpuLimit: s.cpu, memoryLimit: s.mem },
+    status: s.status,
+    statusMessage: s.statusMessage ?? null,
+    image: t.spec.spec.image?.default ?? null,
+    activeNode: s.status === 'stopped' ? null : 'k8s-main-01',
+    ports,
+    dnsName: s.dnsName ?? null,
+    dnsPublic: false,
+    dns: s.dnsName
+      ? { hostname: `${s.dnsName}.play.andefy.test`, address: `${s.dnsName}.play.andefy.test`, records: [{ scope: 'internal', kind: 'A', name: `${s.dnsName}.play.andefy.test`, value: s.ip, ttl: 60 }] }
+      : null,
+    createdAt: iso(12 * DAY),
+    updatedAt: iso(HOUR),
+    myPermissions: SERVER_PERMS,
+    canManageAccess: true
+  };
+}
+
+function power(s: MockServer, action: string): void {
+  const isMc = s.templateSlug.includes('minecraft');
+  if (action === 'start' || action === 'restart') {
+    if (action === 'restart') emit(s, lines(PAPER_STOP));
+    s.status = 'starting';
+    s.statusMessage = 'Pulling image and starting the container';
+    setTimeout(() => {
+      s.status = 'running';
+      s.statusMessage = null;
+      s.startedAt = Date.now();
+      emit(s, lines(isMc ? PAPER_BOOT : SDTD_BOOT));
+    }, 4000);
+  } else if (action === 'stop' || action === 'kill') {
+    s.status = 'stopping';
+    if (isMc && action === 'stop') emit(s, ['stop', ...lines(PAPER_STOP)]);
+    setTimeout(() => {
+      s.status = 'stopped';
+      s.startedAt = null;
+      for (const ws of s.sockets) ws.send('[halcyon] log stream ended.\n');
+    }, action === 'kill' ? 500 : 2500);
+  }
+}
+
+// Running servers chatter a little.
+setInterval(() => {
+  for (const s of servers) {
+    if (s.status !== 'running' || Math.random() < 0.6) continue;
+    const msg = s.templateSlug.includes('7dtd')
+      ? `${new Date().toISOString().slice(0, 19)} ${(Math.random() * 9000).toFixed(3)} INF Time: ${Math.floor(Math.random() * 90)}m FPS: ${(28 + Math.random() * 4).toFixed(2)} Heap: ${(2100 + Math.random() * 300).toFixed(1)}MB Ply: 2 Zom: ${Math.floor(Math.random() * 40)}`
+      : `[${now()} INFO]: ${['Steve joined the game', 'Steve has made the advancement [Stone Age]', 'Alex left the game', 'Can\'t keep up! Is the server overloaded? Running 2154ms or 43 ticks behind'][Math.floor(Math.random() * 4)]}`;
+    emit(s, [msg]);
+  }
+}, 5000);
+
+// ---------------------------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------------------------
+const r = new MockRouter();
+authRoutes(r);
+
+r.get('/api/v1/access', () => ({ userId: 'dev-alex', groupIds: [], groupNames: ['halcyon-admins'], roleNames: ['admin'], permissions: ['*'], isAdmin: true }));
+r.get('/api/v1/dns', () => ({ enabled: true, zone: 'play.andefy.test', internal: true, public: false }));
+r.get('/api/v1/dns/check', () => ({ available: true }));
+r.get('/api/v1/rbac/synced-groups', () => [{ id: 'g1', authentikGroupName: 'friends', displayName: 'Friends', syncedAt: iso(HOUR) }]);
+r.get('/api/v1/rbac/users', () => [{ id: 'dev-alex', username: 'alex', displayName: 'Alex' }, { id: 'u2', username: 'sam', displayName: 'Sam' }]);
+
+r.get('/api/v1/nodes', () => ({
+  clusterConnected: true,
+  nodes: [
+    { name: 'k8s-main-01', ready: true, roles: ['control-plane'], labels: { 'kubernetes.io/hostname': 'k8s-main-01' }, cpuCapacity: '8', memoryCapacity: '32779320Ki', kubeletVersion: 'v1.36.5', osImage: 'Talos (v1.12.0)' },
+    { name: 'k8s-game-01', ready: true, roles: ['worker'], labels: { 'halcyon.io/game': 'true' }, cpuCapacity: '16', memoryCapacity: '65842188Ki', kubeletVersion: 'v1.36.5', osImage: 'Talos (v1.12.0)' },
+    { name: 'k8s-game-02', ready: false, roles: [], labels: {}, cpuCapacity: '12', memoryCapacity: '49283072Ki', kubeletVersion: 'v1.36.4', osImage: 'Talos (v1.12.0)' }
+  ]
+}));
+
+r.get('/api/v1/templates', () => (templates = loadTemplates()));
+r.post('/api/v1/templates', () => templates[0]);
+r.post('/api/v1/templates/import/pterodactyl', () => templates[0]);
+r.delete('/api/v1/templates/:id', ({ params }) => {
+  templates = templates.filter((t) => t.id !== params.id);
+});
+
+r.get('/api/v1/servers', () => servers.map(toDto));
+r.post('/api/v1/servers', ({ body }) => {
+  const t = templates.find((x) => x.id === body?.templateId || x.slug === body?.templateSlug) ?? templates[0]!;
+  const s = mk(crypto.randomUUID(), String(body?.name ?? 'New server'), t.slug, 'starting', { log: [] });
+  servers.push(s);
+  power(s, 'start');
+  return toDto(s);
+});
+r.get('/api/v1/servers/:id', ({ params }) => toDto(find(params.id!)));
+r.patch('/api/v1/servers/:id', ({ params, body }) => {
+  const s = find(params.id!);
+  if (body?.name) s.name = body.name;
+  if ('dnsName' in (body ?? {})) s.dnsName = body.dnsName;
+  return toDto(s);
+});
+r.delete('/api/v1/servers/:id', ({ params }) => {
+  servers.splice(servers.indexOf(find(params.id!)), 1);
+});
+r.post('/api/v1/servers/:id/power', ({ params, body }) => {
+  const s = find(params.id!);
+  power(s, String(body?.action ?? 'start'));
+  return toDto(s);
+});
+r.post('/api/v1/servers/:id/reinstall', ({ params }) => toDto(find(params.id!)));
+r.get('/api/v1/servers/:id/stats', ({ params }) => {
+  const s = find(params.id!);
+  if (s.status !== 'running') return { available: false, message: 'Server is not running', restartCount: 0 };
+  return {
+    available: true,
+    cpuMillicores: Math.round(300 + Math.random() * 900),
+    memoryBytes: Math.round((1.05 + Math.random() * 0.2) * 1024 ** 3),
+    restartCount: s.id.endsWith('2') ? 1 : 0,
+    startedAt: new Date(s.startedAt ?? Date.now()).toISOString()
+  };
+});
+r.get('/api/v1/servers/:id/yaml', ({ params }) => ({
+  yaml: `apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: halcyon-${find(params.id!).slug}\n  namespace: halcyon-games\nspec:\n  replicas: 1\n`
+}));
+r.get('/api/v1/servers/:id/permissions', () => []);
+r.get('/api/v1/servers/:id/share-targets', () => ({ users: [{ id: 'u2', username: 'sam', displayName: 'Sam' }], groups: [] }));
+r.get('/api/v1/servers/:id/backups', ({ params }) => [
+  { id: 'b1', serverId: params.id, name: 'before-1.21.11', backend: 'longhorn', snapshotName: 'snap-1', sizeBytes: 1.8 * 1024 ** 3, status: 'ready', createdAt: iso(3 * DAY) }
+]);
+r.post('/api/v1/servers/:id/backups', ({ params, body }) => ({ id: crypto.randomUUID(), serverId: params.id, name: body?.name ?? 'manual', backend: 'longhorn', status: 'creating', createdAt: iso() }));
+r.get('/api/v1/servers/:id/schedules', ({ params }) => [
+  { id: 'sc1', serverId: params.id, name: 'Nightly restart', cronExpr: '0 4 * * *', action: 'restart', payload: {}, enabled: true, lastRunAt: iso(6 * HOUR), createdAt: iso(10 * DAY) }
+]);
+r.get('/api/v1/servers/:id/mods', () => [
+  { name: 'LuckPerms-Bukkit-5.4.150.jar', path: 'plugins/LuckPerms-Bukkit-5.4.150.jar', size: 1_420_331, modified: iso(5 * DAY) }
+]);
+r.get('/api/v1/servers/:id/audit-logs', ({ params }) => [
+  { id: 'a1', actorUsername: 'alex', action: 'server.power.start', targetType: 'server', targetId: params.id, metadata: {}, createdAt: iso(25 * MIN) }
+]);
+r.get('/api/v1/servers/:id/files', ({ query }) => {
+  const p = query.get('path') ?? '';
+  if (p.endsWith('.properties') || p.endsWith('.txt') || p.endsWith('.yml')) return { path: p, content: 'motd=A Halcyon server\nmax-players=20\n' };
+  return {
+    path: p,
+    entries: [
+      { name: 'plugins', path: 'plugins', isDir: true, size: 0, modified: iso(DAY) },
+      { name: 'world', path: 'world', isDir: true, size: 0, modified: iso(HOUR) },
+      { name: 'server.properties', path: 'server.properties', isDir: false, size: 1520, modified: iso(DAY) },
+      { name: 'server.jar', path: 'server.jar', isDir: false, size: 52_430_112, modified: iso(2 * DAY) }
+    ]
+  };
+});
+for (const verb of ['mkdir', 'rename', 'extract', 'compress']) r.post(`/api/v1/servers/:id/files/${verb}`, () => ({ ok: true }));
+r.put('/api/v1/servers/:id/files', () => ({ ok: true }));
+r.delete('/api/v1/servers/:id/files', () => undefined);
+r.post('/api/v1/servers/:id/config/apply', () => ({ updated: ['server.properties'] }));
+
+function consoleSocket(path: string, req: IncomingMessage, socket: Duplex): boolean {
+  const m = path.match(/^\/api\/v1\/servers\/([^/]+)\/console$/);
+  if (!m) return false;
+  const s = servers.find((x) => x.id === m[1]);
+  if (!s) {
+    socket.destroy();
+    return true;
+  }
+  const ws = acceptWebSocket(req, socket);
+  if (s.status === 'stopped' && !s.log.length) ws.send('[halcyon] console offline: server is stopped\n');
+  else ws.send(s.log.slice(-200).join('\n') + '\n');
+  if (s.status === 'stopped') ws.send('[halcyon] log stream ended.\n');
+  s.sockets.add(ws);
+  ws.onClose(() => s.sockets.delete(ws));
+  ws.onMessage((cmd) => {
+    const c = cmd.trim();
+    if (!c || s.status !== 'running') return;
+    emit(s, [c]);
+    if (c === 'list') emit(s, [`[${now()} INFO]: There are 1 of a max of 20 players online: Steve`]);
+    else if (c === 'stop') power(s, 'stop');
+    else emit(s, [`[${now()} INFO]: Unknown or incomplete command, see below for error`]);
+  });
+  return true;
+}
+
+export function mockApi() {
+  return mockPlugin('halcyon-mock', r, consoleSocket);
+}

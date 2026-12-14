@@ -1378,7 +1378,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "kronos-auth",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",

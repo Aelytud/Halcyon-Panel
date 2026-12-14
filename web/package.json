@@ -4,13 +4,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "dev:mock": "vite dev --mode mock",
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "lint:kronos": "kronos-lint src"
   },
   "dependencies": {
-    "@aelytud/kronos-ui": "https://github.com/Aelytud/KronosUI/releases/download/v0.4.0/aelytud-kronos-ui-0.4.0.tgz"
+    "@aelytud/kronos-ui": "https://github.com/Aelytud/KronosUI/releases/download/v0.5.0/aelytud-kronos-ui-0.5.0.tgz"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^3.0.8",

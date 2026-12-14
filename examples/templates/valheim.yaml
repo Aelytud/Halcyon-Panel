@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=../../docs/game-template.schema.json
+apiVersion: halcyon.io/v1alpha1
+kind: GameTemplate
+metadata:
+  id: valheim
+  name: Valheim
+  category: survival
+  source: native
+  description: Valheim dedicated server (lloesche/valheim-server) with automatic updates and world backups.
+spec:
+  runtime: k8s-pod
+  image:
+    default: ghcr.io/lloesche/valheim-server:latest
+    alternatives:
+      - lloesche/valheim-server:latest
+  startup:
+    command: "/usr/local/sbin/bootstrap"
+    stop:
+      method: signal
+      command: ""
+      timeoutSeconds: 60
+    doneMarker: "Game server connected"
+  ports:
+    - name: game
+      port: 2456
+      protocol: UDP
+      exposure: loadbalancer
+    - name: query
+      port: 2457
+      protocol: UDP
+      exposure: loadbalancer
+  storage:
+    sizeGi: 15
+    mountPath: /config
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "4Gi"
+    limits:
+      cpu: "4000m"
+      memory: "8Gi"
+  scheduling:
+    defaultMode: preferred
+    nodeSelectorLabels: {}
+  variables:
+    - key: SERVER_NAME
+      label: Server Name
+      description: Name shown in the server browser.
+      default: "Halcyon Valheim"
+      rules: "required|string"
+    - key: WORLD_NAME
+      label: World Name
+      description: Name of the world save; a new world is made if it does not exist.
+      default: "Dedicated"
+      rules: "required|string"
+    - key: SERVER_PASS
+      label: Password
+      description: Join password, at least 5 characters and not part of the server name.
+      default: "changeme"
+      rules: "required|string"
+    - key: SERVER_PUBLIC
+      label: List Publicly
+      description: Show the server in the public server browser.
+      default: "false"
+      rules: "required|string"
+  configFiles: []
+  query:
+    protocol: steam
+  mods:
+    providers: []

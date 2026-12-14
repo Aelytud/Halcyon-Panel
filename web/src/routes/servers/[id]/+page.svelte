@@ -40,9 +40,12 @@
   import ServerAddress from '$lib/components/ServerAddress.svelte';
   import type { DnsInfo } from '$lib/types/halcyon.js';
   import {
+    formatCores,
+    formatMemory,
     formatMi,
     formatUptime,
     isTransitioning,
+    parseCpuMillicores,
     parseMemoryBytes,
     primaryAddress,
     statsView,
@@ -214,6 +217,12 @@
   const running = $derived(server ? server.status !== 'stopped' : false);
   const stopping = $derived(server?.status === 'stopping');
   const live = $derived(server ? statsView(server, stats) : null);
+  /** "4000m" -> "4", "1500m" -> "1.5": people think in cores, not millicores. */
+  const cpuCores = $derived.by(() => {
+    const m = server ? parseCpuMillicores(server.resourceLimits.cpuLimit) : 0;
+    return m > 0 ? String(Math.round(m / 100) / 10) : '—';
+  });
+  const memLimit = $derived(server ? formatMi(parseMemoryBytes(server.resourceLimits.memoryLimit) / 1024 ** 2) : '—');
 
   async function reinstall(): Promise<void> {
     try {
@@ -230,7 +239,9 @@
   // --- Console --------------------------------------------------------------------------
   let lines = $state<string[]>([]);
   let partialLine = $state('');
-  const consoleLines = $derived(partialLine ? [...lines, partialLine] : lines);
+  /** Halcyon's own notices ("[halcyon] log stream ended.") render as a dim divider, not as game output. */
+  const notice = (l: string) => (l.startsWith('[halcyon] ') ? `\x1b[2m── ${l.slice(10).replace(/\.$/, '')} ──\x1b[0m` : l);
+  const consoleLines = $derived((partialLine ? [...lines, partialLine] : lines).map(notice));
   let history = $state<string[]>([]);
   let socket: WebSocket | null = null;
   let connected = $state(false);
@@ -239,8 +250,15 @@
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectAttempt = 0;
   let connectedTarget = '';
+  /** After a reconnect the server replays its recent log tail: the first chunk replaces what we show. */
+  let replaceOnNext = false;
 
   function appendChunk(chunk: string): void {
+    if (replaceOnNext) {
+      replaceOnNext = false;
+      lines = [];
+      lineBuffer = '';
+    }
     lineBuffer += chunk;
     const parts = lineBuffer.split('\n');
     lineBuffer = parts.pop() ?? '';
@@ -279,6 +297,7 @@
       lineBuffer = '';
       partialLine = '';
     }
+    replaceOnNext = !clearLines && lines.length > 0;
     connectedTarget = serverId;
     const ws = openConsole(serverId);
     ws.onopen = () => {
@@ -1034,14 +1053,6 @@
   <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={b.status === 'creating' || b.status === 'pending' || b.status === 'running'}>{b.status}</Status>
 {/snippet}
 
-{#snippet stat(label: string, value: string, sub?: string)}
-  <div class="sd-stat">
-    <span class="sd-stat-label">{label}</span>
-    <span class="sd-stat-value">{value}</span>
-    {#if sub}<span class="sd-stat-sub u-muted">{sub}</span>{/if}
-  </div>
-{/snippet}
-
 <div class="u-main-col">
   <header class="sd-head">
     <div class="sd-crumbs"><a href="/">Servers</a><span aria-hidden="true">/</span><span>{server?.name ?? serverId}</span></div>
@@ -1095,22 +1106,52 @@
           disabledText={!canConsoleRead ? 'Missing server.console.read permission' : !canConsole ? 'You can read but not send commands' : running ? 'Connecting…' : 'Server is offline'}
           onsubmit={send}
         />
-        <aside class="sd-side">
-          {@render stat('Address', address ?? '—')}
-          {@render stat('Uptime', stats?.startedAt ? formatUptime(stats.startedAt) : '—', stats?.restartCount ? `Restarted ${stats.restartCount}× by Kubernetes` : undefined)}
-          <div class="sd-stat">
-            <span class="sd-stat-label">CPU</span>
-            <span class="sd-stat-value">{live?.cpuPct != null ? `${live.cpuPct} %` : running ? '—' : 'Offline'}</span>
-            <span class="sd-stat-sub u-muted">of {server?.resourceLimits.cpuLimit ?? '—'} CPU{stats && !stats.available && stats.message ? ` · ${stats.message}` : ''}</span>
-            {#if cpuHistory.length > 1}<Sparkline data={cpuHistory} min={0} width={220} height={36} label="CPU over the last two minutes" />{/if}
-          </div>
-          <div class="sd-stat">
-            <span class="sd-stat-label">Memory</span>
-            <span class="sd-stat-value">{live?.memoryMi != null ? formatMi(live.memoryMi) : running ? '—' : 'Offline'}</span>
-            <span class="sd-stat-sub u-muted">of {live ? formatMi(live.memoryLimitMi) : server?.resourceLimits.memoryLimit}</span>
-            {#if memHistory.length > 1}<Sparkline data={memHistory} min={0} width={220} height={36} label="Memory over the last two minutes" />{/if}
-          </div>
-          {@render stat('Disk', server ? `${server.storageSizeGi} GiB` : '—', server ? `volume on ${server.storageClass}` : undefined)}
+        <aside class="sd-side" aria-label="Server overview">
+          <section class="sd-card sd-connect">
+            <span class="sd-k">Connect</span>
+            {#if address}
+              <CopyValue value={address} />
+            {:else}
+              <span class="sd-v-muted">{running ? 'Waiting for an address…' : 'Start the server to get an address'}</span>
+            {/if}
+            <dl class="sd-facts">
+              <div><dt>Status</dt><dd>{running && stats?.startedAt ? `Up ${formatUptime(stats.startedAt)}` : server?.status === 'starting' ? 'Starting…' : running ? 'Running' : 'Offline'}</dd></div>
+              <div><dt>Node</dt><dd>{server?.activeNode || server?.preferredNode || 'Any node'}</dd></div>
+              {#if stats?.restartCount}<div><dt>Restarts</dt><dd>{stats.restartCount}× by Kubernetes</dd></div>{/if}
+            </dl>
+          </section>
+
+          <section class="sd-card">
+            <div class="sd-meter-head">
+              <span class="sd-k">CPU</span>
+              <span class="sd-v">{live?.cpuPct != null ? `${live.cpuPct} %` : '—'}</span>
+            </div>
+            <div class="sd-bar" style:--pct="{Math.min(100, live?.cpuPct ?? 0)}%" data-hot={(live?.cpuPct ?? 0) >= 90 ? '' : undefined}></div>
+            <span class="sd-sub">of {cpuCores} {cpuCores === '1' ? 'core' : 'cores'}</span>
+            {#if running && cpuHistory.length > 1}<Sparkline data={cpuHistory} min={0} width={232} height={32} label="CPU over the last two minutes" />{/if}
+          </section>
+
+          <section class="sd-card">
+            <div class="sd-meter-head">
+              <span class="sd-k">Memory</span>
+              <span class="sd-v">{live?.memoryMi != null ? formatMi(live.memoryMi) : '—'}</span>
+            </div>
+            <div class="sd-bar" style:--pct="{Math.min(100, live?.memPct ?? 0)}%" data-hot={(live?.memPct ?? 0) >= 90 ? '' : undefined}></div>
+            <span class="sd-sub">of {memLimit}{live?.memPct != null ? ` · ${live.memPct} %` : ''}</span>
+            {#if running && memHistory.length > 1}<Sparkline data={memHistory} min={0} width={232} height={32} label="Memory over the last two minutes" />{/if}
+          </section>
+
+          <section class="sd-card">
+            <div class="sd-meter-head">
+              <span class="sd-k">Storage</span>
+              <span class="sd-v">{server ? `${server.storageSizeGi} GiB` : '—'}</span>
+            </div>
+            <span class="sd-sub">Volume on {server?.storageClass || 'the default class'}</span>
+          </section>
+
+          {#if running && stats && !stats.available && stats.message}
+            <p class="sd-note">{stats.message}</p>
+          {/if}
         </aside>
       </div>
     {:else if tab === 'files'}
@@ -1297,7 +1338,7 @@
               { label: 'Runtime', value: server.runtime, mono: true },
               { label: 'Namespace', value: server.k8sNamespace, mono: true },
               { label: 'Volume', value: `${server.storageSizeGi} GiB on ${server.storageClass}` },
-              { label: 'Limits', value: `${server.resourceLimits.cpuLimit} CPU, ${server.resourceLimits.memoryLimit} memory`, mono: true },
+              { label: 'Limits', value: `${formatCores(server.resourceLimits.cpuLimit)}, ${formatMemory(server.resourceLimits.memoryLimit)} memory` },
               { label: 'Created', value: new Date(server.createdAt).toLocaleString() }
             ]}
           />
@@ -1522,15 +1563,25 @@
   .sd-body { flex: 1; min-height: 0; padding: var(--space-4) var(--space-6) var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); }
   .sd-body:has(> .sd-console) { overflow: hidden; }
   /* The console takes all the height left on the page, so there is no empty band under it. */
-  .sd-console { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1fr) 260px; grid-template-rows: minmax(0, 1fr); gap: var(--space-4); align-items: stretch; }
+  .sd-console { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1fr) 264px; grid-template-rows: minmax(0, 1fr); gap: var(--space-4); align-items: stretch; }
   .sd-console > :global(:first-child) { min-height: 0; height: 100%; }
-  .sd-side { align-self: start; }
-  .sd-side { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-100); }
-  .sd-stat { display: flex; flex-direction: column; gap: 2px; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); }
-  .sd-stat:last-child { border-bottom: 0; }
-  .sd-stat-label { font-size: 12px; color: var(--ink-muted); }
-  .sd-stat-value { font-family: var(--font-figure); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .sd-stat-sub { font-size: 12px; }
+  .sd-side { align-self: start; display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+  .sd-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); min-width: 0; }
+  .sd-card :global(.u-sparkline), .sd-card :global(svg) { max-width: 100%; margin-top: 4px; }
+  .sd-k { font-size: 12px; font-weight: 500; color: var(--ink-muted); }
+  .sd-v { font-family: var(--font-figure); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .sd-v-muted { font-size: 13px; color: var(--ink-muted); }
+  .sd-sub { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+  .sd-meter-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .sd-bar { position: relative; height: 6px; border-radius: 999px; background: var(--bg-300); overflow: hidden; }
+  .sd-bar::after { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--pct, 0%); border-radius: inherit; background: var(--accent); transition: width 600ms ease; }
+  .sd-bar[data-hot]::after { background: var(--danger); }
+  .sd-connect :global(.u-copy-value) { font-family: var(--font-mono); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sd-facts { display: grid; gap: 4px; margin: 6px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
+  .sd-facts div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .sd-facts dt { color: var(--ink-muted); }
+  .sd-facts dd { margin: 0; color: var(--ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sd-note { margin: 0; font-size: 12px; color: var(--ink-muted); }
   .sd-startup { display: flex; flex-direction: column; gap: var(--space-4); max-width: 960px; }
   .sd-cmd { margin: 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--bg-200); white-space: pre-wrap; word-break: break-all; font-size: 13px; }
   .sd-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }

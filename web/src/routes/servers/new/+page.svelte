@@ -94,11 +94,37 @@
 
   const shownTemplates = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    return templates.filter((t) => !q || [t.name, t.category, t.spec.metadata.description].some((s) => s.toLowerCase().includes(q)));
+    return templates.filter(
+      (t) =>
+        // Halcyon runs game servers in pods; VM templates from old builds are not offered.
+        (t.spec.spec.runtime ?? 'k8s-pod') === 'k8s-pod' &&
+        (!q || [t.name, t.category, t.spec.metadata.description].some((s) => s.toLowerCase().includes(q)))
+    );
+  });
+
+  /** Editions of one game share a tile (20 Minecraft server jars would otherwise flood the grid). */
+  const MINECRAFT = /minecraft|paper|purpur|fabric|forge|spigot|bukkit|velocity|bungee|waterfall|folia|quilt/i;
+  const familyOf = (t: TemplateRecord) => (MINECRAFT.test(t.slug) || MINECRAFT.test(t.name) ? 'minecraft' : t.slug);
+  const FAMILY_NAMES: Record<string, string> = { minecraft: 'Minecraft' };
+  /** "Minecraft (Paper)" -> "Paper", "Minecraft: Java Edition" -> "Java Edition". */
+  const editionName = (t: TemplateRecord) => t.name.replace(/^minecraft\s*[:(-]?\s*/i, '').replace(/\)$/, '').trim() || t.name;
+
+  const families = $derived.by(() => {
+    const map = new Map<string, TemplateRecord[]>();
+    for (const t of shownTemplates) {
+      const key = familyOf(t);
+      map.set(key, [...(map.get(key) ?? []), t]);
+    }
+    return [...map].map(([key, items]) => ({ key, items, name: items.length > 1 ? (FAMILY_NAMES[key] ?? items[0]!.name) : items[0]!.name }));
   });
 
   let chosen = $state<string | null>(null);
   const chosenTpl = $derived(templates.find((t) => t.slug === chosen) ?? null);
+  const chosenFamily = $derived(chosenTpl ? families.find((f) => f.key === familyOf(chosenTpl)) ?? null : null);
+
+  function chooseFamily(f: { items: TemplateRecord[] }): void {
+    if (!f.items.some((t) => t.slug === chosen)) chosen = f.items[0]!.slug;
+  }
 
   function pick(t: TemplateRecord): void {
     void goto(`/servers/new?template=${encodeURIComponent(t.slug)}`);
@@ -407,7 +433,7 @@
 </script>
 
 {#snippet cover(t: TemplateRecord, big = false)}
-  <span class="nw-cover" class:is-big={big}><GameArt scene={gameOf(t.slug).scene} art={gameOf(t.slug).art} seed={t.slug} large={big} /></span>
+  <span class="nw-cover" class:is-big={big}><GameArt scene={gameOf(t.slug).scene} art={gameOf(t.slug).art} steam={gameOf(t.slug).steam} seed={t.slug} large={big} /></span>
 {/snippet}
 
 <div class="u-main-col">
@@ -435,18 +461,35 @@
             <p class="nw-none">{templates.length ? `No game matches “${query}”. Check the spelling, or import an egg.` : 'Halcyon knows no games yet. Import a Pterodactyl egg to add one.'}</p>
           {:else}
             <div class="nw-grid" role="group" aria-label="Game">
-              {#each shownTemplates as t, i (t.id)}
-                <button type="button" style:--i={i} aria-pressed={chosen === t.slug} class="nw-opt" class:is-on={chosen === t.slug} onclick={() => (chosen = t.slug)} ondblclick={() => pick(t)}>
+              {#each families as f, i (f.key)}
+                {@const t = f.items[0]!}
+                {@const on = chosenFamily?.key === f.key}
+                <button type="button" style:--i={i} aria-pressed={on} class="nw-opt" class:is-on={on} onclick={() => chooseFamily(f)} ondblclick={() => f.items.length === 1 && pick(t)}>
                   {@render cover(t)}
                   <span class="nw-opt-text">
-                    <strong>{t.name}</strong>
-                    <span>{t.category} · {formatMi(parseMemoryBytes(t.spec.spec.resources.limits.memory) / 1024 ** 2)} · port {t.spec.spec.ports.map((p) => p.port).join(', ')}</span>
+                    <strong>{f.name}</strong>
+                    {#if f.items.length > 1}
+                      <span>{f.items.length} editions · {f.items.map(editionName).slice(0, 3).join(', ')}{f.items.length > 3 ? ', …' : ''}</span>
+                    {:else}
+                      <span>{t.category} · {formatMi(parseMemoryBytes(t.spec.spec.resources.limits.memory) / 1024 ** 2)} · port {t.spec.spec.ports.map((p) => p.port).join(', ')}</span>
+                    {/if}
                   </span>
-                  {#if t.source && t.source !== 'native'}<span class="nw-tag">{t.source}</span>{/if}
+                  {#if f.items.length === 1 && t.source && t.source !== 'native'}<span class="nw-tag">{t.source}</span>{/if}
                   <span class="nw-radio" aria-hidden="true"></span>
                 </button>
               {/each}
             </div>
+            {#if chosenFamily && chosenFamily.items.length > 1}
+              <div class="nw-editions" role="radiogroup" aria-label="{chosenFamily.name} edition">
+                <span class="nw-editions-label">Edition</span>
+                {#each chosenFamily.items as e (e.id)}
+                  <button type="button" role="radio" aria-checked={chosen === e.slug} class="nw-edition" class:is-on={chosen === e.slug} onclick={() => (chosen = e.slug)} ondblclick={() => pick(e)}>
+                    <strong>{editionName(e)}</strong>
+                    <span>{e.spec.metadata.description}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
           {/if}
           <footer class="u-flow-foot">
             <Button variant="ghost" href="/">Cancel</Button>
@@ -614,6 +657,14 @@
   .nw-help em { font-style: normal; color: var(--ink); }
 
   .nw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .nw-editions { display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
+  .nw-editions-label { padding: 0 4px 4px; font-size: 12px; font-weight: 500; color: var(--ink-muted); }
+  .nw-edition { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: baseline; gap: 12px; padding: 8px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+  .nw-edition strong { font-size: 14px; font-weight: 600; }
+  .nw-edition span { font-size: 13px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nw-edition:hover { background: var(--hover); }
+  .nw-edition.is-on { background: var(--bg-300); box-shadow: inset 2px 0 0 var(--accent); }
+  .nw-edition:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .nw-opt { position: relative; display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: 8px 12px 8px 8px; border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: box-shadow 120ms ease, background-color 120ms ease; }
   .nw-opt:hover { background: var(--bg-200); }
   .nw-opt.is-on { box-shadow: inset 0 0 0 2px var(--ink); }
