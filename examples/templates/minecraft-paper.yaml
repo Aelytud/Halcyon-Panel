@@ -87,14 +87,14 @@ spec:
       if [ ! -f "${JAR}" ]; then
         VER="${MINECRAFT_VERSION:-latest}"
         if [ "${VER}" = "latest" ] || [ -z "${VER}" ]; then
-          VER="$(curl -fsSL https://api.papermc.io/v2/projects/paper | jq -r '.versions[-1]')"
+          VER="$(curl -fsSL -H 'User-Agent: Halcyon/0.3' https://fill.papermc.io/v3/projects/paper | grep -oE '"1\.21(\.[0-9]+)?"' | head -n 1 | tr -d '"')"
         fi
-        BUILD="$(curl -fsSL "https://api.papermc.io/v2/projects/paper/versions/${VER}/builds" | jq -r '.builds | map(select(.channel == "default")) | .[-1].build // .builds[-1].build')"
-        if [ -z "${BUILD}" ] || [ "${BUILD}" = "null" ]; then
+        URL="$(curl -fsSL -H 'User-Agent: Halcyon/0.3' "https://fill.papermc.io/v3/projects/paper/versions/${VER}/builds/latest" | grep -oE 'https://fill-data\.papermc\.io/v1/objects/[^"]+\.jar' | head -n 1)"
+        if [ -z "${URL}" ]; then
           echo "Failed to resolve PaperMC build for version ${VER}" >&2
           exit 1
         fi
-        curl -fsSL -o "${JAR}" "https://api.papermc.io/v2/projects/paper/versions/${VER}/builds/${BUILD}/downloads/paper-${VER}-${BUILD}.jar"
+        curl -fsSL -H 'User-Agent: Halcyon/0.3' -o "${JAR}" "${URL}"
       fi
   query:
     protocol: minecraft
