@@ -8,6 +8,7 @@ export interface Access {
   roleNames: string[];
   permissions: string[];
   isAdmin: boolean;
+  hasServerGrants?: boolean;
 }
 
 export interface ServerPort {
@@ -47,14 +48,54 @@ export interface Server {
   envVars: Record<string, string>;
   resourceLimits: ResourceLimits;
   status:
-    "stopped" | "starting" | "running" | "degraded" | "failed" | "unknown";
+    "stopped" | "starting" | "stopping" | "running" | "degraded" | "failed" | "unknown";
   statusMessage?: string | null;
   image?: string | null;
   activeNode?: string | null;
   ports: ServerPort[];
+  /** Name under the DNS zone: `survival` → `survival.play.example.com`. */
+  dnsName?: string | null;
+  /** Also published on the internet (Cloudflare). */
+  dnsPublic?: boolean;
+  dnsSrvService?: string | null;
+  dnsSrvPort?: string | null;
+  /** Only on single-server responses: the name and its records. */
+  dns?: ServerDns | null;
   createdAt: string;
   updatedAt: string;
   clusterWarning?: string | null;
+  myPermissions?: string[];
+  canManageAccess?: boolean;
+}
+
+export interface DnsRecord {
+  scope: "internal" | "public";
+  kind: "A" | "CNAME" | "SRV";
+  name: string;
+  /** null while the LoadBalancer IP is not assigned yet. */
+  value: string | null;
+  ttl: number;
+}
+
+export interface ServerDns {
+  hostname: string;
+  /** What players type (hostname, or hostname:port without SRV). */
+  address: string;
+  records: DnsRecord[];
+  problem?: string;
+}
+
+/** `GET /dns`: what the panel offers. */
+export interface DnsInfo {
+  enabled: boolean;
+  zone: string;
+  internal: boolean;
+  public: boolean;
+}
+
+export interface DnsNameCheck {
+  available: boolean;
+  reason?: string;
 }
 
 export interface ServerStats {
@@ -138,12 +179,14 @@ export interface GameTemplateSpec {
     image: { default: string; alternatives: string[] };
     startup: { command: string };
     ports: TemplatePort[];
-    storage: { storageClass: string; sizeGi: number; mountPath: string };
+    storage: { storageClass?: string | null; sizeGi: number; mountPath: string };
     resources: {
       requests: { cpu: string; memory: string };
       limits: { cpu: string; memory: string };
     };
     variables: TemplateVariable[];
+    /** SRV lookup the game client does, e.g. Minecraft `_minecraft._tcp`. */
+    dns?: { srv?: { service: string; port: string } | null };
   };
 }
 
@@ -216,8 +259,10 @@ export function statusTone(status: string): Tone | undefined {
   switch (status.toLowerCase()) {
     case "running":
     case "ready":
+    case "completed":
       return "success";
     case "starting":
+    case "stopping":
       return "info";
     case "degraded":
       return "warning";
@@ -230,6 +275,7 @@ export function statusTone(status: string): Tone | undefined {
 }
 
 export function primaryAddress(srv: Server): string | null {
+  if (srv.dns?.address && !srv.dns.problem) return srv.dns.address;
   const pub = srv.ports.find((p) => p.exposure !== "internal") ?? srv.ports[0];
   if (!pub) return null;
   return pub.externalIp ? `${pub.externalIp}:${pub.externalPort || pub.port}` : null;
@@ -264,8 +310,8 @@ export interface StatsView {
 }
 
 export function statsView(srv: Server, stats: ServerStats | null): StatsView {
-  const cpuLimitM = parseCpu(srv.resourceLimits.cpuLimit);
-  const memLimitB = parseMem(srv.resourceLimits.memoryLimit);
+  const cpuLimitM = parseCpuMillicores(srv.resourceLimits.cpuLimit);
+  const memLimitB = parseMemoryBytes(srv.resourceLimits.memoryLimit);
   const live = Boolean(stats?.available);
   const cpu = live && stats?.cpuMillicores != null && cpuLimitM > 0 ? Math.round((stats.cpuMillicores / cpuLimitM) * 100) : null;
   const memB = live && stats?.memoryBytes != null ? stats.memoryBytes : null;
@@ -277,18 +323,37 @@ export function statsView(srv: Server, stats: ServerStats | null): StatsView {
   };
 }
 
-function parseCpu(q: string): number {
-  const s = q.trim();
+export function parseCpuMillicores(qty: string): number {
+  const s = qty.trim();
+  if (!s) return 0;
+  if (s.endsWith("m")) {
+    const n = Number.parseFloat(s.slice(0, -1));
+    return Number.isFinite(n) ? n : 0;
+  }
   const n = Number.parseFloat(s);
-  if (!Number.isFinite(n)) return 0;
-  return s.endsWith("m") ? n : n * 1000;
+  return Number.isFinite(n) ? n * 1000 : 0;
 }
 
-function parseMem(q: string): number {
-  const m = q.trim().match(/^([0-9.]+)\s*([A-Za-z]*)$/);
+export function parseMemoryBytes(qty: string): number {
+  const s = qty.trim();
+  if (!s) return 0;
+  const m = s.match(/^([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]*)$/);
   if (!m) return 0;
-  const mult: Record<string, number> = { "": 1, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4, K: 1e3, M: 1e6, G: 1e9, T: 1e12 };
-  return Number.parseFloat(m[1]!) * (mult[m[2]!] ?? 1);
+  const n = Number.parseFloat(m[1]!);
+  if (!Number.isFinite(n)) return 0;
+  const mult: Record<string, number> = {
+    "": 1,
+    Ki: 1024,
+    Mi: 1024 ** 2,
+    Gi: 1024 ** 3,
+    Ti: 1024 ** 4,
+    Pi: 1024 ** 5,
+    K: 1000,
+    M: 1000 ** 2,
+    G: 1000 ** 3,
+    T: 1000 ** 4,
+  };
+  return n * (mult[m[2]!] ?? 1);
 }
 
 export function templateColor(slugOrCategory: string): SemanticColor {

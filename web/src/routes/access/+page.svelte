@@ -1,7 +1,7 @@
 <script lang="ts">
   import { AccessManager, PageHeader } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import { session } from '$lib/state/session.svelte.js';
+  import { canManageAccess } from '$lib/state/session.svelte.js';
 </script>
 
 <div class="u-main-col">
@@ -12,6 +12,6 @@
   />
 
   <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8)">
-    <AccessManager {api} canManage={session.canManageAccess} />
+    <AccessManager {api} canManage={canManageAccess()} />
   </div>
 </div>

@@ -97,9 +97,11 @@ pub async fn list_templates(
     if !principal.has_global_permission("server.view")
         && !principal.has_global_permission("server.create")
         && !principal.has_global_permission("template.manage")
+        && !principal.has_global_permission("egg.import")
     {
         return Err(AppError::Forbidden(
-            "missing permission server.view, server.create, or template.manage".to_string(),
+            "missing permission server.view, server.create, template.manage, or egg.import"
+                .to_string(),
         ));
     }
     let rows = sqlx::query(

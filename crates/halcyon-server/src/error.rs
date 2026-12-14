@@ -17,8 +17,12 @@ pub enum AppError {
     NotFound(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("{1}")]
+    ConflictField(&'static str, String),
     #[error("{0}")]
     BadRequest(String),
+    #[error("{1}")]
+    BadRequestField(&'static str, String),
     #[error("{0}")]
     PayloadTooLarge(String),
     #[error("{0}")]
@@ -92,7 +96,9 @@ impl From<AppError> for ApiError {
             AppError::Forbidden(d) => ApiError::forbidden(d),
             AppError::NotFound(d) => ApiError::not_found(d),
             AppError::Conflict(d) => ApiError::conflict(d),
+            AppError::ConflictField(field, d) => ApiError::conflict(d.clone()).field(field, d),
             AppError::BadRequest(d) => ApiError::bad_request(d),
+            AppError::BadRequestField(field, d) => ApiError::bad_request(d.clone()).field(field, d),
             AppError::PayloadTooLarge(d) => {
                 ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large").detail(d)
             }
@@ -115,5 +121,32 @@ fn anyhow_msg(msg: String) -> std::io::Error {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         ApiError::from(self).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn field_errors_render_problem_json_with_errors_array() {
+        let resp =
+            AppError::BadRequestField("name", "must not be empty".to_string()).into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .expect("body");
+        let v: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(v["errors"][0]["field"], "name");
+        assert_eq!(v["errors"][0]["message"], "must not be empty");
+
+        let resp2 = AppError::ConflictField("dnsName", "already taken".to_string()).into_response();
+        assert_eq!(resp2.status(), StatusCode::CONFLICT);
+        let body2 = axum::body::to_bytes(resp2.into_body(), 1 << 16)
+            .await
+            .expect("body");
+        let v2: serde_json::Value = serde_json::from_slice(&body2).expect("json");
+        assert_eq!(v2["errors"][0]["field"], "dnsName");
+        assert_eq!(v2["errors"][0]["message"], "already taken");
     }
 }

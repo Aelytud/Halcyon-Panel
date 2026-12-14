@@ -1,15 +1,19 @@
 pub mod config;
 pub mod config_patch;
 pub mod cron;
+pub mod dns;
 pub mod models;
 pub mod pterodactyl;
 pub mod quantity;
 pub mod rbac;
 pub mod template;
 
-pub use config::{Config, KubernetesConfig, LimitsConfig, TemplatesConfig};
+pub use config::{
+    Config, DEFAULT_BODY_LIMIT_BYTES, KubernetesConfig, LimitsConfig, TemplatesConfig,
+};
 pub use config_patch::{apply_config_patch, build_template_vars, substitute_placeholders};
 pub use cron::CronSchedule;
+pub use dns::{DnsConfig, PublicDnsConfig, ServerDns};
 pub use models::*;
 pub use pterodactyl::*;
 pub use quantity::{

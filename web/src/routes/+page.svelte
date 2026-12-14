@@ -23,7 +23,7 @@
   import GameArt from '$lib/components/GameArt.svelte';
   import { gameOf } from '$lib/games.js';
   import { api } from '$lib/api/client.js';
-  import { session } from '$lib/state/session.svelte.js';
+  import { hasPerm, syncServerAlerts } from '$lib/state/session.svelte.js';
   import {
     formatMi,
     formatUptime,
@@ -45,13 +45,16 @@
   let filters = $state<ActiveFilter[]>([]);
   let killTarget = $state<Server | null>(null);
 
-  const canCreate = $derived(session.can('server.create'));
-  const canPower = $derived(session.can('server.power'));
+  const canCreate = $derived(hasPerm('server.create'));
+  function canPowerServer(srv: Server): boolean {
+    return srv.myPermissions ? srv.myPermissions.includes('server.power') : hasPerm('server.power');
+  }
 
   async function loadServers(): Promise<void> {
     error = null;
     try {
       servers = await api.get<Server[]>('/servers');
+      syncServerAlerts(servers);
     } catch (err) {
       error = errorMessage(err);
     } finally {
@@ -60,7 +63,7 @@
   }
 
   async function loadStats(): Promise<void> {
-    const live = servers.filter((s) => s.status !== 'stopped');
+    const live = servers.filter((s) => s.status !== 'stopped' && s.status !== 'stopping');
     const results = await Promise.allSettled(live.map((s) => api.get<ServerStats>(`/servers/${s.id}/stats`)));
     const next: Record<string, ServerStats> = {};
     results.forEach((r, i) => r.status === 'fulfilled' && (next[live[i]!.id] = r.value));
@@ -76,7 +79,7 @@
   const nodes = $derived([...new Set(servers.map((s) => s.activeNode || s.preferredNode).filter((n): n is string => Boolean(n)))]);
   const templates = $derived([...new Set(servers.map((s) => s.templateSlug))]);
   const fields = $derived([
-    { key: 'status', label: 'Status', options: ['running', 'starting', 'stopped', 'degraded', 'failed'].map((v) => ({ value: v, label: v })) },
+    { key: 'status', label: 'Status', options: ['running', 'starting', 'stopping', 'stopped', 'degraded', 'failed'].map((v) => ({ value: v, label: v })) },
     { key: 'templateSlug', label: 'Template', options: templates.map((v) => ({ value: v, label: v })) },
     { key: 'node', label: 'Node', options: nodes.map((v) => ({ value: v, label: v })) },
     { key: 'ownerName', label: 'Owner' }
@@ -91,7 +94,6 @@
     )
   );
 
-  const online = $derived(servers.filter((s) => s.status === 'running').length);
   const problems = $derived(servers.filter((s) => s.status === 'failed' || s.status === 'degraded').length);
 
   async function power(srv: Server, action: Power): Promise<void> {
@@ -107,16 +109,18 @@
   }
 
   function menuFor(srv: Server): MenuItem[] {
-    const running = srv.status !== 'stopped';
+    const active = srv.status !== 'stopped';
+    const stopping = srv.status === 'stopping';
+    const allowPower = canPowerServer(srv);
     return [
       { label: 'Open console', onSelect: () => void goto(`/servers/${srv.id}`) },
       { label: 'Files', onSelect: () => void goto(`/servers/${srv.id}?tab=files`) },
       { label: 'Startup', onSelect: () => void goto(`/servers/${srv.id}?tab=startup`) },
       { separator: true },
-      { label: 'Start', disabled: !canPower || running, onSelect: () => void power(srv, 'start') },
-      { label: 'Restart', disabled: !canPower || !running, onSelect: () => void power(srv, 'restart') },
-      { label: 'Stop', disabled: !canPower || !running, onSelect: () => void power(srv, 'stop') },
-      { label: 'Kill', danger: true, disabled: !canPower || !running, onSelect: () => (killTarget = srv) }
+      { label: 'Start', disabled: !allowPower || active, onSelect: () => void power(srv, 'start') },
+      { label: 'Restart', disabled: !allowPower || !active || stopping, onSelect: () => void power(srv, 'restart') },
+      { label: 'Stop', disabled: !allowPower || !active || stopping, onSelect: () => void power(srv, 'stop') },
+      { label: 'Kill', danger: true, disabled: !allowPower || !active, onSelect: () => (killTarget = srv) }
     ];
   }
 
@@ -135,17 +139,10 @@
       .filter((s) => s.status === 'running' || s.status === 'degraded')
       .sort((a, b) => busy(b) - busy(a))[0] ?? servers[0] ?? null
   );
-  /** What the servers may use together: their limits, not what they use right now. */
-  const allocated = $derived.by(() => {
-    const cores = servers.reduce((n, s) => n + (s.resourceLimits.cpuLimit.endsWith('m') ? parseFloat(s.resourceLimits.cpuLimit) / 1000 : parseFloat(s.resourceLimits.cpuLimit) || 0), 0);
-    const disk = servers.reduce((n, s) => n + s.storageSizeGi, 0);
-    return { cores: Math.round(cores * 10) / 10, disk };
-  });
-  const troubled = $derived(servers.filter((s) => s.status === 'failed' || s.status === 'degraded'));
   const sorted = $derived(
     filtered.slice().sort((a, b) => Number(b.status !== 'stopped') - Number(a.status !== 'stopped') || busy(b) - busy(a) || a.name.localeCompare(b.name))
   );
-  const words: Record<string, string> = { running: 'Online', starting: 'Starting', stopped: 'Asleep', degraded: 'Struggling', failed: 'Down', unknown: 'Unknown' };
+  const words: Record<string, string> = { running: 'Online', starting: 'Starting', stopping: 'Stopping', stopped: 'Asleep', degraded: 'Unhealthy', failed: 'Down', unknown: 'Unknown' };
 
   /** "3.2 / 6 GiB": one unit for both numbers keeps the bar label short. */
   function pair(usedMi: number, limitMi: number): string {
@@ -173,22 +170,25 @@
     {@const fv = sv(featured)}
     {@const faddr = primaryAddress(featured)}
     <section class="hl-hero" aria-label="Featured server">
-      <div class="hl-hero-art"><GameArt scene={fg.scene} seed={featured.id} dim={featured.status === 'stopped'} /></div>
+      <div class="hl-hero-art"><GameArt scene={fg.scene} art={fg.art} seed={featured.id} dim={featured.status === 'stopped'} large /></div>
       <div class="hl-hero-body">
-        <p class="hl-eyebrow">{featured.status === 'stopped' ? 'Asleep' : 'Online now'} · {fg.name}</p>
         <h1>{featured.name}</h1>
-        <div class="hl-hero-facts">
-          <span class="hl-pill" data-s={featured.status}><span class="hl-dot"></span>{words[featured.status]}</span>
-          {#if fst?.available && fst.startedAt}<span>up {formatUptime(fst.startedAt)}</span>{/if}
-        </div>
+        <p class="hl-hero-facts">
+          <span class="hl-state" data-s={featured.status}>{words[featured.status] ?? featured.status}</span>
+          <span>{fg.name}</span>
+          {#if fst?.startedAt}<span>up {formatUptime(fst.startedAt)}</span>{/if}
+        </p>
+        {#if featured.statusMessage && featured.status !== 'running' && featured.status !== 'stopped'}
+          <p class="hl-hero-note">{featured.statusMessage}</p>
+        {/if}
         {#if faddr}<div class="hl-hero-addr"><span>Join at</span><CopyValue value={faddr} label="Copy address" /></div>{/if}
         <div class="hl-hero-actions">
           <Button variant="primary" icon="terminal" href={`/servers/${featured.id}`}>Open console</Button>
-          {#if canPower}
+          {#if canPowerServer(featured)}
             {#if featured.status === 'stopped'}
               <Button icon="play" onclick={() => void power(featured, 'start')}>Wake it up</Button>
             {:else}
-              <Button variant="ghost" icon="refresh" onclick={() => void power(featured, 'restart')}>Restart</Button>
+              <Button variant="ghost" icon="refresh" disabled={featured.status === 'stopping'} onclick={() => void power(featured, 'restart')}>Restart</Button>
             {/if}
           {/if}
         </div>
@@ -202,21 +202,6 @@
       {/if}
     </section>
 
-    <div class="hl-strip">
-      <div><strong>{online}</strong><span>of {servers.length} online</span></div>
-      <div><strong>{allocated.cores}</strong><span>vCPU · {allocated.disk} GiB disk given out</span></div>
-      <div><strong>{nodes.length}</strong><span>{nodes.length === 1 ? 'node' : 'nodes'} in use</span></div>
-      <div class:is-bad={troubled.length > 0}><strong>{troubled.length}</strong><span>{troubled.length ? 'need you' : 'problems'}</span></div>
-    </div>
-
-    {#each troubled as t (t.id)}
-      <a class="hl-trouble" href={`/servers/${t.id}`}>
-        <span class="hl-dot is-bad"></span>
-        <strong>{t.name}</strong>
-        <span>{t.clusterWarning || (t.status === 'failed' ? 'Stopped working. Open the console to see why.' : 'Running, but not healthy.')}</span>
-        <Icon name="chevron-right" size={14} />
-      </a>
-    {/each}
   {/if}
 
   <div class="hl-head">
@@ -257,20 +242,19 @@
           {@const addr = primaryAddress(srv)}
           <li class="hl-card" data-s={srv.status}>
             <a class="hl-cover" href={`/servers/${srv.id}`} aria-label={`Open ${srv.name}`}>
-              <GameArt scene={g.scene} seed={srv.id} dim={srv.status === 'stopped'} />
-              <span class="hl-pill is-over" data-s={srv.status}><span class="hl-dot"></span>{words[srv.status]}</span>
+              <GameArt scene={g.scene} art={g.art} seed={srv.id} dim={srv.status === 'stopped'} />
             </a>
             <div class="hl-card-body">
               <div class="hl-card-title">
                 <a href={`/servers/${srv.id}`}><strong>{srv.name}</strong></a>
-                <span>{g.name} · {srv.activeNode || srv.preferredNode || 'any node'}</span>
+                <span><span class="hl-state" data-s={srv.status}>{words[srv.status] ?? srv.status}</span> · {g.name} · {srv.activeNode || srv.preferredNode || 'any node'}</span>
               </div>
               <div class="hl-card-actions">
-                {#if canPower}
+                {#if canPowerServer(srv)}
                   {#if srv.status === 'stopped'}
                     <Button size="sm" icon="play" onclick={() => void power(srv, 'start')}>Start</Button>
                   {:else}
-                    <Button size="sm" variant="ghost" icon="stop" aria-label={`Stop ${srv.name}`} onclick={() => void power(srv, 'stop')} />
+                    <Button size="sm" variant="ghost" icon="stop" disabled={srv.status === 'stopping'} aria-label={`Stop ${srv.name}`} onclick={() => void power(srv, 'stop')} />
                   {/if}
                 {/if}
                 <Dropdown items={menuFor(srv)} align="end">
@@ -282,7 +266,11 @@
             </div>
             <div class="hl-card-foot">
               {#if addr}<CopyValue value={addr} label="Copy address" />{:else}<span class="u-muted">No public address</span>{/if}
-              {#if v.cpuPct !== null && v.memoryMi !== null}<span class="hl-mini">{v.cpuPct} % CPU · {pair(v.memoryMi, v.memoryLimitMi)}</span>{/if}
+              {#if v.cpuPct !== null && v.memoryMi !== null}
+                <span class="hl-mini">{v.cpuPct} % CPU · {pair(v.memoryMi, v.memoryLimitMi)}</span>
+              {:else if srv.status !== 'stopped' && (srv.statusMessage || srv.clusterWarning)}
+                <span class="hl-mini hl-note">{srv.statusMessage || srv.clusterWarning}</span>
+              {/if}
             </div>
           </li>
         {/each}
@@ -295,7 +283,7 @@
           {@const logo = matchBrandIcon({ name: srv.templateSlug, slug: srv.templateSlug })}
           <li class="sv-row" data-status={srv.status}>
             <a class="sv-main" href={`/servers/${srv.id}`}>
-              <span class="sv-glyph">{#if logo}<BrandMark icon={logo} size={18} />{:else}<GameArt scene={gameOf(srv.templateSlug).scene} seed={srv.id} />{/if}</span>
+              <span class="sv-glyph">{#if logo}<BrandMark icon={logo} size={18} />{:else}<GameArt scene={gameOf(srv.templateSlug).scene} art={gameOf(srv.templateSlug).art} seed={srv.id} />{/if}</span>
               <span class="sv-title">
                 <strong>{srv.name}</strong>
                 <span class="u-muted">{gameOf(srv.templateSlug).name} · {srv.activeNode || srv.preferredNode || 'auto'}{srv.ownerName ? ` · ${srv.ownerName}` : ''}</span>
@@ -309,18 +297,18 @@
                 {@render bar('CPU', v.cpuPct, 100, `${v.cpuPct} %`)}
                 {@render bar('Memory', v.memoryMi, v.memoryLimitMi, pair(v.memoryMi, v.memoryLimitMi))}
               {:else}
-                <span class="u-muted sv-off">{srv.status === 'stopped' ? 'Offline' : srv.clusterWarning || 'No live stats'}</span>
+                <span class="u-muted sv-off">{srv.status === 'stopped' ? 'Offline' : srv.statusMessage || srv.clusterWarning || 'No live stats'}</span>
               {/if}
             </div>
             <div class="sv-state">
               <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{srv.status}</Status>
             </div>
             <div class="sv-actions">
-              {#if canPower}
+              {#if canPowerServer(srv)}
                 {#if srv.status === 'stopped'}
                   <Button size="sm" icon="play" onclick={() => void power(srv, 'start')}>Start</Button>
                 {:else}
-                  <Button size="sm" variant="ghost" icon="stop" onclick={() => void power(srv, 'stop')}>Stop</Button>
+                  <Button size="sm" variant="ghost" icon="stop" disabled={srv.status === 'stopping'} onclick={() => void power(srv, 'stop')}>Stop</Button>
                 {/if}
               {/if}
               <Dropdown items={menuFor(srv)} align="end">
@@ -353,38 +341,35 @@
   .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: end; gap: var(--space-6); min-height: 340px; margin: var(--space-6) var(--space-6) 0; padding: 32px; border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: 0 0 0 1px var(--line-strong); }
   .hl-hero-art { position: absolute; inset: 0; z-index: -2; }
   .hl-hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgb(0 0 0 / 0.72), rgb(0 0 0 / 0.25) 60%, rgb(0 0 0 / 0.45)), linear-gradient(0deg, rgb(0 0 0 / 0.55), transparent 55%); }
-  .hl-eyebrow { margin: 0 0 6px; font-size: 13px; color: rgb(255 255 255 / 0.75); }
   .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; }
-  .hl-hero-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 14px; font-size: 14px; color: rgb(255 255 255 / 0.8); }
+  .hl-hero-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 8px 0 0; font-size: 14px; color: rgb(255 255 255 / 0.8); }
   .hl-hero-addr { display: flex; align-items: center; gap: 10px; margin-top: 16px; font-size: 13px; color: rgb(255 255 255 / 0.75); }
   .hl-hero-addr :global(.u-copy) { background: rgb(255 255 255 / 0.12); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2); }
   .hl-hero-actions { display: flex; gap: 8px; margin-top: 20px; }
   .hl-hero-actions :global(.u-btn:not(.u-btn-primary)) { background: rgb(255 255 255 / 0.14); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.22); }
-  .hl-hero-stats { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 12px; background: rgb(0 0 0 / 0.35); backdrop-filter: blur(10px); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12); }
+  /* Load straight on the picture, like the name: no box of its own. */
+  .hl-hero-stats { display: flex; flex-direction: column; gap: 14px; text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
+  .hl-hero-stats .sv-res-head { font-size: 13px; }
   .hl-hero-stats .sv-res-head, .hl-hero-stats .sv-res-num { color: rgb(255 255 255 / 0.85); }
-  .hl-hero-stats .sv-track { background: rgb(255 255 255 / 0.18); }
+  .hl-hero-stats .sv-track { background: rgb(255 255 255 / 0.22); }
 
-  .hl-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 12px; background: rgb(255 255 255 / 0.16); color: white; font-size: 12px; font-weight: 500; }
-  .hl-pill.is-over { position: absolute; top: 10px; left: 10px; background: rgb(0 0 0 / 0.5); backdrop-filter: blur(6px); }
-  .hl-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
-  [data-s='stopped'] > .hl-dot { background: rgb(255 255 255 / 0.55); }
-  [data-s='degraded'] > .hl-dot, [data-s='starting'] > .hl-dot { background: var(--warning); }
-  [data-s='failed'] > .hl-dot, .hl-dot.is-bad { background: var(--danger); }
 
-  .hl-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: var(--space-4) var(--space-6) 0; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .hl-strip > div { display: flex; align-items: baseline; gap: 8px; padding: 14px 18px; }
-  .hl-strip > div + div { border-left: 1px solid var(--line); }
-  .hl-strip strong { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
-  .hl-strip span { font-size: 13px; color: var(--ink-muted); }
-  .hl-strip .is-bad strong { color: var(--danger); }
 
-  .hl-trouble { display: flex; align-items: center; gap: 10px; margin: var(--space-2) var(--space-6) 0; padding: 10px 14px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--danger) 8%, var(--bg-100)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 30%, var(--line-strong)); color: var(--ink); font-size: 13px; text-decoration: none; }
-  .hl-trouble span:not(.hl-dot) { flex: 1; color: var(--ink-muted); }
-  .hl-trouble:hover { background: color-mix(in srgb, var(--danger) 12%, var(--bg-100)); }
 
-  .hl-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin: var(--space-8) var(--space-6) var(--space-4); }
-  .hl-head h2 { margin: 0; font-size: 20px; font-weight: 600; }
-  .hl-head-right { display: flex; align-items: center; gap: var(--space-3); }
+  .hl-head { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-8) var(--space-6) var(--space-4); }
+  .hl-head h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+  /* Status as a coloured word: no capsule, no dot. */
+  .hl-state { font: inherit; color: var(--success); }
+  .hl-state[data-s='stopped'] { color: var(--ink-muted); }
+  .hl-state[data-s='degraded'], .hl-state[data-s='starting'], .hl-state[data-s='stopping'] { color: var(--warning); }
+  .hl-state[data-s='failed'] { color: var(--danger); }
+  .hl-hero .hl-state { color: color-mix(in srgb, var(--success) 75%, white); }
+  .hl-hero .hl-state[data-s='stopped'] { color: rgb(255 255 255 / 0.7); }
+  .hl-hero .hl-state[data-s='degraded'], .hl-hero .hl-state[data-s='starting'], .hl-hero .hl-state[data-s='stopping'] { color: color-mix(in srgb, var(--warning) 75%, white); }
+  .hl-hero .hl-state[data-s='failed'] { color: color-mix(in srgb, var(--danger) 75%, white); }
+  .hl-hero-note { margin: 8px 0 0; font-size: 13px; color: rgb(255 255 255 / 0.85); }
+  .hl-note { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .hl-head-right { display: flex; align-items: center; gap: var(--space-3); margin-left: auto; }
 
   .hl-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-4); }
   .hl-card { display: flex; flex-direction: column; border-radius: 14px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; transition: box-shadow 140ms ease, transform 140ms ease; }
@@ -399,19 +384,20 @@
   .hl-card-title a:hover { text-decoration: underline; }
   .hl-card-title span { font-size: 12px; color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hl-card-actions { display: flex; gap: 2px; flex: none; }
-  .hl-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px 12px 14px; }
+  /* Address on its own line (it may be a long hostname), the load under it. */
+  .hl-card-foot { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; padding: 6px 12px 12px 14px; }
+  .hl-card-foot :global(.u-copy) { max-width: 100%; }
   .hl-mini { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .hl-card[data-s='stopped'] .hl-card-title strong { color: var(--ink-muted); }
 
   @media (max-width: 960px) {
     .hl-hero { grid-template-columns: 1fr; min-height: 300px; padding: 24px; }
-    .hl-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .sv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-100); overflow: hidden; }
   .sv-row {
     position: relative;
     display: grid;
-    grid-template-columns: minmax(200px, 1.2fr) 190px minmax(320px, 2.4fr) 110px auto;
+    grid-template-columns: minmax(200px, 1.2fr) minmax(220px, auto) minmax(320px, 2.4fr) 110px auto;
     align-items: center;
     gap: var(--space-6);
     padding: var(--space-3) var(--space-4);

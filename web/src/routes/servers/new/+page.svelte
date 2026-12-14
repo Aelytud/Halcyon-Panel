@@ -1,23 +1,44 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { fly } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
   import { page } from '$app/state';
   import {
     Button,
     Callout,
     Checkbox,
     CopyValue,
+    ListSkeleton,
     Icon,
     Input,
+    KeyValue,
     KeyValueEditor,
+    Segmented,
     Select,
+    Steps,
     Textarea,
     errorMessage,
     pushToast,
     type KeyValueRow
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import { getAccess, session } from '$lib/state/session.svelte.js';
-  import { primaryAddress, type ClusterNode, type Group, type NodesResponse, type Server, type TemplateRecord, type UserSummary } from '$lib/types/halcyon.js';
+  import DnsNameField from '$lib/components/DnsNameField.svelte';
+  import GameArt from '$lib/components/GameArt.svelte';
+  import { gameOf } from '$lib/games.js';
+  import { getAccess, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
+  import {
+    formatMi,
+    parseCpuMillicores,
+    parseMemoryBytes,
+    primaryAddress,
+    type ClusterNode,
+    type DnsInfo,
+    type Group,
+    type NodesResponse,
+    type Server,
+    type TemplateRecord,
+    type UserSummary
+  } from '$lib/types/halcyon.js';
 
   /*
    * Three places, all in the URL so reload and back work:
@@ -28,16 +49,20 @@
   const templateParam = $derived(page.url.searchParams.get('template'));
   const createdParam = $derived(page.url.searchParams.get('created'));
   const phase = $derived(createdParam ? 'deploy' : templateParam ? 'setup' : 'source');
+  const STEPS = [{ label: 'Choose a game' }, { label: 'Set up' }, { label: 'Start' }];
+  const stepIndex = $derived(phase === 'deploy' ? 2 : phase === 'setup' ? 1 : 0);
 
   let templates = $state<TemplateRecord[]>([]);
   let nodes = $state<ClusterNode[]>([]);
   let groups = $state<Group[]>([]);
   let users = $state<UserSummary[]>([]);
-  let existing = $state<string[]>([]);
+  let existing = $state<Set<string>>(new Set());
   let loadError = $state<string | null>(null);
   let loaded = $state(false);
+  let dnsInfo = $state<DnsInfo | null>(null);
 
   $effect(() => {
+    void api.get<DnsInfo>('/dns').then((d) => (dnsInfo = d.enabled ? d : null)).catch(() => (dnsInfo = null));
     void Promise.all([
       api.get<TemplateRecord[]>('/templates'),
       api.get<NodesResponse>('/nodes').catch(() => ({ nodes: [] as ClusterNode[] }) as NodesResponse),
@@ -46,7 +71,9 @@
       api.get<Server[]>('/servers').catch(() => [] as Server[])
     ])
       .then(([t, n, g, u, s]) => {
-        existing = s.map((x) => x.slug);
+        existing = new Set(
+          s.flatMap((x) => [x.name.trim().toLowerCase(), x.slug.replace(/-[0-9a-f]{8}$/, '')])
+        );
         templates = t;
         nodes = n.nodes;
         groups = g;
@@ -58,15 +85,20 @@
 
   // --- 1. Source ----------------------------------------------------------------------------
   let query = $state('');
-  let eggOpen = $state(false);
+  let sourceTab = $state<'game' | 'egg'>('game');
   let eggJson = $state('');
+  let eggOverwrite = $state(false);
   let eggError = $state<string | null>(null);
   let importing = $state(false);
+  const canImportEgg = $derived(hasPerm('egg.import') || hasPerm('template.manage'));
 
   const shownTemplates = $derived.by(() => {
     const q = query.trim().toLowerCase();
     return templates.filter((t) => !q || [t.name, t.category, t.spec.metadata.description].some((s) => s.toLowerCase().includes(q)));
   });
+
+  let chosen = $state<string | null>(null);
+  const chosenTpl = $derived(templates.find((t) => t.slug === chosen) ?? null);
 
   function pick(t: TemplateRecord): void {
     void goto(`/servers/new?template=${encodeURIComponent(t.slug)}`);
@@ -81,8 +113,11 @@
     importing = true;
     eggError = null;
     try {
-      const rec = await api.post<TemplateRecord>('/templates/import/pterodactyl', { eggJson });
-      templates = [...templates, rec];
+      const rec = await api.post<TemplateRecord>('/templates/import/pterodactyl', {
+        eggJson,
+        overwrite: eggOverwrite
+      });
+      templates = [...templates.filter((t) => t.id !== rec.id), rec];
       pushToast({ title: `Imported ${rec.name}`, tone: 'success' });
       pick(rec);
     } catch (err) {
@@ -100,40 +135,54 @@
   let ownerType = $state<'user' | 'group'>('user');
   let ownerUserId = $state('');
   let ownerGroupId = $state('');
+  let ownerTouched = $state(false);
   let size = $state<'small' | 'recommended' | 'large' | 'custom'>('recommended');
-  let cpu = $state('2000m');
-  let memory = $state('4Gi');
+  /** Shown in plain units (cores, GiB); turned into Kubernetes quantities on submit. */
+  let cpu = $state('2');
+  let memory = $state('4');
   let disk = $state('20');
   let variables = $state<KeyValueRow[]>([]);
+  let lockedVariables = $state<{ label: string; value: string; mono: boolean }[]>([]);
   let preferredNode = $state('');
   let schedulingMode = $state<'preferred' | 'pinned'>('preferred');
   let exposure = $state<'loadbalancer' | 'nodeport' | 'hostport'>('loadbalancer');
   let storageClass = $state('');
   let image = $state('');
   let startNow = $state(true);
+  let dnsName = $state('');
+  let dnsPublic = $state(false);
+  let dnsValid = $state(true);
+  let dnsTouched = false;
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
   let fieldErrors = $state<Record<string, string>>({});
 
   const NAME_RE = /^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$/;
 
-  function millicores(v: string): number {
-    return v.endsWith('m') ? parseInt(v) : Math.round(parseFloat(v) * 1000);
-  }
-  function gib(v: string): number {
-    return parseFloat(v);
-  }
   function cpuText(m: number): string {
-    return m % 1000 === 0 ? `${m / 1000}` : `${m}m`;
+    return String(Math.round(m / 100) / 10);
+  }
+  function memGiB(qty: string): number {
+    const bytes = parseMemoryBytes(qty);
+    if (!bytes) return 4;
+    return Math.round((bytes / 1024 ** 3) * 100) / 100;
   }
 
   const base = $derived(
     tpl
-      ? { cpu: millicores(tpl.spec.spec.resources.limits.cpu), mem: gib(tpl.spec.spec.resources.limits.memory), disk: tpl.spec.spec.storage.sizeGi || 20 }
+      ? {
+          cpu: parseCpuMillicores(tpl.spec.spec.resources.limits.cpu) || 2000,
+          mem: memGiB(tpl.spec.spec.resources.limits.memory),
+          disk: tpl.spec.spec.storage.sizeGi || 20
+        }
       : { cpu: 2000, mem: 4, disk: 20 }
   );
   const presets = $derived({
-    small: { cpu: Math.max(500, base.cpu / 2), mem: Math.max(1, base.mem / 2), disk: Math.max(5, base.disk / 2) },
+    small: {
+      cpu: Math.max(500, Math.round(base.cpu / 2)),
+      mem: Math.min(base.mem, Math.max(0.5, Math.round((base.mem / 2) * 100) / 100)),
+      disk: Math.max(5, Math.round(base.disk / 2))
+    },
     recommended: base,
     large: { cpu: base.cpu * 2, mem: base.mem * 2, disk: base.disk * 2 }
   });
@@ -143,7 +192,7 @@
     if (next === 'custom') return;
     const p = presets[next];
     cpu = cpuText(p.cpu);
-    memory = `${p.mem}Gi`;
+    memory = String(p.mem);
     disk = String(p.disk);
   }
 
@@ -155,23 +204,57 @@
     // First free "<game>-N", like a new project name in a dashboard.
     const stem = tpl.slug.startsWith('egg-') ? 'server' : tpl.slug;
     let n = 1;
-    while (existing.includes(`${stem}-${n}`)) n++;
+    while (existing.has(`${stem}-${n}`)) n++;
     if (!nameTouched) name = `${stem}-${n}`;
+    dnsTouched = false;
     storageClass = tpl.spec.spec.storage.storageClass || '';
     image = tpl.spec.spec.image.default || '';
-    variables = tpl.spec.spec.variables.map((v) => ({ key: v.key, value: v.default, fixedKey: true, secret: /PASS|TOKEN|SECRET/.test(v.key), description: `${v.label}. ${v.description}` }));
+    const admin = isAdmin();
+    const editableVars = admin
+      ? tpl.spec.spec.variables
+      : tpl.spec.spec.variables.filter((v) => v.userEditable !== false);
+    const lockedVars = admin ? [] : tpl.spec.spec.variables.filter((v) => v.userEditable === false);
+    variables = editableVars.map((v) => ({
+      key: v.key,
+      value: v.default,
+      fixedKey: true,
+      secret: /PASS|TOKEN|SECRET/.test(v.key),
+      description: `${v.label}. ${v.description}`
+    }));
+    lockedVariables = lockedVars.map((v) => ({
+      label: v.key,
+      value: /PASS|TOKEN|SECRET/.test(v.key) ? '••••' : v.default,
+      mono: true
+    }));
     applySize('recommended');
-    const me = getAccess()?.userId;
-    ownerUserId = me ?? users[0]?.id ?? '';
-    ownerGroupId = groups[0]?.id ?? '';
   });
+
+  $effect(() => {
+    if (ownerTouched) return;
+    const me = getAccess()?.userId;
+    if (me && (!users.length || users.some((u) => u.id === me))) {
+      ownerUserId = me;
+    } else if (!ownerUserId && users[0]) {
+      ownerUserId = users[0].id;
+    }
+    if (!ownerGroupId && groups[0]) {
+      ownerGroupId = groups[0].id;
+    }
+  });
+
+  // The address follows the server name until you type your own.
+  $effect(() => {
+    const n = name.trim();
+    if (!dnsTouched) dnsName = n;
+  });
+  const srvGame = $derived(!!tpl?.spec.spec.dns?.srv);
 
   const nameProblem = $derived(!name.trim() ? 'Give the server a name.' : NAME_RE.test(name.trim()) ? null : 'Lowercase letters, digits and dashes; start and end with a letter or digit.');
   const port = $derived(tpl?.spec.spec.ports[0]);
   const sizeOptions = $derived([
-    { value: 'small', label: `Small · ${cpuText(presets.small.cpu)} CPU, ${presets.small.mem} GiB` },
-    { value: 'recommended', label: `Recommended · ${cpuText(base.cpu)} CPU, ${base.mem} GiB` },
-    { value: 'large', label: `Large · ${cpuText(presets.large.cpu)} CPU, ${presets.large.mem} GiB` },
+    { value: 'small', label: `Small · ${cpuText(presets.small.cpu)} cores, ${presets.small.mem} GiB` },
+    { value: 'recommended', label: `Recommended · ${cpuText(base.cpu)} cores, ${base.mem} GiB` },
+    { value: 'large', label: `Large · ${cpuText(presets.large.cpu)} cores, ${presets.large.mem} GiB` },
     { value: 'custom', label: 'Custom' }
   ]);
 
@@ -181,15 +264,23 @@
     const img = tpl.spec.spec.image;
     return [...new Set([img.default, ...(img.alternatives ?? [])].filter(Boolean))].map((x) => ({ value: x, label: x.split('/').pop() ?? x }));
   });
-  const canSelectNode = $derived(session.can('node.select') || session.isAdmin);
+  const canSelectNode = $derived(hasPerm('node.select'));
 
   async function create(ev: Event): Promise<void> {
     ev.preventDefault();
     nameTouched = true;
-    if (nameProblem || !tpl) return;
+    if (nameProblem || !tpl || !dnsValid) return;
     submitting = true;
     submitError = null;
     fieldErrors = {};
+    const parsedCpu = parseFloat(cpu.replace(',', '.'));
+    const cpuLimitM = Math.max(100, Math.round((Number.isFinite(parsedCpu) && parsedCpu > 0 ? parsedCpu : base.cpu / 1000) * 1000));
+    const parsedMem = parseFloat(memory.replace(',', '.'));
+    const memLimitMi = Math.max(128, Math.round((Number.isFinite(parsedMem) && parsedMem > 0 ? parsedMem : base.mem) * 1024));
+    const tplCpuReqM = parseCpuMillicores(tpl.spec.spec.resources.requests.cpu) || 500;
+    const tplMemReqMi = Math.round(parseMemoryBytes(tpl.spec.spec.resources.requests.memory) / 1024 ** 2) || 1024;
+    const cpuRequestM = Math.max(1, Math.min(cpuLimitM, tplCpuReqM));
+    const memRequestMi = Math.max(1, Math.min(memLimitMi, tplMemReqMi));
     try {
       const created = await api.post<Server>('/servers', {
         name: name.trim(),
@@ -204,8 +295,14 @@
         storageSizeGi: Math.max(1, Number(disk) || 20),
         portExposure: exposure,
         envVars: Object.fromEntries(variables.filter((v) => v.key).map((v) => [v.key, v.value])),
-        resourceLimits: { cpuRequest: '500m', memoryRequest: '1Gi', cpuLimit: cpu, memoryLimit: memory },
-        startImmediately: startNow
+        resourceLimits: {
+          cpuRequest: `${cpuRequestM}m`,
+          memoryRequest: `${memRequestMi}Mi`,
+          cpuLimit: `${cpuLimitM}m`,
+          memoryLimit: `${memLimitMi}Mi`
+        },
+        startImmediately: startNow,
+        ...(dnsInfo && dnsName.trim() ? { dnsName: dnsName.trim().toLowerCase(), dnsPublic } : {})
       });
       await goto(`/servers/new?created=${encodeURIComponent(created.id)}&start=${startNow ? 1 : 0}`, { replaceState: true });
     } catch (err) {
@@ -243,15 +340,22 @@
     return s ? templates.find((t) => t.slug === s.templateSlug) : undefined;
   }
 
-  // Which stage we are on: finished when the server reports running (or stopped when it
-  // was not started); in between, stages advance with time so the log reads naturally.
   const done = $derived(server ? (willStart ? server.status === 'running' : true) : false);
-  const failed = $derived(server?.status === 'failed');
+  const failed = $derived(server?.status === 'failed' || server?.status === 'degraded');
   const current = $derived.by(() => {
     if (!server) return 0;
     if (done) return stages.length;
-    const elapsed = (now - since) / 1000;
-    return Math.min(stages.length - 1, 1 + Math.floor(elapsed / 0.9));
+    if (failed) {
+      if (!server.activeNode) return Math.min(2, stages.length - 1);
+      if (server.statusMessage?.includes('init') || server.statusMessage?.includes('ImagePull') || server.statusMessage?.includes('ErrImage')) {
+        return Math.min(3, stages.length - 1);
+      }
+      return stages.length - 1;
+    }
+    if (!willStart) return stages.length;
+    if (!server.activeNode) return Math.min(2, stages.length - 1);
+    if (server.statusMessage?.includes('Installing')) return Math.min(3, stages.length - 1);
+    return stages.length - 1;
   });
 
   function stamp(i: number): string {
@@ -263,100 +367,129 @@
     const id = createdParam;
     if (!id) return;
     since = Date.now();
-    const poll = () =>
-      void api
-        .get<Server>(`/servers/${encodeURIComponent(id)}`)
-        .then((s) => (server = s))
-        .catch(() => {});
-    poll();
-    const t = setInterval(() => {
-      now = Date.now();
-      poll();
-    }, 500);
-    return () => clearInterval(t);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const poll = async (): Promise<void> => {
+      try {
+        const s = await api.get<Server>(`/servers/${encodeURIComponent(id)}`);
+        if (cancelled) return;
+        server = s;
+        now = Date.now();
+        const terminal = willStart
+          ? s.status === 'running' || s.status === 'failed' || s.status === 'degraded'
+          : true;
+        if (terminal) return;
+      } catch {
+        // Retry transiently unless unmounted.
+      }
+      if (!cancelled) {
+        timer = setTimeout(() => void poll(), 2000);
+      }
+    };
+
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   });
+
+  // Stages slide in from the side they come from: forward from the right, back from the left.
+  let lastStep = -1;
+  let dir = $state(1);
+  $effect.pre(() => {
+    const s = stepIndex;
+    dir = s < lastStep ? -1 : 1;
+    lastStep = s;
+  });
+  const slideIn = (node: Element) => fly(node, { x: 56 * dir, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320, easing: cubicOut });
 </script>
 
-{#snippet mark(t: TemplateRecord, big = false)}
-  <span class="nw-mark" class:is-big={big} aria-hidden="true">{t.name.replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()}</span>
+{#snippet cover(t: TemplateRecord, big = false)}
+  <span class="nw-cover" class:is-big={big}><GameArt scene={gameOf(t.slug).scene} art={gameOf(t.slug).art} seed={t.slug} large={big} /></span>
 {/snippet}
 
 <div class="u-main-col">
-  <div class="u-main-body nw">
+  <div class="u-flow">
+    <Steps numbered items={STEPS} current={stepIndex} failed={failed} onselect={(i) => { if (i === 0 && phase === 'setup') void goto('/servers/new'); }} />
+
     {#if phase === 'source'}
-      <header class="nw-head">
-        <a class="nw-back" href="/"><Icon name="arrow-left" size={14} /> Servers</a>
-        <h1>Create a server</h1>
-        <p class="u-muted">Start from a game Halcyon knows, or bring an egg from Pterodactyl.</p>
-      </header>
+      <section in:slideIn class="u-flow-card" aria-labelledby="nw-title">
+        <header class="u-flow-head">
+          <h1 id="nw-title" class="u-flow-title">Create a server</h1>
+          <p class="u-flow-lede">Pick the game it runs. Halcyon sets up ports, image and startup for you; you choose name and size next.</p>
+        </header>
 
-      <div class="nw-sources">
-        <section class="nw-source" aria-labelledby="nw-games">
-          <div class="nw-source-head">
-            <div>
-              <h2 id="nw-games">Start from a game</h2>
-              <p class="u-muted">Ports, image and startup are set up for you.</p>
-            </div>
-            <div class="nw-find"><Input bind:value={query} icon="search" placeholder="Find a game" /></div>
-          </div>
+        {#if canImportEgg}
+          <Segmented bind:value={sourceTab} items={[{ value: 'game', label: 'Start from a game' }, { value: 'egg', label: 'Import a Pterodactyl egg' }]} />
+        {/if}
+
+        {#if sourceTab === 'game'}
+          <Input bind:value={query} icon="search" placeholder="Find a game" label="Game" />
           {#if loadError}
-            <Callout tone="danger" word="Error">{loadError}</Callout>
-          {:else if loaded && !shownTemplates.length}
-            <p class="u-muted nw-none">{templates.length ? `No game matches “${query}”.` : 'No templates yet. Import an egg on the right.'}</p>
+            <Callout tone="danger" word="Error">Could not load the games: {loadError}</Callout>
+          {:else if !loaded}
+            <ListSkeleton rows={4} icon />
+          {:else if !shownTemplates.length}
+            <p class="nw-none">{templates.length ? `No game matches “${query}”. Check the spelling, or import an egg.` : 'Halcyon knows no games yet. Import a Pterodactyl egg to add one.'}</p>
           {:else}
-            <ul class="nw-list">
-              {#each shownTemplates as t (t.id)}
-                <li>
-                  <button type="button" class="nw-row" onclick={() => pick(t)}>
-                    {@render mark(t)}
-                    <span class="nw-row-text">
-                      <strong>{t.name}</strong>
-                      <span class="u-muted">{t.category} · {t.spec.spec.resources.limits.memory.replace('Gi', ' GiB')} · port {t.spec.spec.ports.map((p) => p.port).join(', ')}</span>
-                    </span>
-                    {#if t.source !== 'builtin'}<span class="nw-tag">{t.source}</span>{/if}
-                    <span class="nw-row-go">Set up <Icon name="arrow-right" size={14} /></span>
-                  </button>
-                </li>
+            <div class="nw-grid" role="group" aria-label="Game">
+              {#each shownTemplates as t, i (t.id)}
+                <button type="button" style:--i={i} aria-pressed={chosen === t.slug} class="nw-opt" class:is-on={chosen === t.slug} onclick={() => (chosen = t.slug)} ondblclick={() => pick(t)}>
+                  {@render cover(t)}
+                  <span class="nw-opt-text">
+                    <strong>{t.name}</strong>
+                    <span>{t.category} · {formatMi(parseMemoryBytes(t.spec.spec.resources.limits.memory) / 1024 ** 2)} · port {t.spec.spec.ports.map((p) => p.port).join(', ')}</span>
+                  </span>
+                  {#if t.source && t.source !== 'native'}<span class="nw-tag">{t.source}</span>{/if}
+                  <span class="nw-radio" aria-hidden="true"></span>
+                </button>
               {/each}
-            </ul>
-          {/if}
-        </section>
-
-        <aside class="nw-source nw-egg" aria-labelledby="nw-egg">
-          <h2 id="nw-egg">Import a Pterodactyl egg</h2>
-          <p class="u-muted">Export the egg as JSON in Pterodactyl or Pelican, then drop the file here or paste it.</p>
-          {#if eggOpen}
-            <label class="nw-file">
-              <input type="file" accept=".json,application/json" onchange={readEggFile} />
-              <Icon name="upload" size={16} />
-              <span>Choose egg file</span>
-            </label>
-            <Textarea bind:value={eggJson} label="Egg JSON" rows={8} placeholder={'{ "name": "Paper", "docker_images": { … } }'} />
-            {#if eggError}<p class="nw-err">{eggError}</p>{/if}
-            <div class="nw-row-btns">
-              <Button variant="ghost" onclick={() => (eggOpen = false)}>Cancel</Button>
-              <Button variant="primary" loading={importing} disabled={!eggJson.trim()} onclick={() => void importEgg()}>Import and continue</Button>
             </div>
-          {:else}
-            <Button onclick={() => (eggOpen = true)}>Import egg</Button>
           {/if}
-        </aside>
-      </div>
+          <footer class="u-flow-foot">
+            <Button variant="ghost" href="/">Cancel</Button>
+            <span class="u-flow-foot-spacer"></span>
+            <Button variant="primary" disabled={!chosenTpl} onclick={() => chosenTpl && pick(chosenTpl)}>{chosenTpl ? `Set up ${chosenTpl.name}` : 'Choose a game'}</Button>
+          </footer>
+        {:else}
+          <p class="nw-help">In Pterodactyl or Pelican, open the egg and choose <em>Export</em>. Drop the JSON file here, or paste its contents.</p>
+          <label class="nw-file">
+            <input type="file" accept=".json,application/json" onchange={readEggFile} />
+            <Icon name="upload" size={16} />
+            <span>Choose egg file</span>
+          </label>
+          <Textarea bind:value={eggJson} label="Egg JSON" rows={8} placeholder={'{ "name": "Paper", "docker_images": { … } }'} />
+          <Checkbox bind:checked={eggOverwrite} label="Overwrite existing template with the same ID" />
+          {#if eggError}<Callout tone="danger" word="Not imported">{eggError}</Callout>{/if}
+          <footer class="u-flow-foot">
+            <Button variant="ghost" icon="chevron-left" onclick={() => (sourceTab = 'game')}>Back</Button>
+            <span class="u-flow-foot-spacer"></span>
+            <Button variant="primary" loading={importing} disabled={!eggJson.trim()} onclick={() => void importEgg()}>Import and continue</Button>
+          </footer>
+        {/if}
+      </section>
     {:else if phase === 'setup'}
-      <header class="nw-head">
-        <a class="nw-back" href="/servers/new"><Icon name="arrow-left" size={14} /> Choose another game</a>
-        <h1>Set up your server</h1>
-      </header>
-
       {#if !tpl && loaded}
-        <Callout tone="danger" word="Missing">There is no template called “{templateParam}”. <a href="/servers/new">Pick a game</a>.</Callout>
-      {:else if tpl}
-        <form class="nw-form" onsubmit={create} novalidate>
+        <section in:slideIn class="u-flow-card">
+          <Callout tone="danger" word="Missing">There is no game called “{templateParam}”. It may have been removed.</Callout>
+          <footer class="u-flow-foot"><Button variant="ghost" icon="chevron-left" href="/servers/new">Back</Button></footer>
+        </section>
+      {:else if !tpl}
+        <section in:slideIn class="u-flow-card"><ListSkeleton rows={5} /></section>
+      {:else}
+        <form in:slideIn class="u-flow-card" onsubmit={create} novalidate aria-labelledby="nw-title">
+          <header class="u-flow-head">
+            <h1 id="nw-title" class="u-flow-title">Set up your server</h1>
+            <p class="u-flow-lede">Name it and choose how big it is. Everything here can be changed later.</p>
+          </header>
+
           <div class="nw-picked">
-            {@render mark(tpl, true)}
+            {@render cover(tpl, true)}
             <div>
               <strong>{tpl.name}</strong>
-              <span class="u-muted">{tpl.spec.metadata.description}</span>
+              <span>{tpl.spec.metadata.description}</span>
             </div>
           </div>
 
@@ -368,17 +501,21 @@
               oninput={() => (nameTouched = true)}
               error={(nameTouched && nameProblem) || fieldErrors.name || undefined}
             />
-            <p class="nw-preview">
-              Your server will be at
-              <span class="u-mono">{port ? `<address>:${port.port}` : 'an internal address'}</span>
-              and run as <span class="u-mono">halcyon-games/{name.trim() || '…'}</span>.
-            </p>
+            {#if dnsInfo && exposure === 'loadbalancer' && port}
+              <div oninput={() => (dnsTouched = true)}>
+                <DnsNameField info={dnsInfo} bind:name={dnsName} bind:isPublic={dnsPublic} bind:valid={dnsValid} srv={srvGame} port={port.port} error={fieldErrors.dnsName} />
+              </div>
+            {:else}
+              <p class="nw-preview">
+                Players join at <strong class="u-mono">{port ? `<address>:${port.port}` : 'an internal address'}</strong>; it runs as <strong class="u-mono">halcyon-games/{name.trim() || '…'}</strong>.
+              </p>
+            {/if}
             <div class="nw-2">
-              <Select value={ownerType} label="Owner" options={[{ value: 'user', label: 'A person' }, { value: 'group', label: 'A group' }]} onchange={(v) => (ownerType = v === 'group' ? 'group' : 'user')} />
+              <Select value={ownerType} label="Owner" options={[{ value: 'user', label: 'A person' }, { value: 'group', label: 'A group' }]} onchange={(v) => { ownerTouched = true; ownerType = v === 'group' ? 'group' : 'user'; }} />
               {#if ownerType === 'user'}
-                <Select bind:value={ownerUserId} label="Person" options={users.map((u) => ({ value: u.id, label: u.displayName ?? u.username }))} />
+                <Select bind:value={ownerUserId} label="Person" onchange={() => (ownerTouched = true)} options={users.map((u) => ({ value: u.id, label: u.displayName ?? u.username }))} />
               {:else}
-                <Select bind:value={ownerGroupId} label="Group" options={groups.map((g) => ({ value: g.id, label: g.displayName }))} />
+                <Select bind:value={ownerGroupId} label="Group" onchange={() => (ownerTouched = true)} options={groups.map((g) => ({ value: g.id, label: g.displayName }))} />
               {/if}
             </div>
           </section>
@@ -387,17 +524,22 @@
             <h2>Size</h2>
             <Select value={size} label="Preset" options={sizeOptions} onchange={(v) => applySize(v as typeof size)} />
             <div class="nw-3">
-              <Input bind:value={cpu} label="CPU" hint="1000m is one core" mono oninput={() => (size = 'custom')} />
-              <Input bind:value={memory} label="Memory" mono oninput={() => (size = 'custom')} />
-              <Input bind:value={disk} label="Disk (GiB)" type="number" mono oninput={() => (size = 'custom')} />
+              <Input bind:value={cpu} label="CPU (cores)" hint="0.5 is half a core" mono inputmode="decimal" error={fieldErrors.cpu || undefined} oninput={() => (size = 'custom')} />
+              <Input bind:value={memory} label="Memory (GiB)" mono inputmode="decimal" error={fieldErrors.memory || undefined} oninput={() => (size = 'custom')} />
+              <Input bind:value={disk} label="Disk (GiB)" type="number" mono error={fieldErrors.storageSizeGi || undefined} oninput={() => (size = 'custom')} />
             </div>
           </section>
 
-          {#if variables.length}
+          {#if variables.length || lockedVariables.length}
             <details class="nw-more">
-              <summary><Icon name="chevron-right" size={14} /> Game settings <span class="u-muted">(advanced) · {variables.length} variables</span></summary>
-              <div class="nw-more-body">
-                <KeyValueEditor bind:rows={variables} keyLabel="Variable" valueLabel="Value" />
+              <summary><Icon name="chevron-right" size={14} /> Game settings <span class="u-muted">(advanced) · {variables.length + lockedVariables.length} variables</span></summary>
+              <div class="nw-more-body" style="display: flex; flex-direction: column; gap: var(--space-4)">
+                {#if variables.length}
+                  <KeyValueEditor bind:rows={variables} keyLabel="Variable" valueLabel="Value" editableKeys={isAdmin()} />
+                {/if}
+                {#if lockedVariables.length}
+                  <KeyValue items={lockedVariables} />
+                {/if}
               </div>
             </details>
           {/if}
@@ -409,7 +551,7 @@
                 <Select bind:value={image} label="Image" options={imageOptions} />
               {/if}
               <Select bind:value={preferredNode} label="Node" disabled={!canSelectNode} options={[{ value: '', label: 'Any node' }, ...nodes.map((n) => ({ value: n.name, label: `${n.name}${n.ready ? '' : ' (not ready)'}` }))]} />
-              <Select value={schedulingMode} label="Rule" options={[{ value: 'preferred', label: 'Prefer this node' }, { value: 'pinned', label: 'Only this node' }]} onchange={(v) => (schedulingMode = v === 'pinned' ? 'pinned' : 'preferred')} />
+              <Select value={schedulingMode} label="Rule" disabled={!canSelectNode} options={[{ value: 'preferred', label: 'Prefer this node' }, { value: 'pinned', label: 'Only this node' }]} onchange={(v) => (schedulingMode = v === 'pinned' ? 'pinned' : 'preferred')} />
               <Select value={exposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer IP' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }]} onchange={(v) => (exposure = v as typeof exposure)} />
               <Input bind:value={storageClass} label="Storage class" placeholder="Cluster default" mono />
             </div>
@@ -417,25 +559,30 @@
 
           {#if submitError}<Callout tone="danger" word="Not created">{submitError}</Callout>{/if}
 
-          <div class="nw-submit">
+          <footer class="u-flow-foot">
+            <Button variant="ghost" icon="chevron-left" href="/servers/new">Back</Button>
+            <span class="u-flow-foot-spacer"></span>
             <Checkbox bind:checked={startNow} label="Start it right away" />
             <Button type="submit" variant="primary" loading={submitting}>{startNow ? 'Create and start' : 'Create'}</Button>
-          </div>
+          </footer>
         </form>
       {/if}
     {:else}
-      <header class="nw-head">
-        <h1>{done ? (willStart ? `${server?.name} is running` : `${server?.name} is created`) : failed ? `${server?.name} did not start` : `Setting up ${server?.name ?? '…'}`}</h1>
-        <p class="u-muted">{done ? 'You can leave this page; the server keeps running.' : 'This takes a few seconds. You can leave the page, setup carries on.'}</p>
-      </header>
+      <section in:slideIn class="u-flow-card" aria-live="polite">
+        <header class="u-flow-head">
+  {#if done}<div class="nw-done" aria-hidden="true"><span class="nw-done-ring"></span><Icon name="check" size={22} /></div>{/if}
+          <h1 class="u-flow-title">{done ? (willStart ? `${server?.name} is running` : `${server?.name} is created`) : failed ? `${server?.name} did not start` : `Setting up ${server?.name ?? '…'}`}</h1>
+          <p class="u-flow-lede">{done ? 'You can leave this page; the server keeps running.' : failed ? 'Open the server to read its console and fix the cause.' : 'This takes a few seconds. You can leave the page; setup carries on.'}</p>
+        </header>
 
-      <section class="nw-deploy" aria-live="polite">
-        <ol class="nw-steps">
+        <ol class="nw-steps" style:--progress={stages.length > 1 ? Math.min(1, current / (stages.length - 1)) : 0}>
           {#each stages as st, i (st.label)}
             {@const state = failed && i === current ? 'fail' : i < current ? 'done' : i === current && !done ? 'run' : 'wait'}
             <li class="nw-step is-{state}">
               <span class="nw-step-glyph" aria-hidden="true">
-                {#if state === 'done'}<Icon name="check" size={12} />{:else if state === 'fail'}<Icon name="x" size={12} />{:else if state === 'run'}<span class="nw-spin"></span>{/if}
+                {#key state}
+                  <span class="nw-glyph-in">{#if state === 'done'}<Icon name="check" size={12} />{:else if state === 'fail'}<Icon name="x" size={12} />{:else if state === 'run'}<span class="nw-spin"></span>{/if}</span>
+                {/key}
               </span>
               <span class="nw-step-label">{st.label}</span>
               {#if st.detail && state !== 'wait'}<span class="nw-step-detail u-mono">{st.detail}</span>{/if}
@@ -445,68 +592,52 @@
         </ol>
 
         {#if failed}
-          <Callout tone="danger" word="Failed">{server?.clusterWarning ?? 'The server failed to start.'} Open it to read the console.</Callout>
+          <Callout tone={server?.status === 'degraded' ? 'warning' : 'danger'} word={server?.status === 'degraded' ? 'Degraded' : 'Failed'}>{server?.statusMessage ?? server?.clusterWarning ?? 'The server failed to start.'}</Callout>
         {/if}
 
-        {#if server && (done || failed)}
-          <div class="nw-result">
-            {#if primaryAddress(server)}
-              <div><span class="u-muted">Address</span> <CopyValue value={primaryAddress(server) ?? ''} /></div>
-            {/if}
-            <div class="nw-row-btns">
-              <Button href="/">Back to servers</Button>
-              <Button variant="primary" href={`/servers/${server.id}`}>Open console</Button>
-            </div>
-          </div>
+        {#if server && primaryAddress(server) && (done || failed)}
+          <div class="nw-addr"><span>Address</span> <CopyValue value={primaryAddress(server) ?? ''} /></div>
         {/if}
+
+        <footer class="u-flow-foot">
+          <Button variant="ghost" href="/">All servers</Button>
+          <span class="u-flow-foot-spacer"></span>
+          {#if server}<Button variant="primary" href={`/servers/${server.id}`}>Open console</Button>{/if}
+        </footer>
       </section>
     {/if}
   </div>
 </div>
 
 <style>
-  .nw { max-width: 1040px; width: 100%; margin: 0 auto; padding: var(--space-8) var(--space-6) var(--space-12); display: flex; flex-direction: column; gap: var(--space-6); }
-  .nw-head h1 { margin: var(--space-2) 0 var(--space-1); font-size: 24px; font-weight: 600; letter-spacing: -0.02em; }
-  .nw-head p { margin: 0; }
-  .nw-back { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-muted); text-decoration: none; }
-  .nw-back:hover { color: var(--ink); }
+  .nw-none, .nw-help { margin: 0; font-size: 13px; color: var(--ink-muted); }
+  .nw-help em { font-style: normal; color: var(--ink); }
 
-  .nw-sources { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--space-6); align-items: start; }
-  .nw-source { display: flex; flex-direction: column; gap: var(--space-3); }
-  .nw-source h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .nw-source p { margin: 2px 0 0; font-size: 13px; }
-  .nw-source-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); }
-  .nw-find { width: 220px; }
-  .nw-none { font-size: 13px; }
-  .nw-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--bg-100); overflow: hidden; }
-  .nw-list li + li { border-top: 1px solid var(--line); }
-  .nw-row { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: 12px 16px; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
-  .nw-row:hover { background: var(--bg-000); }
-  .nw-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-  .nw-row-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
-  .nw-row-text strong { font-weight: 500; }
-  .nw-row-text span { font-size: 12px; }
-  .nw-row-go { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--ink-muted); }
-  .nw-row:hover .nw-row-go { color: var(--ink); }
-  .nw-tag { padding: 1px 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); font-size: 11px; color: var(--ink-muted); }
-  .nw-mark { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 8px; background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 12px; font-weight: 600; color: var(--ink-muted); }
-  .nw-mark.is-big { width: 40px; height: 40px; border-radius: 10px; font-size: 14px; }
-  .nw-egg { padding: var(--space-4); border: 1px dashed var(--line-strong); border-radius: var(--radius-md); }
-  .nw-egg :global(.u-btn) { align-self: flex-start; }
+  .nw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .nw-opt { position: relative; display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: 8px 12px 8px 8px; border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: box-shadow 120ms ease, background-color 120ms ease; }
+  .nw-opt:hover { background: var(--bg-200); }
+  .nw-opt.is-on { box-shadow: inset 0 0 0 2px var(--ink); }
+  .nw-opt:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .nw-opt-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+  .nw-opt-text strong { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nw-opt-text span { font-size: 12px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nw-radio { width: 16px; height: 16px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .nw-opt.is-on .nw-radio { box-shadow: inset 0 0 0 5px var(--ink); }
+  .nw-tag { padding: 1px 6px; border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 11px; color: var(--ink-muted); }
+  .nw-cover { display: block; width: 56px; height: 40px; flex: none; border-radius: 6px; overflow: hidden; }
+  .nw-cover.is-big { width: 88px; height: 56px; border-radius: 8px; }
+
   .nw-file { position: relative; display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; height: 32px; padding: 0 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--control-border); font-size: 13px; cursor: pointer; }
   .nw-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
   .nw-file:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .nw-err { margin: 0; color: var(--danger); font-size: 13px; }
-  .nw-row-btns { display: flex; gap: var(--space-2); justify-content: flex-end; }
 
-  .nw-form { display: flex; flex-direction: column; gap: var(--space-6); max-width: 680px; }
-  .nw-picked { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--bg-100); }
+  .nw-picked { display: flex; align-items: center; gap: var(--space-3); }
   .nw-picked div { display: flex; flex-direction: column; min-width: 0; }
-  .nw-picked span { font-size: 13px; }
+  .nw-picked span { font-size: 13px; color: var(--ink-muted); }
   .nw-sec { display: flex; flex-direction: column; gap: var(--space-3); }
   .nw-sec h2 { margin: 0; font-size: 15px; font-weight: 600; }
   .nw-preview { margin: -4px 0 0; font-size: 13px; color: var(--ink-muted); }
-  .nw-preview .u-mono { color: var(--ink); font-size: 12px; }
+  .nw-preview strong { font-weight: 500; color: var(--ink); font-size: 12px; }
   .nw-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
   .nw-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-3); }
   .nw-more { border-top: 1px solid var(--line); padding-top: var(--space-3); }
@@ -517,10 +648,8 @@
   .nw-more[open] summary :global(.u-icon) { transform: rotate(90deg); }
   .nw-more summary span { font-weight: 400; font-size: 13px; }
   .nw-more-body { padding-top: var(--space-4); }
-  .nw-submit { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-4); border-top: 1px solid var(--line); }
 
-  .nw-deploy { display: flex; flex-direction: column; gap: var(--space-4); max-width: 720px; }
-  .nw-steps { list-style: none; margin: 0; padding: var(--space-2) 0; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--bg-100); }
+  .nw-steps { list-style: none; margin: 0; padding: var(--space-2) 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); }
   .nw-step { display: grid; grid-template-columns: 20px auto 1fr auto; align-items: center; gap: var(--space-3); padding: 10px 16px; font-size: 14px; }
   .nw-step.is-wait { color: var(--ink-subtle); }
   .nw-step-glyph { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-strong); }
@@ -531,11 +660,39 @@
   .nw-spin { width: 12px; height: 12px; border: 1.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: nw-spin 700ms linear infinite; }
   @keyframes nw-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .nw-spin { animation-duration: 2s; } }
-  .nw-result { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
-  .nw-result > div:first-child { display: flex; align-items: center; gap: var(--space-2); font-size: 13px; }
+  .nw-addr { display: flex; align-items: center; gap: var(--space-2); font-size: 13px; color: var(--ink-muted); }
 
-  @media (max-width: 860px) {
-    .nw-sources { grid-template-columns: 1fr; }
-    .nw-2, .nw-3 { grid-template-columns: 1fr; }
+  /* Motion: short and light. */
+  .nw-opt { animation: nw-rise 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(min(var(--i, 0), 10) * 25ms); }
+  .nw-opt:active { scale: 0.985; }
+  .nw-opt .nw-cover { transition: scale 220ms cubic-bezier(0.34, 1.4, 0.64, 1); }
+  .nw-opt.is-on .nw-cover { scale: 1.05; }
+  .nw-radio { transition: box-shadow 220ms cubic-bezier(0.34, 1.6, 0.64, 1); }
+  @keyframes nw-rise { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: none; } }
+
+  .nw-steps { position: relative; isolation: isolate; overflow: hidden; }
+  .nw-steps::before, .nw-steps::after { content: ''; position: absolute; left: 25px; top: 28px; bottom: 28px; width: 2px; border-radius: 1px; background: var(--line-strong); }
+  .nw-steps::after { bottom: auto; height: calc((100% - 56px) * var(--progress, 0)); background: var(--ink); transition: height 500ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .nw-step { position: relative; z-index: 1; transition: color 200ms ease; }
+  .nw-step-glyph { background: var(--bg-000); transition: background-color 200ms ease, box-shadow 200ms ease; }
+  .nw-glyph-in { display: grid; place-items: center; animation: nw-pop 280ms cubic-bezier(0.34, 1.6, 0.64, 1) both; }
+  @keyframes nw-pop { from { opacity: 0; scale: 0.4; } to { opacity: 1; scale: 1; } }
+  .nw-step.is-run { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 5%, transparent), transparent) 0 0 / 200% 100% no-repeat; animation: nw-shimmer 1.6s ease-in-out infinite; }
+  @keyframes nw-shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+  .nw-step-detail, .nw-step-time { animation: nw-fade 200ms ease both; }
+  @keyframes nw-fade { from { opacity: 0; } to { opacity: 1; } }
+
+  .nw-done { position: relative; display: grid; place-items: center; width: 44px; height: 44px; margin: 0 auto 8px; border-radius: 50%; background: var(--success); color: var(--bg-000); animation: nw-pop 360ms cubic-bezier(0.34, 1.6, 0.64, 1) both; }
+  .nw-done-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 2px var(--success); animation: nw-ring 700ms 120ms ease-out both; }
+  @keyframes nw-ring { from { opacity: 0.8; scale: 1; } to { opacity: 0; scale: 1.9; } }
+  .nw-addr { animation: nw-rise 260ms 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .nw-opt, .u-flow-card, .nw-glyph-in, .nw-step.is-run, .nw-done, .nw-done-ring, .nw-addr, .nw-step-detail, .nw-step-time { animation: none; }
+    .nw-steps::after, .nw-opt .nw-cover { transition: none; }
+  }
+
+  @media (max-width: 720px) {
+    .nw-grid, .nw-2, .nw-3 { grid-template-columns: 1fr; }
   }
 </style>

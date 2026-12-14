@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::DateTime;
-use futures::io::AsyncReadExt as _;
+use futures::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 use futures::stream;
+use halcyon_core::dns::{DnsConfig, DnsScope};
 use halcyon_core::{
     ClusterNode, FileEntry, GameTemplate, PortExposure, PortProtocol, PowerAction, RuntimeKind,
     SchedulingMode, Server, ServerStats, ServerStatus, memory_to_mib, parse_memory_bytes,
@@ -33,7 +34,8 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::driver::{
-    LogByteStream, RuntimeError, RuntimePortStatus, ServerRuntimeState, WorkloadDriver,
+    LogByteStream, RuntimeError, RuntimePortStatus, ServerRuntimeState, VolumeSnapshotStatus,
+    WorkloadDriver,
 };
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -42,6 +44,20 @@ const MAX_WRITE_FILE_BYTES: usize = 5 * 1024 * 1024;
 pub struct K8sPodDriver {
     client: RwLock<Option<Client>>,
     default_namespace: String,
+    dns: DnsConfig,
+}
+
+/// Annotation the two external-dns instances filter on (`internal` / `public`).
+const DNS_SCOPE_ANNOTATION: &str = "halcyon.io/dns-scope";
+
+fn dns_endpoint_resource() -> ApiResource {
+    ApiResource {
+        group: "externaldns.k8s.io".to_string(),
+        version: "v1alpha1".to_string(),
+        api_version: "externaldns.k8s.io/v1alpha1".to_string(),
+        kind: "DNSEndpoint".to_string(),
+        plural: "dnsendpoints".to_string(),
+    }
 }
 
 impl K8sPodDriver {
@@ -49,6 +65,98 @@ impl K8sPodDriver {
         Self {
             client: RwLock::new(None),
             default_namespace,
+            dns: DnsConfig::default(),
+        }
+    }
+
+    /// Publish server names (see `halcyon_core::dns`).
+    #[must_use]
+    pub fn with_dns(mut self, dns: DnsConfig) -> Self {
+        self.dns = dns;
+        self
+    }
+
+    /// The `DNSEndpoint` objects for a server: `-dns-in` for internal SRV records (the internal A
+    /// record comes from the `LoadBalancer` Service annotation, so it follows the assigned IP) and
+    /// `-dns-pub` for everything public. Records nobody needs are not written.
+    fn dns_endpoints(&self, server: &Server) -> Vec<DynamicObject> {
+        let Some(plan) = halcyon_core::dns::plan(server, &self.dns) else {
+            return Vec::new();
+        };
+        if plan.problem.is_some() {
+            return Vec::new();
+        }
+        let base = Self::resource_name(server);
+        let ar = dns_endpoint_resource();
+        let mut out = Vec::new();
+        for (scope, suffix) in [
+            (DnsScope::Internal, "dns-in"),
+            (DnsScope::Public, "dns-pub"),
+        ] {
+            let endpoints: Vec<serde_json::Value> = plan
+                .records
+                .iter()
+                .filter(|r| r.scope == scope)
+                .filter(|r| !(scope == DnsScope::Internal && r.kind != "SRV"))
+                .filter_map(|r| {
+                    let target = r.value.clone()?;
+                    let mut ep = serde_json::json!({
+                        "dnsName": r.name,
+                        "recordType": r.kind,
+                        "targets": [target],
+                        "recordTTL": r.ttl,
+                    });
+                    if scope == DnsScope::Public {
+                        // Game traffic is not HTTP: never through Cloudflare's proxy.
+                        ep["providerSpecific"] = serde_json::json!([
+                            { "name": "external-dns.alpha.kubernetes.io/cloudflare-proxied", "value": "false" }
+                        ]);
+                    }
+                    Some(ep)
+                })
+                .collect();
+            if endpoints.is_empty() {
+                continue;
+            }
+            let mut obj =
+                DynamicObject::new(&format!("{base}-{suffix}"), &ar).within(&server.k8s_namespace);
+            obj.metadata.labels = Some(Self::base_labels(server));
+            obj.metadata.annotations = Some(BTreeMap::from([(
+                DNS_SCOPE_ANNOTATION.to_string(),
+                scope.as_str().to_string(),
+            )]));
+            obj.data = serde_json::json!({ "spec": { "endpoints": endpoints } });
+            out.push(obj);
+        }
+        out
+    }
+
+    /// Writes the server's DNS objects and removes the ones it no longer needs. DNS never blocks
+    /// a server from starting: failures (for example the `DNSEndpoint` CRD is missing) are logged.
+    async fn sync_dns(&self, client: &Client, server: &Server) {
+        let ns = self.namespace(server);
+        let api: Api<DynamicObject> =
+            Api::namespaced_with(client.clone(), &ns, &dns_endpoint_resource());
+        let apply = PatchParams::apply("halcyon-controller").force();
+        let desired = self.dns_endpoints(server);
+        let base = Self::resource_name(server);
+        for suffix in ["dns-in", "dns-pub"] {
+            let name = format!("{base}-{suffix}");
+            let result = match desired
+                .iter()
+                .find(|o| o.metadata.name.as_deref() == Some(&name))
+            {
+                Some(obj) => api
+                    .patch(&name, &apply, &Patch::Apply(obj))
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                None => ignore_not_found(api.delete(&name, &DeleteParams::default()).await)
+                    .map_err(|e| e.to_string()),
+            };
+            if let Err(err) = result {
+                warn!(server = %server.name, record = %name, error = %err, "could not sync DNS records (is external-dns with the DNSEndpoint CRD installed?)");
+            }
         }
     }
 
@@ -607,7 +715,7 @@ pub fn derive_pod_state(pod: &Pod) -> (ServerStatus, Option<String>, Option<Stri
     let node = pod.spec.as_ref().and_then(|s| s.node_name.clone());
     if pod.metadata.deletion_timestamp.is_some() {
         return (
-            ServerStatus::Stopped,
+            ServerStatus::Stopping,
             node,
             Some("Pod terminating".to_string()),
         );
@@ -813,7 +921,26 @@ impl WorkloadDriver for K8sPodDriver {
         }
 
         let svcs: Api<Service> = Api::namespaced(client.clone(), &ns);
-        let desired_services = build_services(server, template);
+        let mut desired_services = build_services(server, template);
+        let internal_name = halcyon_core::dns::plan(server, &self.dns)
+            .filter(|p| p.problem.is_none() && self.dns.internal)
+            .map(|p| p.hostname);
+        if let Some(hostname) = internal_name
+            && let Some(svc) = desired_services.iter_mut().find(|s| {
+                s.spec.as_ref().and_then(|sp| sp.type_.as_deref()) == Some("LoadBalancer")
+            })
+        {
+            let ann = svc.metadata.annotations.get_or_insert_with(BTreeMap::new);
+            ann.insert(
+                "external-dns.alpha.kubernetes.io/hostname".to_string(),
+                hostname,
+            );
+            ann.insert(
+                "external-dns.alpha.kubernetes.io/ttl".to_string(),
+                self.dns.ttl.to_string(),
+            );
+            ann.insert(DNS_SCOPE_ANNOTATION.to_string(), "internal".to_string());
+        }
         let mut desired_names = Vec::with_capacity(desired_services.len());
         for svc in desired_services {
             let svc_name = svc.metadata.name.clone().unwrap_or_default();
@@ -839,6 +966,10 @@ impl WorkloadDriver for K8sPodDriver {
         let stss: Api<StatefulSet> = Api::namespaced(client, &ns);
         stss.patch(&sts_name, &apply, &Patch::Apply(&sts)).await?;
 
+        if let Ok(client) = self.try_client().await {
+            self.sync_dns(&client, server).await;
+        }
+
         info!(server = %server.name, namespace = %ns, "reconciled k8s-pod workload");
         Ok(())
     }
@@ -859,6 +990,16 @@ impl WorkloadDriver for K8sPodDriver {
 
         let jobs: Api<Job> = Api::namespaced(client.clone(), &ns);
         ignore_not_found(jobs.delete(&format!("{base_name}-reinstall"), &dp).await)?;
+
+        let dns: Api<DynamicObject> =
+            Api::namespaced_with(client.clone(), &ns, &dns_endpoint_resource());
+        for suffix in ["dns-in", "dns-pub"] {
+            if let Err(err) =
+                ignore_not_found(dns.delete(&format!("{base_name}-{suffix}"), &dp).await)
+            {
+                warn!(server = %server.name, error = %err, "could not remove DNS records");
+            }
+        }
 
         let pvcs: Api<PersistentVolumeClaim> = Api::namespaced(client, &ns);
         ignore_not_found(pvcs.delete(&format!("{base_name}-data"), &dp).await)?;
@@ -993,7 +1134,7 @@ impl WorkloadDriver for K8sPodDriver {
         )?;
         ignore_not_found(pods.delete(&pod_name, &DeleteParams::default()).await)?;
 
-        let jobs: Api<Job> = Api::namespaced(client, &ns);
+        let jobs: Api<Job> = Api::namespaced(client.clone(), &ns);
         let job_name = format!("{base_name}-reinstall");
         ignore_not_found(jobs.delete(&job_name, &DeleteParams::background()).await)?;
 
@@ -1048,12 +1189,14 @@ impl WorkloadDriver for K8sPodDriver {
         };
 
         jobs.create(&PostParams::default(), &job).await?;
-        for _ in 0..30 {
+        let mut completed = false;
+        for _ in 0..15 {
             tokio::time::sleep(Duration::from_secs(1)).await;
             if let Some(j) = jobs.get_opt(&job_name).await?
                 && let Some(st) = j.status.as_ref()
             {
                 if st.succeeded.unwrap_or(0) > 0 {
+                    completed = true;
                     break;
                 }
                 if st.failed.unwrap_or(0) > 0 {
@@ -1063,6 +1206,55 @@ impl WorkloadDriver for K8sPodDriver {
                     ));
                 }
             }
+        }
+        if !completed {
+            // Long PVC detach or cold busybox pull: finish watching in the background so the
+            // HTTP handler returns before kronos-http's 30s request timeout.
+            let bg_driver = Self {
+                client: RwLock::new(Some(client)),
+                default_namespace: self.default_namespace.clone(),
+                dns: self.dns.clone(),
+            };
+            let bg_server = server.clone();
+            let bg_template = template.clone();
+            let bg_ns = bg_driver.namespace(server);
+            tokio::spawn(async move {
+                let Ok(bg_client) = bg_driver.try_client().await else {
+                    return;
+                };
+                let bg_jobs: Api<Job> = Api::namespaced(bg_client, &bg_ns);
+                for _ in 0..120 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    match bg_jobs.get_opt(&job_name).await {
+                        Ok(Some(j)) => {
+                            if let Some(st) = j.status.as_ref() {
+                                if st.succeeded.unwrap_or(0) > 0 {
+                                    break;
+                                }
+                                if st.failed.unwrap_or(0) > 0 {
+                                    warn!(server = %bg_server.name, "reinstall marker cleanup job failed");
+                                    let _ = bg_jobs
+                                        .delete(&job_name, &DeleteParams::background())
+                                        .await;
+                                    return;
+                                }
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(err) => {
+                            warn!(server = %bg_server.name, error = %err, "failed polling reinstall job");
+                            return;
+                        }
+                    }
+                }
+                let _ = bg_jobs.delete(&job_name, &DeleteParams::background()).await;
+                let mut srv = bg_server;
+                srv.status = ServerStatus::Starting;
+                if let Err(err) = bg_driver.ensure_server(&srv, &bg_template).await {
+                    warn!(server = %srv.name, error = %err, "failed scaling server back up after reinstall");
+                }
+            });
+            return Ok(());
         }
         ignore_not_found(jobs.delete(&job_name, &DeleteParams::background()).await)?;
 
@@ -1346,10 +1538,10 @@ impl WorkloadDriver for K8sPodDriver {
         };
         let reader = pods.log_stream(&pod_name, &params).await?;
         let chunk_stream = stream::try_unfold(reader, |mut r| async move {
-            let mut buf = [0u8; 4096];
-            match r.read(&mut buf).await {
+            let mut buf = Vec::new();
+            match (&mut r).take(65_536).read_until(b'\n', &mut buf).await {
                 Ok(0) => Ok(None),
-                Ok(n) => Ok(Some((String::from_utf8_lossy(&buf[..n]).into_owned(), r))),
+                Ok(_) => Ok(Some((String::from_utf8_lossy(&buf).into_owned(), r))),
                 Err(err) => Err(RuntimeError::Io(err.to_string())),
             }
         });
@@ -1767,7 +1959,19 @@ R=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || exit 2
 mkdir -p -- "$(dirname -- "$ROOT/$DEST")"
 DP=$(cd -P -- "$(dirname -- "$ROOT/$DEST")" 2>/dev/null && pwd -P) || exit 2
 case "$DP" in "$R"|"$R"/*) ;; *) echo "destination escapes root" >&2; exit 3 ;; esac
-cd -- "$R" && tar -czf "$ROOT/$DEST" -- "$@"
+case "$DEST" in
+  *.zip)
+    if command -v zip >/dev/null 2>&1; then
+      cd -- "$R" && zip -rq -- "$ROOT/$DEST" "$@"
+    else
+      echo "zip utility is not installed in this container; use a .tar.gz archive name instead" >&2
+      exit 4
+    fi
+    ;;
+  *)
+    cd -- "$R" && tar -czf "$ROOT/$DEST" -- "$@"
+    ;;
+esac
 "#;
         let mut cmd = vec![
             "sh".to_string(),
@@ -1867,6 +2071,48 @@ esac
         let ar = volume_snapshot_api_resource();
         let api: Api<DynamicObject> = Api::namespaced_with(client, &ns, &ar);
         ignore_not_found(api.delete(snapshot_name, &DeleteParams::default()).await)
+    }
+
+    async fn list_volume_snapshots(
+        &self,
+        server: &Server,
+    ) -> Result<HashMap<String, VolumeSnapshotStatus>, RuntimeError> {
+        let client = self.try_client().await?;
+        let ns = self.namespace(server);
+        let ar = volume_snapshot_api_resource();
+        let api: Api<DynamicObject> = Api::namespaced_with(client, &ns, &ar);
+        let lp = ListParams::default().labels(&format!("halcyon.io/server-id={}", server.id));
+        let list = api.list(&lp).await?;
+        let mut out = HashMap::with_capacity(list.items.len());
+        for obj in list.items {
+            let Some(name) = obj.metadata.name else {
+                continue;
+            };
+            let status = obj.data.get("status");
+            let ready_to_use = status
+                .and_then(|s| s.get("readyToUse"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let restore_size_bytes = status
+                .and_then(|s| s.get("restoreSize"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|raw| parse_memory_bytes(raw).ok())
+                .and_then(|b| i64::try_from(b).ok());
+            let error = status
+                .and_then(|s| s.get("error"))
+                .and_then(|e| e.get("message"))
+                .and_then(serde_json::Value::as_str)
+                .map(ToString::to_string);
+            out.insert(
+                name,
+                VolumeSnapshotStatus {
+                    ready_to_use,
+                    restore_size_bytes,
+                    error,
+                },
+            );
+        }
+        Ok(out)
     }
 
     fn render_manifests_yaml(
@@ -2107,6 +2353,10 @@ mod tests {
                     external_port: None,
                 },
             ],
+            dns_name: None,
+            dns_public: false,
+            dns_srv_service: None,
+            dns_srv_port: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -2309,5 +2559,18 @@ mod tests {
         let (st3, _, msg3) = derive_pod_state(&running);
         assert_eq!(st3, ServerStatus::Running);
         assert!(msg3.is_none());
+
+        let terminating = Pod {
+            metadata: ObjectMeta {
+                deletion_timestamp: Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                    k8s_openapi::jiff::Timestamp::now(),
+                )),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (st4, _, msg4) = derive_pod_state(&terminating);
+        assert_eq!(st4, ServerStatus::Stopping);
+        assert_eq!(msg4.as_deref(), Some("Pod terminating"));
     }
 }

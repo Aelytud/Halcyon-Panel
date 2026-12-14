@@ -6,7 +6,9 @@ pub mod servers;
 pub mod templates;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post};
+use halcyon_core::DEFAULT_BODY_LIMIT_BYTES;
 
 use crate::state::AppState;
 
@@ -16,6 +18,8 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/access", get(access::get_access))
         .route("/api/v1/nodes", get(nodes::list_nodes))
+        .route("/api/v1/dns", get(servers::dns_info))
+        .route("/api/v1/dns/check", get(servers::dns_check))
         .route("/api/v1/audit-logs", get(ops::list_global_audit_logs))
         .route(
             "/api/v1/templates",
@@ -56,7 +60,8 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/servers/{id}/files",
             get(servers::get_files)
                 .put(servers::put_file)
-                .delete(servers::delete_file),
+                .delete(servers::delete_file)
+                .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT_BYTES)),
         )
         .route("/api/v1/servers/{id}/files/mkdir", post(ops::mkdir_file))
         .route("/api/v1/servers/{id}/files/rename", post(ops::rename_file))
@@ -72,7 +77,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/servers/{id}/files/download",
             get(ops::download_file),
         )
-        .route("/api/v1/servers/{id}/files/upload", post(ops::upload_file))
+        .route(
+            "/api/v1/servers/{id}/files/upload",
+            post(ops::upload_file).layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT_BYTES)),
+        )
         .route(
             "/api/v1/servers/{id}/config/apply",
             post(ops::apply_config_files),
@@ -106,6 +114,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/servers/{id}/permissions/{grant_id}",
             delete(servers::delete_server_permission),
+        )
+        .route(
+            "/api/v1/servers/{id}/share-targets",
+            get(servers::list_share_targets),
         )
         .route("/api/v1/rbac/synced-groups", get(rbac::list_groups))
         .route("/api/v1/rbac/users", get(rbac::list_users))

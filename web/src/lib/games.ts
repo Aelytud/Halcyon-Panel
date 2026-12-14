@@ -1,32 +1,35 @@
-// What players call a template, and which kind of picture suits it. Pictures are drawn by
-// GameArt (our own illustrations, no game artwork), varied per server so two Minecraft
-// servers do not look the same.
+// What players call a template, and which picture suits it. GameArt shows the game's own
+// banner from Steam's CDN when the game is on Steam (loaded from Steam, not shipped with
+// Halcyon), and otherwise a stock landscape photo for the scene, varied per server.
 
 export type Scene = 'blocks' | 'fjord' | 'industry' | 'desert' | 'night';
 
 interface Game {
   name: string;
   scene: Scene;
+  /** Steam app id, for the official banner. */
+  /** Name of the game's own banner in static/images/games (`{art}.jpg`, `{art}-hero.jpg`). */
+  art?: string;
 }
 
 const GAMES: Record<string, Game> = {
-  paper: { name: 'Minecraft', scene: 'blocks' },
-  purpur: { name: 'Minecraft', scene: 'blocks' },
-  spigot: { name: 'Minecraft', scene: 'blocks' },
-  fabric: { name: 'Minecraft', scene: 'blocks' },
-  forge: { name: 'Minecraft', scene: 'blocks' },
-  vanilla: { name: 'Minecraft', scene: 'blocks' },
-  minecraft: { name: 'Minecraft', scene: 'blocks' },
-  bedrock: { name: 'Minecraft Bedrock', scene: 'blocks' },
-  valheim: { name: 'Valheim', scene: 'fjord' },
-  enshrouded: { name: 'Enshrouded', scene: 'fjord' },
-  factorio: { name: 'Factorio', scene: 'industry' },
-  satisfactory: { name: 'Satisfactory', scene: 'industry' },
-  cs2: { name: 'Counter-Strike 2', scene: 'desert' },
-  csgo: { name: 'Counter-Strike', scene: 'desert' },
-  rust: { name: 'Rust', scene: 'desert' },
-  arma3: { name: 'Arma 3', scene: 'desert' },
-  terraria: { name: 'Terraria', scene: 'night' }
+  paper: { name: 'Minecraft', scene: 'blocks', art: 'minecraft' },
+  purpur: { name: 'Minecraft', scene: 'blocks', art: 'minecraft' },
+  spigot: { name: 'Minecraft', scene: 'blocks', art: 'minecraft' },
+  fabric: { name: 'Minecraft', scene: 'blocks', art: 'minecraft' },
+  forge: { name: 'Minecraft', scene: 'blocks', art: 'minecraft' },
+  vanilla: { name: 'Minecraft', scene: 'blocks', art: 'minecraft' },
+  minecraft: { name: 'Minecraft', scene: 'blocks', art: 'minecraft' },
+  bedrock: { name: 'Minecraft Bedrock', scene: 'blocks', art: 'minecraft' },
+  valheim: { name: 'Valheim', scene: 'fjord', art: 'valheim' },
+  enshrouded: { name: 'Enshrouded', scene: 'fjord', art: 'enshrouded' },
+  factorio: { name: 'Factorio', scene: 'industry', art: 'factorio' },
+  satisfactory: { name: 'Satisfactory', scene: 'industry', art: 'satisfactory' },
+  cs2: { name: 'Counter-Strike 2', scene: 'desert', art: 'cs2' },
+  csgo: { name: 'Counter-Strike', scene: 'desert', art: 'cs2' },
+  rust: { name: 'Rust', scene: 'desert', art: 'rust' },
+  arma3: { name: 'Arma 3', scene: 'desert', art: 'arma3' },
+  terraria: { name: 'Terraria', scene: 'night', art: 'terraria' }
 };
 
 export function gameOf(templateSlug: string): Game {
@@ -47,4 +50,4 @@ export function seeded(seed: string): () => number {
   };
 }
 
-export const hsl = (h: number, s: number, l: number, a = 1) => `hsl(${h} ${s}% ${l}% / ${a})`;
+/** The official Steam banner: the wide hero art (no logo) or the store header (with logo). */

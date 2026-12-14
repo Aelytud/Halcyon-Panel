@@ -149,6 +149,22 @@
         "pinned"
       ]
     },
+    "SrvSpec": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "description": "Name of the port in `ports` the record points at.",
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "port"
+      ]
+    },
     "StartupSpec": {
       "type": "object",
       "properties": {
@@ -211,6 +227,24 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "TemplateDns": {
+      "description": "How the game finds a server by name.",
+      "type": "object",
+      "properties": {
+        "srv": {
+          "description": "SRV record the game client looks up, e.g. `minecraft` for `_minecraft._tcp.<name>`.\nWithout it players need `name:port` unless the game runs on its default port.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SrvSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       }
     },
@@ -308,6 +342,12 @@
           "default": [],
           "items": {
             "$ref": "#/$defs/ConfigFileSpec"
+          }
+        },
+        "dns": {
+          "$ref": "#/$defs/TemplateDns",
+          "default": {
+            "srv": null
           }
         },
         "image": {

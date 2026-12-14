@@ -141,10 +141,13 @@ pub async fn reinstall_server(
     )
     .await;
 
-    Ok(Json(ServerResponse {
+    Ok(Json(ServerResponse::new(
+        &state,
         server,
         cluster_warning,
-    }))
+        &principal,
+        &grants,
+    )))
 }
 
 pub async fn get_server_stats(
@@ -591,20 +594,57 @@ pub async fn list_backups(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.into_iter()
-            .map(|r| BackupRecord {
-                id: r.get("id"),
-                server_id: r.get("server_id"),
-                name: r.get("name"),
-                backend: r.get("backend"),
-                snapshot_name: r.get("snapshot_name"),
-                size_bytes: r.get("size_bytes"),
-                status: r.get("status"),
-                created_at: r.get("created_at"),
-            })
-            .collect(),
-    ))
+    let mut records: Vec<BackupRecord> = rows
+        .into_iter()
+        .map(|r| BackupRecord {
+            id: r.get("id"),
+            server_id: r.get("server_id"),
+            name: r.get("name"),
+            backend: r.get("backend"),
+            snapshot_name: r.get("snapshot_name"),
+            size_bytes: r.get("size_bytes"),
+            status: r.get("status"),
+            created_at: r.get("created_at"),
+        })
+        .collect();
+
+    let needs_refresh = records
+        .iter()
+        .any(|b| b.status == "creating" || b.size_bytes.is_none());
+    if needs_refresh
+        && let Ok(driver) = state.drivers.get(server.runtime)
+        && let Ok(snaps) = driver.list_volume_snapshots(&server).await
+    {
+        for rec in &mut records {
+            let Some(snap_name) = rec.snapshot_name.as_deref() else {
+                continue;
+            };
+            let Some(snap) = snaps.get(snap_name) else {
+                continue;
+            };
+            let next_status = if snap.error.is_some() {
+                "failed"
+            } else if snap.ready_to_use {
+                "completed"
+            } else {
+                rec.status.as_str()
+            };
+            let next_size = snap.restore_size_bytes.or(rec.size_bytes);
+            if next_status != rec.status || next_size != rec.size_bytes {
+                let _ =
+                    sqlx::query("UPDATE backups SET status = $2, size_bytes = $3 WHERE id = $1")
+                        .bind(rec.id)
+                        .bind(next_status)
+                        .bind(next_size)
+                        .execute(&state.db)
+                        .await;
+                rec.status = next_status.to_string();
+                rec.size_bytes = next_size;
+            }
+        }
+    }
+
+    Ok(Json(records))
 }
 
 pub async fn create_backup(

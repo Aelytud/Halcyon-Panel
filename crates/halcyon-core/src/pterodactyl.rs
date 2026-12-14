@@ -410,6 +410,7 @@ pub fn convert_pterodactyl_egg_to_template(
             install,
             query: QuerySpec::default(),
             mods: ModsSpec::default(),
+            dns: crate::template::TemplateDns::default(),
         },
     };
 

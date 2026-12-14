@@ -72,6 +72,26 @@ pub struct TemplateSpec {
     pub query: QuerySpec,
     #[serde(default)]
     pub mods: ModsSpec,
+    #[serde(default)]
+    pub dns: TemplateDns,
+}
+
+/// How the game finds a server by name.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateDns {
+    /// SRV record the game client looks up, e.g. `minecraft` for `_minecraft._tcp.<name>`.
+    /// Without it players need `name:port` unless the game runs on its default port.
+    #[serde(default)]
+    pub srv: Option<SrvSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SrvSpec {
+    pub service: String,
+    /// Name of the port in `ports` the record points at.
+    pub port: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -389,6 +409,76 @@ impl GameTemplate {
         Ok(merged)
     }
 
+    /// Validates a full-map `envVars` replacement on server update (`PATCH /servers/{id}`).
+    ///
+    /// Admins replace the full map (allowing deletion of custom variables; omitted declared
+    /// variables revert to template defaults). Non-admins keep existing locked or undeclared
+    /// variables unchanged while updating or resetting user-editable variables.
+    pub fn validate_env_vars_update(
+        &self,
+        existing: &HashMap<String, String>,
+        requested: &HashMap<String, String>,
+        is_admin: bool,
+    ) -> Result<HashMap<String, String>, TemplateError> {
+        if is_admin {
+            return self.validate_env_vars(requested, true);
+        }
+
+        let mut merged = HashMap::new();
+        for var in &self.spec.variables {
+            let val = if var.user_editable {
+                var.default.clone()
+            } else {
+                existing
+                    .get(&var.key)
+                    .cloned()
+                    .unwrap_or_else(|| var.default.clone())
+            };
+            merged.insert(var.key.clone(), val);
+        }
+        for (k, v) in existing {
+            if !self.spec.variables.iter().any(|var| &var.key == k) {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+
+        for (key, value) in requested {
+            if !is_valid_env_key(key) {
+                return Err(TemplateError::Validation(format!(
+                    "invalid environment variable key '{key}'"
+                )));
+            }
+            if value.contains('\0') {
+                return Err(TemplateError::Validation(format!(
+                    "environment variable '{key}' contains invalid NUL byte"
+                )));
+            }
+            if let Some(decl) = self.spec.variables.iter().find(|v| &v.key == key) {
+                if decl.user_editable {
+                    merged.insert(key.clone(), value.clone());
+                } else {
+                    let current = existing.get(key).unwrap_or(&decl.default);
+                    if value != current {
+                        return Err(TemplateError::Validation(format!(
+                            "variable '{key}' is not user-editable"
+                        )));
+                    }
+                }
+            } else if existing.get(key) != Some(value) {
+                return Err(TemplateError::Validation(format!(
+                    "undeclared environment variable '{key}' requires admin privileges"
+                )));
+            }
+        }
+
+        for var in &self.spec.variables {
+            let val = merged.get(&var.key).map_or_default(String::as_str);
+            validate_variable_rules(&var.key, val, &var.rules)?;
+        }
+
+        Ok(merged)
+    }
+
     /// Renders a shell-safe startup script that references container environment variables
     /// (`"${VAR}"` / `${VAR}`) instead of interpolating user-controlled strings, and uses
     /// `exec` for simple single commands so PID 1 receives `SIGTERM`.
@@ -686,5 +776,54 @@ mod tests {
         let mut ok = HashMap::new();
         ok.insert("SERVER_MEMORY".to_string(), "4096".to_string());
         assert!(tpl.validate_env_vars(&ok, false).is_ok());
+    }
+
+    #[test]
+    fn validates_env_vars_update_supports_admin_delete_and_preserves_non_admin_locked() {
+        let yaml = include_str!("../../../examples/templates/minecraft-paper.yaml");
+        let mut tpl = GameTemplate::from_yaml(yaml).unwrap();
+        tpl.spec.variables[0].user_editable = false;
+
+        let mut existing = HashMap::new();
+        existing.insert("SERVER_JARFILE".to_string(), "custom.jar".to_string());
+        existing.insert("MINECRAFT_VERSION".to_string(), "1.21.4".to_string());
+        existing.insert("SERVER_MEMORY".to_string(), "4096".to_string());
+        existing.insert("EULA".to_string(), "TRUE".to_string());
+        existing.insert("ADMIN_CUSTOM".to_string(), "keep-me".to_string());
+
+        // Admin removes ADMIN_CUSTOM by omitting it from the replacement map.
+        let mut admin_req = existing.clone();
+        admin_req.remove("ADMIN_CUSTOM");
+        let admin_res = tpl
+            .validate_env_vars_update(&existing, &admin_req, true)
+            .unwrap();
+        assert!(!admin_res.contains_key("ADMIN_CUSTOM"));
+
+        // Non-admin edits only user-editable fields; locked + admin custom vars are preserved.
+        let mut user_req = HashMap::new();
+        user_req.insert("MINECRAFT_VERSION".to_string(), "1.21.5".to_string());
+        user_req.insert("SERVER_MEMORY".to_string(), "6144".to_string());
+        user_req.insert("EULA".to_string(), "TRUE".to_string());
+        let user_res = tpl
+            .validate_env_vars_update(&existing, &user_req, false)
+            .unwrap();
+        assert_eq!(user_res.get("SERVER_JARFILE").unwrap(), "custom.jar");
+        assert_eq!(user_res.get("ADMIN_CUSTOM").unwrap(), "keep-me");
+        assert_eq!(user_res.get("MINECRAFT_VERSION").unwrap(), "1.21.5");
+
+        // Non-admin attempting to alter locked or undeclared variables is rejected.
+        let mut bad_user_req = user_req.clone();
+        bad_user_req.insert("ADMIN_CUSTOM".to_string(), "tampered".to_string());
+        assert!(
+            tpl.validate_env_vars_update(&existing, &bad_user_req, false)
+                .is_err()
+        );
+
+        let mut bad_locked_req = user_req;
+        bad_locked_req.insert("SERVER_JARFILE".to_string(), "other.jar".to_string());
+        assert!(
+            tpl.validate_env_vars_update(&existing, &bad_locked_req, false)
+                .is_err()
+        );
     }
 }

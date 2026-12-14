@@ -145,6 +145,7 @@ pub enum ServerStatus {
     #[default]
     Stopped,
     Starting,
+    Stopping,
     Running,
     Degraded,
     Failed,
@@ -220,6 +221,18 @@ pub struct Server {
     pub image: Option<String>,
     pub active_node: Option<String>,
     pub ports: Vec<ServerPort>,
+    /// Name under the DNS zone (`survival` → `survival.play.example.com`).
+    #[serde(default)]
+    pub dns_name: Option<String>,
+    /// Also publish the name on the internet (Cloudflare).
+    #[serde(default)]
+    pub dns_public: bool,
+    /// SRV service from the template (`minecraft` → `_minecraft._tcp`).
+    #[serde(default)]
+    pub dns_srv_service: Option<String>,
+    /// Port (by name) the SRV record points at.
+    #[serde(default)]
+    pub dns_srv_port: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

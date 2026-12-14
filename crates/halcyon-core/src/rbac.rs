@@ -347,6 +347,10 @@ mod tests {
             image: None,
             active_node: Some("pve-01".to_string()),
             ports: Vec::new(),
+            dns_name: None,
+            dns_public: false,
+            dns_srv_service: None,
+            dns_srv_port: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

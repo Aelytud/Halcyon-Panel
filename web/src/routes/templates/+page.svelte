@@ -4,6 +4,7 @@
     Badge,
     Button,
     Callout,
+    Checkbox,
     CodeBlock,
     ConfirmDialog,
     Dialog,
@@ -12,11 +13,13 @@
     PageHeader,
     Segmented,
     Table,
+    errorMessage,
     pushToast,
     type IconName,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
+  import { hasPerm } from '$lib/state/session.svelte.js';
   import { templateColor, templateIcon, type TemplateRecord } from '$lib/types/halcyon.js';
 
   type TemplateRow = TemplateRecord & Record<string, unknown>;
@@ -28,12 +31,19 @@
 
   let showYamlModal = $state(false);
   let yamlInput = $state('');
+  let yamlError = $state<string | null>(null);
 
   let showEggModal = $state(false);
   let eggJsonInput = $state('');
+  let eggOverwrite = $state(false);
+  let eggError = $state<string | null>(null);
   let importing = $state(false);
   let deleteTarget = $state<TemplateRecord | null>(null);
   let deleting = $state(false);
+
+  const canManageTemplates = $derived(hasPerm('template.manage'));
+  const canImportEgg = $derived(hasPerm('egg.import') || hasPerm('template.manage'));
+  const canCreateServer = $derived(hasPerm('server.create'));
 
   async function loadTemplates(): Promise<void> {
     error = null;
@@ -43,7 +53,7 @@
         selectedId = templates[0].id;
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed loading templates';
+      error = errorMessage(err);
     }
   }
 
@@ -56,6 +66,7 @@
   );
 
   async function createFromYaml(): Promise<void> {
+    yamlError = null;
     try {
       const rec = await api.post<TemplateRecord>('/templates', { yaml: yamlInput });
       showYamlModal = false;
@@ -64,22 +75,26 @@
       selectedId = rec.id;
       pushToast({ title: `Saved ${rec.name}`, tone: 'success' });
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Invalid YAML template';
+      yamlError = errorMessage(err);
     }
   }
 
   async function importEgg(): Promise<void> {
     importing = true;
-    error = null;
+    eggError = null;
     try {
-      const rec = await api.post<TemplateRecord>('/templates/import/pterodactyl', { eggJson: eggJsonInput });
+      const rec = await api.post<TemplateRecord>('/templates/import/pterodactyl', {
+        eggJson: eggJsonInput,
+        overwrite: eggOverwrite
+      });
       showEggModal = false;
       eggJsonInput = '';
+      eggOverwrite = false;
       await loadTemplates();
       selectedId = rec.id;
       pushToast({ title: `Imported ${rec.name}`, tone: 'success' });
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed importing Pterodactyl egg';
+      eggError = errorMessage(err);
     } finally {
       importing = false;
     }
@@ -97,7 +112,7 @@
       await loadTemplates();
       pushToast({ title: `Deleted ${tgt.name}`, tone: 'info' });
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed deleting template';
+      error = errorMessage(err);
       deleteTarget = null;
     } finally {
       deleting = false;
@@ -153,10 +168,14 @@
           ]}
           onchange={(v) => (viewMode = v === 'table' ? 'table' : 'grid')}
         />
-        <Button size="sm" onclick={() => (showYamlModal = true)}>Add YAML</Button>
-        <Button size="sm" variant="primary" icon="upload" onclick={() => (showEggModal = true)}>
-          Import Pterodactyl egg
-        </Button>
+        {#if canManageTemplates}
+          <Button size="sm" onclick={() => { yamlError = null; showYamlModal = true; }}>Add YAML</Button>
+        {/if}
+        {#if canImportEgg}
+          <Button size="sm" variant="primary" icon="upload" onclick={() => { eggError = null; showEggModal = true; }}>
+            Import Pterodactyl egg
+          </Button>
+        {/if}
       {/snippet}
     </PageHeader>
 
@@ -191,14 +210,16 @@
                 <span class="u-mono u-muted" style="font-size: 12px">
                   {tpl.spec.spec.resources.limits.cpu} · {tpl.spec.spec.resources.limits.memory} · {tpl.spec.spec.storage.sizeGi} GiB
                 </span>
-                <Button
-                  size="sm"
-                  variant="success"
-                  icon="play"
-                  onclick={() => void goto(`/servers/new?template=${encodeURIComponent(tpl.slug)}`)}
-                >
-                  Deploy
-                </Button>
+                {#if canCreateServer}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="play"
+                    onclick={() => void goto(`/servers/new?template=${encodeURIComponent(tpl.slug)}`)}
+                  >
+                    Deploy
+                  </Button>
+                {/if}
               </div>
             </article>
           {/each}
@@ -239,6 +260,12 @@
             placeholder={'{ "name": "..." }'}
           ></textarea>
         </label>
+
+        <Checkbox bind:checked={eggOverwrite} label="Overwrite existing template with the same ID" />
+
+        {#if eggError}
+          <Callout tone="danger" word="Import failed">{eggError}</Callout>
+        {/if}
       </div>
 
       {#snippet footer()}
@@ -261,7 +288,12 @@
       maxWidth="640px"
       onclose={() => (showYamlModal = false)}
     >
-      <textarea bind:value={yamlInput} class="a-editor-area" style="min-height: 260px"></textarea>
+      <div style="display: flex; flex-direction: column; gap: 12px">
+        <textarea bind:value={yamlInput} class="a-editor-area" style="min-height: 260px"></textarea>
+        {#if yamlError}
+          <Callout tone="danger" word="Invalid YAML">{yamlError}</Callout>
+        {/if}
+      </div>
 
       {#snippet footer()}
         <Button variant="ghost" onclick={() => (showYamlModal = false)}>Cancel</Button>
@@ -275,15 +307,19 @@
   {#if selected}
     <Inspector title={selected.name} subtitle={`${selected.slug} · ${selected.source}`}>
       {#snippet actions()}
-        <Button
-          size="sm"
-          variant="success"
-          icon="play"
-          onclick={() => void goto(`/servers/new?template=${encodeURIComponent(selected.slug)}`)}
-        >
-          Deploy
-        </Button>
-        <Button size="sm" variant="danger" onclick={() => (deleteTarget = selected)}>Delete</Button>
+        {#if canCreateServer}
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="play"
+            onclick={() => void goto(`/servers/new?template=${encodeURIComponent(selected.slug)}`)}
+          >
+            Deploy
+          </Button>
+        {/if}
+        {#if canManageTemplates}
+          <Button size="sm" variant="danger" onclick={() => (deleteTarget = selected)}>Delete</Button>
+        {/if}
       {/snippet}
 
       <div class="u-section">
@@ -295,7 +331,7 @@
           <dd class="is-mono">{selected.spec.spec.image.default}</dd>
           <dt>Storage</dt>
           <dd class="is-mono">
-            {selected.spec.spec.storage.sizeGi} GiB · {selected.spec.spec.storage.storageClass}
+            {selected.spec.spec.storage.sizeGi} GiB · {selected.spec.spec.storage.storageClass || 'Cluster default'}
           </dd>
         </dl>
       </div>

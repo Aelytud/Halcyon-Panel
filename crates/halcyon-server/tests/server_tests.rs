@@ -27,7 +27,7 @@ async fn app(cfg: Config) -> axum::Router {
         .permission_resolver(Arc::new(rbac.clone()))
         .build()
         .unwrap();
-    let server = kronos_http::Server::new(cfg.server.clone());
+    let server = kronos_http::Server::new(cfg.effective_server_config());
     server.app(auth.install(router(AppState::new(db, Arc::new(cfg), drivers, rbac))))
 }
 
@@ -92,6 +92,7 @@ async fn every_domain_route_requires_authentication() {
         "/api/v1/nodes",
         "/api/v1/templates",
         "/api/v1/servers",
+        "/api/v1/servers/00000000-0000-0000-0000-000000000001/share-targets",
         "/api/v1/rbac/groups",
         "/api/v1/rbac/permissions",
     ] {
@@ -146,4 +147,23 @@ async fn grp_halcyon_admin_gets_full_permissions_without_role_mappings_table() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn large_file_upload_up_to_5_mib_is_not_rejected_with_413() {
+    let app = app(forward_auth_config()).await;
+    let payload = vec![b'a'; 3 * 1024 * 1024];
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/servers/00000000-0000-0000-0000-000000000001/files/upload?path=mods/test.jar")
+        .header("x-authentik-uid", "u-1")
+        .header("x-authentik-username", "mallory")
+        .header("x-authentik-groups", "grp-halcyon-admin")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from(payload))
+        .unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 5], 4000))));
+    let resp = app.oneshot(req).await.unwrap();
+    assert_ne!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }

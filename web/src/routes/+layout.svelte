@@ -1,25 +1,36 @@
 <script lang="ts">
-  import { installKeyNav } from '@aelytud/kronos-ui';
-  import '../app.css';
-  import type { Snippet } from 'svelte';
-  import { goto } from '$app/navigation';
+  import { env as publicEnv } from '$env/dynamic/public';
+  import { goto, onNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import {
     Callout,
     EmptyState,
     KronosShell,
-    Status,
     ToastViewport,
-    DataSourceBanner,
+    installKeyNav,
+    kronosApps,
+    pageTransition,
     registerHotkey,
     type CommandGroup,
     type NavGroupDef,
-    type NavItemDef
+    type NavItemDef,
+    type NotificationItem
   } from '@aelytud/kronos-ui';
+  import type { Snippet } from 'svelte';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+  import '../app.css';
   import {
-    getClusterAlert,
-    getClusterSummary,
+    canViewAccess,
+    getAccess,
+    getAlertServerCount,
+    getShellAlerts,
+    getShellPrincipal,
+    hasAnyPerm,
+    hasPerm,
+    isAccessLoaded,
+    isAdmin,
     loadShellState,
+    refreshShellAlerts,
     session
   } from '$lib/state/session.svelte.js';
 
@@ -29,10 +40,19 @@
 
   let { children }: Props = $props();
 
+  const kronosAppList = kronosApps(publicEnv.PUBLIC_KRONOS_APPS);
   const onLogin = $derived(page.url.pathname.startsWith('/login'));
 
   $effect(() => {
     if (!onLogin) void loadShellState();
+  });
+
+  $effect(() => {
+    if (onLogin || !session.authenticated) return;
+    const timer = setInterval(() => {
+      void refreshShellAlerts();
+    }, 30_000);
+    return () => clearInterval(timer);
   });
 
   $effect(() => {
@@ -60,21 +80,55 @@
     };
   });
 
-  const clusterSummary = $derived(getClusterSummary());
-  const clusterAlert = $derived(getClusterAlert());
+  const alertTimes = new SvelteMap<string, number>();
+  const readIds = new SvelteSet<string>();
+  const dismissedIds = new SvelteSet<string>();
+
+  $effect(() => {
+    const active = new Set(getShellAlerts().map((a) => a.id));
+    const now = Date.now();
+    for (const id of active) {
+      if (!alertTimes.has(id)) alertTimes.set(id, now);
+    }
+    for (const id of [...alertTimes.keys()]) {
+      if (!active.has(id)) alertTimes.delete(id);
+    }
+    for (const id of [...readIds]) {
+      if (!active.has(id)) readIds.delete(id);
+    }
+    for (const id of [...dismissedIds]) {
+      if (!active.has(id)) dismissedIds.delete(id);
+    }
+  });
+
+  const shellNotes = $derived<NotificationItem[]>(
+    getShellAlerts()
+      .filter((a) => !dismissedIds.has(a.id))
+      .map((a) => ({
+        ...a,
+        time: alertTimes.get(a.id) ?? Date.now(),
+        read: readIds.has(a.id)
+      }))
+  );
+
   const currentPath = $derived(page.url.pathname);
 
-  const hasAnyPermission = $derived(
-    session.isAdmin ||
-      session.canAny(
+  const hasAnyAccess = $derived(
+    isAdmin() ||
+      hasAnyPerm(
         'server.view',
         'server.create',
         'server.power',
         'template.manage',
+        'egg.import',
         'node.select',
         'rbac.read',
-        'rbac.manage'
-      )
+        'rbac.manage',
+        'admin.cluster',
+        'admin.rbac'
+      ) ||
+      Boolean(getAccess()?.hasServerGrants) ||
+      getAlertServerCount() > 0
   );
 
   const navGroups = $derived.by<NavGroupDef[]>(() => {
@@ -89,7 +143,7 @@
         shortcut: 'g s'
       }
     ];
-    if (session.can('server.create')) {
+    if (hasPerm('server.create')) {
       gameItems.push({
         label: 'Create server',
         icon: 'plus',
@@ -98,13 +152,15 @@
         shortcut: 'g n'
       });
     }
-    gameItems.push({
-      label: 'Templates & eggs',
-      icon: 'box',
-      href: '/templates',
-      active: currentPath.startsWith('/templates'),
-      shortcut: 'g t'
-    });
+    if (hasAnyPerm('server.view', 'server.create', 'template.manage', 'egg.import')) {
+      gameItems.push({
+        label: 'Templates & eggs',
+        icon: 'box',
+        href: '/templates',
+        active: currentPath.startsWith('/templates'),
+        shortcut: 'g t'
+      });
+    }
 
     const infraItems: NavItemDef[] = [
       {
@@ -115,7 +171,7 @@
         shortcut: 'g c'
       }
     ];
-    if (session.canViewAccess) {
+    if (canViewAccess()) {
       infraItems.push({
         label: 'Access & Groups',
         icon: 'shield',
@@ -149,32 +205,39 @@
 
   // Arrows or WASD move, E or Enter presses, Q closes or goes back.
   $effect(() => installKeyNav({ onQuit: () => { if (location.pathname !== '/') history.back(); } }));
-</script>
 
-<DataSourceBanner />
+  // Pages rise in softly instead of popping (kit motion helper).
+  onNavigate(pageTransition);
+</script>
 
 {#if onLogin}
   {@render children()}
 {:else}
   <KronosShell
     appId="halcyon"
+    apps={kronosAppList}
+    notifications={shellNotes}
+    onNotificationsRead={(ids) => {
+      for (const id of ids) readIds.add(id);
+    }}
+    onNotificationsUnread={(id) => {
+      readIds.delete(id);
+    }}
+    onNotificationsDismiss={(ids) => {
+      for (const id of ids) dismissedIds.add(id);
+    }}
     appName="Halcyon"
     appSub="Game servers"
     showRail={false}
     {navGroups}
     {commandGroups}
-    principal={session.shellPrincipal}
-    accessHref={session.canViewAccess ? '/access' : undefined}
+    principal={getShellPrincipal()}
+    accessHref={canViewAccess() ? '/access' : undefined}
     onSignOut={() => void session.logout()}
   >
-    {#snippet logo()}<img src="/logo.svg" alt="" width="24" height="24" />{/snippet}
-    {#snippet topbar()}
-      <Status tone={clusterAlert ? 'warning' : clusterSummary.includes('offline') ? 'warning' : 'success'}>
-        {clusterAlert || clusterSummary}
-      </Status>
-    {/snippet}
+    {#snippet logo()}<img src="/logo.svg" alt="" width="32" height="32" />{/snippet}
 
-    {#if session.user && !hasAnyPermission}
+    {#if session.user && isAccessLoaded() && !hasAnyAccess}
       <div style="padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4)">
         <Callout tone="warning" word="No permissions assigned">
           Signed in as <strong>{session.user.displayName ?? session.user.username}</strong> with groups
@@ -183,7 +246,7 @@
         </Callout>
         <EmptyState
           title="Waiting for server permissions"
-          description="Ask a Halcyon administrator to configure permissions for your group."
+          description="Ask a Halcyon administrator to configure permissions for your group or share a server with you."
         />
       </div>
     {:else}

@@ -4,13 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
-    <meta name="theme-color" content="#14284a" />
+    <meta name="theme-color" content="#f6821f" />
     <title>Halcyon Panel</title>
     <meta
       name="description"
       content="Kubernetes-native game server and virtual machine control plane"
     />
     <script src="%sveltekit.assets%/theme-init.js"></script>
+    <!-- Background before the stylesheet arrives: no white flash on first paint. -->
+    <style>html{background:#030303;color-scheme:dark}html[data-theme="dark"]{background:#131416}html[data-theme="light"]{background:#fbfbfb;color-scheme:light}</style>
     %sveltekit.head%
   </head>
   <body>

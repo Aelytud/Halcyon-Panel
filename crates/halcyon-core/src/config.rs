@@ -8,6 +8,9 @@ use kronos_telemetry::TelemetryConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Default maximum request body size (6 MiB) so 5 MiB file uploads fit cleanly.
+pub const DEFAULT_BODY_LIMIT_BYTES: usize = 6 * 1024 * 1024;
+
 /// Root configuration (`halcyon.yaml`). See `docs/configuration.md`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -21,12 +24,17 @@ pub struct Config {
     pub kubernetes: KubernetesConfig,
     pub templates: TemplatesConfig,
     pub limits: LimitsConfig,
+    /// Server names published through external-dns. See `crate::dns`.
+    pub dns: crate::dns::DnsConfig,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            server: ServerConfig::default(),
+            server: ServerConfig {
+                body_limit_bytes: DEFAULT_BODY_LIMIT_BYTES,
+                ..ServerConfig::default()
+            },
             auth: AuthConfig::default(),
             rbac: crate::rbac::default_rbac_config(),
             telemetry: TelemetryConfig::default(),
@@ -34,7 +42,20 @@ impl Default for Config {
             kubernetes: KubernetesConfig::default(),
             templates: TemplatesConfig::default(),
             limits: LimitsConfig::default(),
+            dns: crate::dns::DnsConfig::default(),
         }
+    }
+}
+
+impl Config {
+    /// Returns the server config with Halcyon's 6 MiB upload body limit applied unless
+    /// the operator explicitly overrode `server.body_limit_bytes`.
+    pub fn effective_server_config(&self) -> ServerConfig {
+        let mut server = self.server.clone();
+        if server.body_limit_bytes == ServerConfig::default().body_limit_bytes {
+            server.body_limit_bytes = DEFAULT_BODY_LIMIT_BYTES;
+        }
+        server
     }
 }
 
@@ -97,6 +118,21 @@ impl kronos_config::AppConfig for Config {
                 "namespace",
                 "must be a valid Kubernetes namespace name",
             );
+        });
+        v.section("dns", |v| {
+            if self.dns.enabled {
+                v.check(
+                    !self.dns.zone.trim().is_empty()
+                        && self.dns.zone.trim().trim_end_matches('.').split('.').all(is_dns_label),
+                    "zone",
+                    "must be a domain like play.example.com",
+                );
+                v.check(
+                    !self.dns.public.enabled || !self.dns.public.target.trim().is_empty(),
+                    "public.target",
+                    "is required when public names are enabled (your public IP or a hostname for it)",
+                );
+            }
         });
         v.section("limits", |v| {
             v.check(

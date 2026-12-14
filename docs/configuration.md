@@ -42,6 +42,36 @@ halcyon template-schema --output docs/game-template.schema.json
 | `kubernetes` | `namespace` (game workloads, default `halcyon-games`), `default_storage_class` |
 | `templates` | `dir`: built-in templates upserted on startup (image: `/usr/share/halcyon/templates`) |
 | `limits` | `server_creates_per_min` per user (default 20) |
+| `dns` | Server names, see below |
+
+### Server names (`dns`)
+
+A server can get its own name, e.g. `survival.play.example.com`. Halcyon writes the records
+as Kubernetes objects; [external-dns](https://github.com/kubernetes-sigs/external-dns) publishes
+them. Games with an SRV lookup (Minecraft, template `spec.dns.srv`) also get an SRV record, so
+players never type a port.
+
+```yaml
+dns:
+  enabled: true
+  zone: play.example.com
+  ttl: 300
+  internal: true            # LoadBalancer IP for the home network
+  public:
+    enabled: true           # optional, per server in the UI
+    target: home.example.net  # your public IP or a DynDNS name pointing at it
+```
+
+Run two external-dns instances in the game namespace, one per scope:
+
+| Scope | Records | external-dns flags |
+| --- | --- | --- |
+| internal | A on the LoadBalancer Service (follows the assigned IP), SRV in `DNSEndpoint <server>-dns-in` | `--source=service --source=crd --annotation-filter=halcyon.io/dns-scope in (internal)` plus your internal provider (`rfc2136`, `pihole`, `coredns`, …) |
+| public | A/CNAME to `public.target` and SRV in `DNSEndpoint <server>-dns-pub`, never proxied | `--source=crd --annotation-filter=halcyon.io/dns-scope in (public) --provider=cloudflare` |
+
+Both need the `DNSEndpoint` CRD (`externaldns.k8s.io/v1alpha1`) and `--domain-filter=<zone>`.
+For public names forward the game ports on the router to the LoadBalancer IPs. If the CRD is
+missing, servers still start; Halcyon logs a warning.
 
 Roles and permissions are **not** configured here: they live in the database (`roles`,
 `authentik_role_mappings`, managed under *Access* in the UI). The migration seeds

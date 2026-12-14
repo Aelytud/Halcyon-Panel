@@ -87,7 +87,7 @@ async fn serve(source: Source) -> anyhow::Result<()> {
     let metrics = kronos_telemetry::init_metrics()?;
     let shutdown = kronos_http::shutdown_token();
 
-    let server = kronos_http::Server::new(cfg.server.clone()).with_metrics(metrics);
+    let server = kronos_http::Server::new(cfg.effective_server_config()).with_metrics(metrics);
     let db = kronos_db::connect(&cfg.database).await?;
     kronos_db::migrate(&db, &sqlx::migrate!("../../migrations"), &cfg.database).await?;
     kronos_db::register_health(server.health(), db.clone());
@@ -103,9 +103,9 @@ async fn serve(source: Source) -> anyhow::Result<()> {
         .context("failed to initialize RBAC permission groups")?;
 
     let mut drivers = DriverRegistry::new();
-    drivers.register(Arc::new(K8sPodDriver::new(
-        cfg.kubernetes.namespace.clone(),
-    )));
+    drivers.register(Arc::new(
+        K8sPodDriver::new(cfg.kubernetes.namespace.clone()).with_dns(cfg.dns.clone()),
+    ));
     drivers.register(Arc::new(KubeVirtDriver::new()));
     drivers.register(Arc::new(ProxmoxDriver::new()));
 

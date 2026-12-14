@@ -35,12 +35,15 @@
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import { downloadServerFileUrl, openConsole, uploadServerFile, type ConsoleSocket } from '$lib/api/halcyon.js';
-  import { session } from '$lib/state/session.svelte.js';
+  import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
+  import { hasPerm, isAdmin } from '$lib/state/session.svelte.js';
+  import ServerAddress from '$lib/components/ServerAddress.svelte';
+  import type { DnsInfo } from '$lib/types/halcyon.js';
   import {
     formatMi,
     formatUptime,
     isTransitioning,
+    parseMemoryBytes,
     primaryAddress,
     statsView,
     statusTone,
@@ -85,22 +88,28 @@
   const ALL_PERMS = GRANT_GROUPS.flatMap((g) => g.perms);
 
   const serverId = $derived(String(page.params.id ?? ''));
-  const canPower = $derived(session.can('server.power'));
-  const canDelete = $derived(session.can('server.delete'));
-  const canEditConfig = $derived(session.can('server.config.edit'));
-  const canWriteFiles = $derived(session.can('server.files.write') || session.isAdmin);
-  const canBackups = $derived(session.can('server.backups.manage') || session.isAdmin);
-  const canSchedules = $derived(session.can('server.schedules.manage') || session.isAdmin);
-  const canMods = $derived(session.can('server.mods.manage') || session.isAdmin);
-  const canConsole = $derived(session.can('server.console.write'));
-  const canShare = $derived(canEditConfig || session.isAdmin);
-
   let server = $state<Server | null>(null);
   let template = $state<TemplateRecord | null>(null);
   let nodes = $state<ClusterNode[]>([]);
   let error = $state<string | null>(null);
   let confirm = $state<'kill' | 'delete' | 'reinstall' | null>(null);
   let grants = $state<Grant[]>([]);
+
+  function hasServerPerm(perm: string): boolean {
+    return Boolean(server?.myPermissions?.includes(perm));
+  }
+  const canPower = $derived(hasServerPerm('server.power'));
+  const canDelete = $derived(hasServerPerm('server.delete'));
+  const canEditConfig = $derived(hasServerPerm('server.config.edit'));
+  const canReadFiles = $derived(hasServerPerm('server.files.read'));
+  const canWriteFiles = $derived(hasServerPerm('server.files.write'));
+  const canBackups = $derived(hasServerPerm('server.backups.manage'));
+  const canSchedules = $derived(hasServerPerm('server.schedules.manage'));
+  const canMods = $derived(hasServerPerm('server.mods.manage'));
+  const canConsoleRead = $derived(hasServerPerm('server.console.read'));
+  const canConsole = $derived(hasServerPerm('server.console.write'));
+  const canShare = $derived(Boolean(server?.canManageAccess));
+  const canSelectNode = $derived(hasPerm('node.select'));
 
   // --- Tabs: ?tab= keeps the place on reload and makes tabs linkable ---------------
   const tab = $derived(page.url.searchParams.get('tab') ?? 'console');
@@ -116,6 +125,11 @@
   let cpuHistory = $state<number[]>([]);
   let memHistory = $state<number[]>([]);
 
+  let dnsInfo = $state<DnsInfo | null>(null);
+  $effect(() => {
+    void api.get<DnsInfo>('/dns').then((d) => (dnsInfo = d.enabled ? d : null)).catch(() => (dnsInfo = null));
+  });
+
   async function loadServer(): Promise<void> {
     try {
       const s = await api.get<Server>(`/servers/${serverId}`);
@@ -129,6 +143,10 @@
   }
 
   async function loadStats(): Promise<void> {
+    if (server?.status === 'stopped') {
+      stats = null;
+      return;
+    }
     try {
       const s = await api.get<ServerStats>(`/servers/${serverId}/stats`);
       stats = s;
@@ -145,15 +163,24 @@
   $effect(() => {
     void serverId;
     server = null;
+    template = null;
     stats = null;
+    rename = '';
+    grants = [];
+    backups = [];
+    schedules = [];
+    mods = [];
+    entries = [];
+    editing = null;
     cpuHistory = [];
     memHistory = [];
-    void loadServer();
-    void loadStats();
+    void loadServer().then(() => {
+      if (server && server.status !== 'stopped') void loadStats();
+    });
     void api.get<NodesResponse>('/nodes').then((n) => (nodes = n.nodes)).catch(() => {});
     const t = setInterval(() => {
       void loadServer();
-      void loadStats();
+      if (server && server.status !== 'stopped') void loadStats();
     }, 3000);
     return () => clearInterval(t);
   });
@@ -174,7 +201,9 @@
     try {
       server = await api.post<Server>(`/servers/${serverId}/power`, { action });
       pushToast({ title: `${server.name}: ${action}`, tone: 'info' });
-      if (action === 'start' || action === 'restart') setTimeout(() => void connect(), 800);
+      if ((action === 'start' || action === 'restart') && canConsoleRead && (!socket || socket.readyState !== WebSocket.OPEN)) {
+        connect(false);
+      }
     } catch (err) {
       pushToast({ title: 'Power action failed', description: errorMessage(err), tone: 'danger' });
     } finally {
@@ -183,6 +212,7 @@
   }
 
   const running = $derived(server ? server.status !== 'stopped' : false);
+  const stopping = $derived(server?.status === 'stopping');
   const live = $derived(server ? statsView(server, stats) : null);
 
   async function reinstall(): Promise<void> {
@@ -199,28 +229,97 @@
 
   // --- Console --------------------------------------------------------------------------
   let lines = $state<string[]>([]);
+  let partialLine = $state('');
+  const consoleLines = $derived(partialLine ? [...lines, partialLine] : lines);
   let history = $state<string[]>([]);
-  let socket: ConsoleSocket | null = null;
+  let socket: WebSocket | null = null;
   let connected = $state(false);
+  let lineBuffer = '';
+  let connGen = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let reconnectAttempt = 0;
+  let connectedTarget = '';
 
-  async function connect(): Promise<void> {
+  function appendChunk(chunk: string): void {
+    lineBuffer += chunk;
+    const parts = lineBuffer.split('\n');
+    lineBuffer = parts.pop() ?? '';
+    if (parts.length > 0) {
+      const cleaned = parts.map((p) => p.replace(/\r$/, ''));
+      lines = [...lines, ...cleaned].slice(-2000);
+    }
+    partialLine = lineBuffer.replace(/\r$/, '');
+  }
+
+  function flushLineBuffer(): void {
+    if (!lineBuffer) return;
+    lines = [...lines, lineBuffer.replace(/\r$/, '')].slice(-2000);
+    lineBuffer = '';
+    partialLine = '';
+  }
+
+  function disconnectConsole(): void {
+    connGen++;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
     socket?.close();
-    lines = [];
-    const ws = await openConsole(serverId);
-    ws.onopen = () => (connected = true);
-    ws.onclose = () => (connected = false);
-    ws.onmessage = (ev) => (lines = [...lines, String(ev.data)]);
+    socket = null;
+    connected = false;
+    connectedTarget = '';
+  }
+
+  function connect(clearLines = true): void {
+    if (!canConsoleRead) return;
+    const gen = ++connGen;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+    socket?.close();
+    if (clearLines) {
+      lines = [];
+      lineBuffer = '';
+      partialLine = '';
+    }
+    connectedTarget = serverId;
+    const ws = openConsole(serverId);
+    ws.onopen = () => {
+      if (gen !== connGen) return;
+      connected = true;
+      reconnectAttempt = 0;
+    };
+    ws.onmessage = (ev) => {
+      if (gen !== connGen) return;
+      appendChunk(String(ev.data));
+    };
+    ws.onerror = () => {
+      if (gen !== connGen) return;
+      connected = false;
+    };
+    ws.onclose = () => {
+      if (gen !== connGen) return;
+      flushLineBuffer();
+      connected = false;
+      const delay = Math.min(10_000, 1000 * 2 ** Math.min(reconnectAttempt, 4));
+      reconnectAttempt++;
+      reconnectTimer = setTimeout(() => {
+        if (gen === connGen && canConsoleRead) connect(false);
+      }, delay);
+    };
     socket = ws;
   }
 
   $effect(() => {
-    void serverId;
-    void connect();
-    return () => {
-      socket?.close();
-      socket = null;
-    };
+    const id = serverId;
+    const readable = canConsoleRead;
+    if (!readable) {
+      disconnectConsole();
+      return;
+    }
+    if (connectedTarget !== id || !socket) {
+      connect(true);
+    }
   });
+
+  $effect(() => () => disconnectConsole());
 
   function send(cmd: string): void {
     if (!socket || socket.readyState !== 1) return;
@@ -242,7 +341,7 @@
   let renameFrom = $state<string | null>(null);
   let renameTo = $state('');
   let compressOpen = $state(false);
-  let compressName = $state('archive.zip');
+  let compressName = $state('archive.tar.gz');
   let uploadInput = $state<HTMLInputElement | null>(null);
 
   const rel = (p: string) => p.replace(/^\/+/, '').replace(/\/+$/, '');
@@ -392,11 +491,17 @@
   }
 
   $effect(() => {
-    if (tab === 'files' && server) void loadFiles('/');
+    if (tab === 'files' && server && canReadFiles && running) {
+      void loadFiles('/');
+    } else if (tab === 'files' && server && !running) {
+      filesError = null;
+      entries = [];
+    }
   });
 
   // --- Startup ---------------------------------------------------------------------------
   let variables = $state<KeyValueRow[]>([]);
+  let lockedVariables = $state<{ label: string; value: string; mono: boolean }[]>([]);
   let preferredNode = $state('');
   let schedulingMode = $state<'preferred' | 'pinned'>('preferred');
   let yaml = $state('');
@@ -405,17 +510,40 @@
   function resetStartup(s: Server): void {
     const defs = template?.spec.spec.variables ?? [];
     const known = new Set(defs.map((d) => d.key));
+    const admin = isAdmin();
+    const editableDefs = admin ? defs : defs.filter((d) => d.userEditable !== false);
+    const lockedDefs = admin ? [] : defs.filter((d) => d.userEditable === false);
+    const extraEntries = Object.entries(s.envVars).filter(([k]) => !known.has(k));
+
     variables = [
-      ...defs.map((d) => ({
+      ...editableDefs.map((d) => ({
         key: d.key,
         value: s.envVars[d.key] ?? d.default,
         fixedKey: true,
         secret: /PASS|TOKEN|SECRET/.test(d.key),
         description: `${d.label}. ${d.description}`
       })),
-      ...Object.entries(s.envVars)
-        .filter(([k]) => !known.has(k))
-        .map(([key, value]) => ({ key, value, secret: /PASS|TOKEN|SECRET/.test(key) }))
+      ...(admin
+        ? extraEntries.map(([key, value]) => ({
+            key,
+            value,
+            secret: /PASS|TOKEN|SECRET/.test(key)
+          }))
+        : [])
+    ];
+    lockedVariables = [
+      ...lockedDefs.map((d) => ({
+        label: d.key,
+        value: /PASS|TOKEN|SECRET/.test(d.key) ? '••••' : (s.envVars[d.key] ?? d.default),
+        mono: true
+      })),
+      ...(!admin
+        ? extraEntries.map(([key, value]) => ({
+            label: key,
+            value: /PASS|TOKEN|SECRET/.test(key) ? '••••' : value,
+            mono: true
+          }))
+        : [])
     ];
     preferredNode = s.preferredNode ?? '';
     schedulingMode = s.schedulingMode;
@@ -423,24 +551,37 @@
 
   const startupCommand = $derived.by(() => {
     const cmd = template?.spec.spec.startup.command ?? '';
-    const env = Object.fromEntries(variables.map((v) => [v.key, v.secret ? '••••' : v.value]));
-    const memMi = server ? parseInt(server.resourceLimits.memoryLimit) * 1024 : 0;
-    return cmd.replace(/\{\{(\w+)\}\}/g, (_, k: string) => (k === 'SERVER_MEMORY' ? String(memMi) : (env[k] ?? `{{${k}}}`)));
+    const env: Record<string, string> = {
+      ...(server?.envVars ?? {}),
+      ...Object.fromEntries(variables.map((v) => [v.key, v.secret ? '••••' : v.value]))
+    };
+    const memMi = server ? Math.max(1, Math.floor(parseMemoryBytes(server.resourceLimits.memoryLimit) / (1024 * 1024))) : 0;
+    return cmd.replace(/\{\{(\w+)\}\}/g, (_, k: string) => env[k] ?? (k === 'SERVER_MEMORY' ? String(memMi) : `{{${k}}}`));
   });
 
-  const startupDirty = $derived(
-    server !== null &&
-      (preferredNode !== (server.preferredNode ?? '') ||
-        schedulingMode !== server.schedulingMode ||
-        JSON.stringify(Object.fromEntries(variables.map((v) => [v.key, v.value]))) !== JSON.stringify(server.envVars))
-  );
+  const startupDirty = $derived.by(() => {
+    if (!server) return false;
+    if (canSelectNode && (preferredNode !== (server.preferredNode ?? '') || schedulingMode !== server.schedulingMode)) {
+      return true;
+    }
+    const editedMap = Object.fromEntries(variables.filter((v) => v.key).map((v) => [v.key, v.value]));
+    if (isAdmin()) {
+      return JSON.stringify(editedMap) !== JSON.stringify(server.envVars);
+    }
+    const defs = template?.spec.spec.variables ?? [];
+    for (const row of variables) {
+      const def = defs.find((d) => d.key === row.key);
+      const current = server.envVars[row.key] ?? def?.default ?? '';
+      if (row.value !== current) return true;
+    }
+    return false;
+  });
 
   async function saveStartup(): Promise<void> {
     savingStartup = true;
     try {
       server = await api.patch<Server>(`/servers/${serverId}`, {
-        preferredNode,
-        schedulingMode,
+        ...(canSelectNode ? { preferredNode, schedulingMode } : {}),
         envVars: Object.fromEntries(variables.filter((v) => v.key).map((v) => [v.key, v.value]))
       });
       resetStartup(server);
@@ -476,28 +617,37 @@
 
   async function loadGrants(): Promise<void> {
     try {
-      const [g, u, gr] = await Promise.all([
-        api.get<Grant[]>(`/servers/${serverId}/permissions`),
-        api.get<UserSummary[]>('/rbac/users').catch(() => [] as UserSummary[]),
-        api.get<Group[]>('/rbac/synced-groups').catch(() => [] as Group[])
-      ]);
-      grants = g;
-      users = u;
-      groups = gr;
+      grants = await api.get<Grant[]>(`/servers/${serverId}/permissions`);
     } catch {
       grants = [];
+    }
+    if (!canShare) {
+      users = [];
+      groups = [];
+      return;
+    }
+    try {
+      const targets = await api.get<{ users: UserSummary[]; groups: Group[] }>(`/servers/${serverId}/share-targets`);
+      users = targets.users;
+      groups = targets.groups;
+    } catch {
+      users = [];
+      groups = [];
     }
   }
 
   $effect(() => {
     void serverId;
+    void canShare;
     void loadGrants();
   });
 
   function editGrant(g: Grant | null): void {
     grantType = g?.principalType ?? 'user';
     grantTarget = g?.principalId ?? '';
-    grantPerms = g ? [...g.permissions] : ['server.view', 'server.console.read'];
+    grantPerms = g
+      ? [...g.permissions]
+      : ['server.view', 'server.console.read'].filter((p) => isAdmin() || hasPerm(p));
     grantDrawer = true;
   }
 
@@ -544,6 +694,10 @@
   let deleteBackup = $state<BackupRecord | null>(null);
 
   async function loadBackups(): Promise<void> {
+    if (!canBackups) {
+      backups = [];
+      return;
+    }
     backupsLoading = true;
     try {
       backups = await api.get<BackupRecord[]>(`/servers/${serverId}/backups`);
@@ -587,7 +741,7 @@
   const backupColumns: TableColumn<BackupRecord>[] = [
     { key: 'name', label: 'Name', mono: true },
     { key: 'createdAt', label: 'Made', text: (b) => when(b.createdAt) },
-    { key: 'sizeBytes', label: 'Size', num: true, mono: true, text: (b) => (b.sizeBytes ? formatBytes(b.sizeBytes) : '—') },
+    { key: 'sizeBytes', label: 'Size', num: true, mono: true, text: (b) => (b.sizeBytes != null ? formatBytes(b.sizeBytes) : '—') },
     { key: 'backend', label: 'Stored in', text: (b) => (b.backend === 'snapshot' || b.snapshotName ? 'Volume snapshot' : b.backend) },
     { key: 'status', label: 'State', render: backupState }
   ];
@@ -612,6 +766,10 @@
   let deleteSchedule = $state<ScheduleRecord | null>(null);
 
   async function loadSchedules(): Promise<void> {
+    if (!canSchedules) {
+      schedules = [];
+      return;
+    }
     try {
       schedules = await api.get<ScheduleRecord[]>(`/servers/${serverId}/schedules`);
     } catch {
@@ -679,6 +837,10 @@
   let modInput = $state<HTMLInputElement | null>(null);
 
   async function loadMods(): Promise<void> {
+    if (!running) {
+      mods = [];
+      return;
+    }
     modsLoading = true;
     try {
       mods = await api.get<ModEntry[]>(`/servers/${serverId}/mods`);
@@ -803,13 +965,13 @@
   // Load each tab's data when it is opened; counts for the upkeep tabs come along at once.
   $effect(() => {
     void serverId;
-    void loadBackups();
-    void loadSchedules();
-    void loadMods();
+    if (canBackups) void loadBackups();
+    if (canSchedules) void loadSchedules();
+    if (running) void loadMods();
   });
   $effect(() => {
-    if (tab === 'backups') void loadBackups();
-    if (tab === 'mods') void loadMods();
+    if (tab === 'backups' && canBackups) void loadBackups();
+    if (tab === 'mods' && running) void loadMods();
     if (tab === 'activity') void loadAudit();
   });
 
@@ -869,7 +1031,7 @@
 {/snippet}
 
 {#snippet backupState(b: BackupRecord)}
-  <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={b.status === 'pending' || b.status === 'running'}>{b.status}</Status>
+  <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={b.status === 'creating' || b.status === 'pending' || b.status === 'running'}>{b.status}</Status>
 {/snippet}
 
 {#snippet stat(label: string, value: string, sub?: string)}
@@ -893,8 +1055,8 @@
       {#if server && canPower}
         <div class="sd-power" role="group" aria-label="Power">
           <Button size="sm" variant="primary" icon="play" disabled={running} onclick={() => void power('start')}>Start</Button>
-          <Button size="sm" icon="refresh" disabled={!running} onclick={() => void power('restart')}>Restart</Button>
-          <Button size="sm" icon="stop" disabled={!running} onclick={() => void power('stop')}>Stop</Button>
+          <Button size="sm" icon="refresh" disabled={!running || stopping} onclick={() => void power('restart')}>Restart</Button>
+          <Button size="sm" icon="stop" disabled={!running || stopping} onclick={() => void power('stop')}>Stop</Button>
           <Button size="sm" variant="danger" disabled={!running} onclick={() => (confirm = 'kill')}>Kill</Button>
         </div>
       {/if}
@@ -912,22 +1074,30 @@
   <div class="u-main-body sd-body">
     {#if error}<Callout tone="danger" word="Error">{error}</Callout>{/if}
     {#if server?.clusterWarning}<Callout tone="warning" word="Cluster">{server.clusterWarning}</Callout>{/if}
+    {#if server?.statusMessage && server.status !== 'running' && server.status !== 'stopped'}
+      <Callout
+        tone={server.status === 'failed' ? 'danger' : server.status === 'degraded' ? 'warning' : 'info'}
+        word={server.status === 'failed' ? 'Failed' : server.status === 'degraded' ? 'Degraded' : 'Status'}
+      >
+        {server.statusMessage}
+      </Callout>
+    {/if}
 
     {#if tab === 'console'}
       <div class="sd-console">
         <Terminal
-          {lines}
+          lines={consoleLines}
           {history}
-          height="calc(100vh - 330px)"
+          height="100%"
           prompt="container@halcyon~"
           placeholder={running ? 'Type a command, ↑ for history' : 'Start the server to send commands'}
           disabled={!connected || !running || !canConsole}
-          disabledText={!canConsole ? 'You can read but not send commands' : running ? 'Connecting…' : 'Server is offline'}
+          disabledText={!canConsoleRead ? 'Missing server.console.read permission' : !canConsole ? 'You can read but not send commands' : running ? 'Connecting…' : 'Server is offline'}
           onsubmit={send}
         />
         <aside class="sd-side">
           {@render stat('Address', address ?? '—')}
-          {@render stat('Uptime', stats?.available ? formatUptime(stats.startedAt) : '—', stats?.restartCount ? `Restarted ${stats.restartCount}× by Kubernetes` : undefined)}
+          {@render stat('Uptime', stats?.startedAt ? formatUptime(stats.startedAt) : '—', stats?.restartCount ? `Restarted ${stats.restartCount}× by Kubernetes` : undefined)}
           <div class="sd-stat">
             <span class="sd-stat-label">CPU</span>
             <span class="sd-stat-value">{live?.cpuPct != null ? `${live.cpuPct} %` : running ? '—' : 'Offline'}</span>
@@ -944,35 +1114,41 @@
         </aside>
       </div>
     {:else if tab === 'files'}
-      {#if filesError}<Callout tone="danger" word="Files">{filesError}</Callout>{/if}
-      <input bind:this={uploadInput} type="file" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; void upload(el.files ? [...el.files] : []); el.value = ''; }} />
-      <FileBrowser
-        {path}
-        entries={kitEntries}
-        loading={filesLoading}
-        rootLabel="container"
-        bind:selected={selectedFiles}
-        onnavigate={(p) => void loadFiles(p)}
-        onopen={(_, p) => void openFile(p)}
-        onupload={canWriteFiles ? (files) => void upload(files) : undefined}
-        menu={fileMenu}
-      >
-        {#snippet toolbar()}
-          <Button size="sm" icon="refresh" onclick={() => void loadFiles()}>Refresh</Button>
-          {#if canWriteFiles}
-            <Button size="sm" icon="plus" onclick={() => (newEntry = 'file')}>New file</Button>
-            <Button size="sm" icon="folder-open" onclick={() => (newEntry = 'dir')}>New folder</Button>
-            <Button size="sm" icon="upload" onclick={() => uploadInput?.click()}>Upload</Button>
-          {/if}
-        {/snippet}
-        {#snippet bulk(names)}
-          {#if canWriteFiles}
-            <Button size="sm" icon="archive" onclick={() => ((compressName = `${names.length === 1 ? names[0] : 'files'}.zip`), (compressOpen = true))}>Pack as zip</Button>
-            <Button size="sm" variant="danger" onclick={() => (deleteTargets = names.map((n) => (path.endsWith('/') ? path : path + '/') + n))}>Delete {names.length}</Button>
-          {/if}
-        {/snippet}
-      </FileBrowser>
-      {#if canWriteFiles}<p class="u-muted sd-hint">Drop files onto the list to upload them here.</p>{/if}
+      {#if !canReadFiles}
+        <Callout tone="warning" word="Restricted">You do not have permission to view this server's files.</Callout>
+      {:else if server && !running}
+        <Callout tone="info" word="Offline">Start the server to browse and edit files inside the container.</Callout>
+      {:else}
+        {#if filesError}<Callout tone="danger" word="Files">{filesError}</Callout>{/if}
+        <input bind:this={uploadInput} type="file" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; void upload(el.files ? [...el.files] : []); el.value = ''; }} />
+        <FileBrowser
+          {path}
+          entries={kitEntries}
+          loading={filesLoading}
+          rootLabel="container"
+          bind:selected={selectedFiles}
+          onnavigate={(p) => void loadFiles(p)}
+          onopen={(_, p) => void openFile(p)}
+          onupload={canWriteFiles && running ? (files) => void upload(files) : undefined}
+          menu={fileMenu}
+        >
+          {#snippet toolbar()}
+            <Button size="sm" icon="refresh" onclick={() => void loadFiles()}>Refresh</Button>
+            {#if canWriteFiles}
+              <Button size="sm" icon="plus" disabled={!running} onclick={() => (newEntry = 'file')}>New file</Button>
+              <Button size="sm" icon="folder-open" disabled={!running} onclick={() => (newEntry = 'dir')}>New folder</Button>
+              <Button size="sm" icon="upload" disabled={!running} onclick={() => uploadInput?.click()}>Upload</Button>
+            {/if}
+          {/snippet}
+          {#snippet bulk(names)}
+            {#if canWriteFiles}
+              <Button size="sm" icon="archive" disabled={!running} onclick={() => ((compressName = `${names.length === 1 ? names[0] : 'files'}.tar.gz`), (compressOpen = true))}>Compress</Button>
+              <Button size="sm" variant="danger" disabled={!running} onclick={() => (deleteTargets = names.map((n) => (path.endsWith('/') ? path : path + '/') + n))}>Delete {names.length}</Button>
+            {/if}
+          {/snippet}
+        </FileBrowser>
+        {#if canWriteFiles}<p class="u-muted sd-hint">Drop files onto the list to upload them here.</p>{/if}
+      {/if}
     {:else if tab === 'backups'}
       <div class="sd-users-head">
         <p class="u-muted">A backup is a copy of the whole volume. Make one before an update or a big change to the world.</p>
@@ -1008,22 +1184,26 @@
         <EmptyState title="Nothing planned" description="A nightly backup is a good first schedule." />
       {/if}
     {:else if tab === 'mods'}
-      <input bind:this={modInput} type="file" accept=".jar,.zip" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; if (el.files?.length) void uploadMods([...el.files]); el.value = ''; }} />
-      <div class="sd-users-head">
-        <p class="u-muted">Mods and plugins in <span class="u-mono">/mods</span> and <span class="u-mono">/plugins</span>. New ones load on the next restart.</p>
-        <div class="sd-row">
-          <Button size="sm" variant="ghost" icon="refresh" onclick={() => void loadMods()}>Refresh</Button>
-          {#if canMods}<Button size="sm" variant="primary" icon="upload" onclick={() => modInput?.click()}>Add mod or plugin</Button>{/if}
+      {#if server && !running}
+        <Callout tone="info" word="Offline">Start the server to list, upload, or remove mods and plugins.</Callout>
+      {:else}
+        <input bind:this={modInput} type="file" accept=".jar,.zip" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; if (el.files?.length) void uploadMods([...el.files]); el.value = ''; }} />
+        <div class="sd-users-head">
+          <p class="u-muted">Mods and plugins in <span class="u-mono">/mods</span> and <span class="u-mono">/plugins</span>. New ones load on the next restart.</p>
+          <div class="sd-row">
+            <Button size="sm" variant="ghost" icon="refresh" onclick={() => void loadMods()}>Refresh</Button>
+            {#if canMods}<Button size="sm" variant="primary" icon="upload" disabled={!running} onclick={() => modInput?.click()}>Add mod or plugin</Button>{/if}
+          </div>
         </div>
-      </div>
-      <Table columns={modColumns} rows={mods} loading={modsLoading} rowKey={(m) => m.path}>
-        {#snippet rowActions(m)}
-          {#if canMods}<Button size="sm" variant="ghost" onclick={() => (deleteMod = m)}>Remove</Button>{/if}
-        {/snippet}
-        {#snippet empty()}
-          <EmptyState title="No mods or plugins" description="Add .jar or .zip files here, or drop them into the folder under Files." />
-        {/snippet}
-      </Table>
+        <Table columns={modColumns} rows={mods} loading={modsLoading} rowKey={(m) => m.path}>
+          {#snippet rowActions(m)}
+            {#if canMods}<Button size="sm" variant="ghost" disabled={!running} onclick={() => (deleteMod = m)}>Remove</Button>{/if}
+          {/snippet}
+          {#snippet empty()}
+            <EmptyState title="No mods or plugins" description="Add .jar or .zip files here, or drop them into the folder under Files." />
+          {/snippet}
+        </Table>
+      {/if}
     {:else if tab === 'startup' && server}
       <div class="sd-startup">
         <Card title="Startup command" description="Variables are filled in when the container starts.">
@@ -1031,17 +1211,22 @@
         </Card>
         <Card title="Variables" description="Set by the template; changes apply on the next start.">
           {#snippet aside()}
-            {#if canEditConfig}<Button size="sm" loading={applyingConfig} onclick={() => void applyConfig()}>Write config files</Button>{/if}
+            {#if canEditConfig}<Button size="sm" disabled={!running} loading={applyingConfig} onclick={() => void applyConfig()}>Write config files</Button>{/if}
           {/snippet}
-          <KeyValueEditor bind:rows={variables} keyLabel="Variable" valueLabel="Value" disabled={!canEditConfig} />
+          <KeyValueEditor bind:rows={variables} keyLabel="Variable" valueLabel="Value" editableKeys={isAdmin()} disabled={!canEditConfig} />
+          {#if lockedVariables.length}
+            <div style="margin-top: var(--space-4)">
+              <KeyValue items={lockedVariables} />
+            </div>
+          {/if}
         </Card>
         <Card title="Placement" description="Which node the server runs on.">
           <div class="sd-grid-2">
-            <Select bind:value={preferredNode} label="Node" options={nodeOptions} disabled={!canEditConfig} />
+            <Select bind:value={preferredNode} label="Node" options={nodeOptions} disabled={!canEditConfig || !canSelectNode} />
             <Select
               value={schedulingMode}
               label="Rule"
-              disabled={!canEditConfig}
+              disabled={!canEditConfig || !canSelectNode}
               options={[
                 { value: 'preferred', label: 'Prefer this node' },
                 { value: 'pinned', label: 'Only this node' }
@@ -1062,6 +1247,7 @@
         {/if}
       </div>
     {:else if tab === 'network' && server}
+      {#if dnsInfo}<ServerAddress {server} info={dnsInfo} canEdit={canEditConfig} onsaved={(s) => (server = s)} />{/if}
       <div class="sd-users-head">
         <p class="u-muted">The ports players and tools connect to. The first public one is the join address.</p>
         {#if canEditConfig}<Button size="sm" variant="primary" icon="plus" onclick={() => (portOpen = true)}>Add port</Button>{/if}
@@ -1117,7 +1303,7 @@
           />
         </Card>
         <Card title="Reinstall" description="Runs the template's setup again. Files it creates are replaced; the volume and your worlds stay.">
-          <div><Button disabled={!canEditConfig} onclick={() => (confirm = 'reinstall')}>Reinstall {server.name}</Button></div>
+          <div><Button disabled={!(canEditConfig || canPower)} onclick={() => (confirm = 'reinstall')}>Reinstall {server.name}</Button></div>
         </Card>
         <Card title="Delete server" description="Removes the pod, its volume with all files, and the ports. This cannot be undone.">
           <div><Button variant="danger" disabled={!canDelete} onclick={() => (confirm = 'delete')}>Delete {server.name}</Button></div>
@@ -1159,11 +1345,14 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={compressOpen} title="Pack as zip" description={`${selectedFiles.length} selected in ${path}`} width="420px" onclose={() => (compressOpen = false)}>
-  <form id="compress" onsubmit={compress}><Input bind:value={compressName} label="Archive name" mono /></form>
+<Drawer open={compressOpen} title="Create archive" description={`${selectedFiles.length} selected in ${path}`} width="420px" onclose={() => (compressOpen = false)}>
+  <form id="compress" onsubmit={compress} style="display: flex; flex-direction: column; gap: 10px">
+    <Input bind:value={compressName} label="Archive name" mono />
+    <p class="u-muted sd-hint">Creates a .tar.gz archive (or .zip if supported by the container).</p>
+  </form>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (compressOpen = false)}>Cancel</Button>
-    <Button variant="primary" type="submit" form="compress" disabled={!compressName.trim()}>Pack</Button>
+    <Button variant="primary" type="submit" form="compress" disabled={!compressName.trim()}>Create</Button>
   {/snippet}
 </Drawer>
 
@@ -1234,6 +1423,7 @@
         {#each group.perms as p (p.key)}
           <Checkbox
             label={p.label}
+            disabled={!isAdmin() && !hasPerm(p.key)}
             checked={grantPerms.includes(p.key)}
             onchange={(on) => (grantPerms = on ? [...grantPerms, p.key] : grantPerms.filter((x) => x !== p.key))}
           />
@@ -1329,8 +1519,12 @@
   .sd-title h1 { margin: 0; font-size: 22px; font-weight: 600; }
   .sd-power { display: flex; gap: var(--space-2); }
   .sd-sub { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); font-size: 13px; margin-bottom: var(--space-2); }
-  .sd-body { padding: var(--space-4) var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-4); }
-  .sd-console { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: var(--space-4); align-items: start; }
+  .sd-body { flex: 1; min-height: 0; padding: var(--space-4) var(--space-6) var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); }
+  .sd-body:has(> .sd-console) { overflow: hidden; }
+  /* The console takes all the height left on the page, so there is no empty band under it. */
+  .sd-console { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1fr) 260px; grid-template-rows: minmax(0, 1fr); gap: var(--space-4); align-items: stretch; }
+  .sd-console > :global(:first-child) { min-height: 0; height: 100%; }
+  .sd-side { align-self: start; }
   .sd-side { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-100); }
   .sd-stat { display: flex; flex-direction: column; gap: 2px; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); }
   .sd-stat:last-child { border-bottom: 0; }

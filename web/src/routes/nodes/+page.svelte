@@ -1,20 +1,15 @@
 <script lang="ts">
   import {
-    Badge,
     Button,
     Callout,
     EmptyState,
     Inspector,
-    KpiStrip,
     PageHeader,
-    Panel,
     Status,
     Table,
-    type KpiItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import { parseCpuMillicores, parseMemoryBytes } from '$lib/api/halcyon.js';
   import type { ClusterNode, NodesResponse } from '$lib/types/halcyon.js';
 
   type NodeRow = ClusterNode & Record<string, unknown>;
@@ -46,17 +41,7 @@
     nodes.find((n) => n.name === selectedName) ?? nodes[0] ?? null
   );
 
-  const readyNodes = $derived(nodes.filter((n) => n.ready).length);
-  const offlineNodes = $derived(nodes.length - readyNodes);
-  const totalCpu = $derived(nodes.reduce((a, n) => a + parseCpuMillicores(n.cpuCapacity), 0) / 1000);
-  const totalMemGiB = $derived(nodes.reduce((a, n) => a + parseMemoryBytes(n.memoryCapacity), 0) / 1024 ** 3);
 
-  const clusterKpis = $derived<KpiItem[]>([
-    { label: 'Ready nodes', value: `${readyNodes} / ${nodes.length}` },
-    { label: 'Offline nodes', value: offlineNodes },
-    { label: 'Total CPU capacity', value: totalCpu.toFixed(0), unit: 'cores' },
-    { label: 'Total RAM capacity', value: totalMemGiB.toFixed(0), unit: 'GiB' }
-  ]);
 
   const columns: TableColumn<NodeRow>[] = [
     { key: 'name', label: 'Node', mono: true, sortable: true, render: nameCell },
@@ -79,16 +64,12 @@
 {/snippet}
 
 {#snippet rolesCell(r: NodeRow)}
-  <div style="display: flex; gap: 4px; flex-wrap: wrap">
-    {#each r.roles.length ? r.roles : ['worker'] as role (role)}
-      <Badge tone={role.includes('control') || role.includes('master') ? 'violet' : 'sky'}>{role}</Badge>
-    {/each}
-  </div>
+  <span class="nd-roles">{(r.roles.length ? r.roles : ['worker']).join(', ')}</span>
 {/snippet}
 
 {#snippet stateCell(r: NodeRow)}
   <Status tone={r.ready ? 'success' : 'danger'}>
-    {r.ready ? 'Ready' : 'NotReady'}
+    {r.ready ? 'Ready' : 'Not ready'}
   </Status>
 {/snippet}
 
@@ -98,13 +79,7 @@
       breadcrumbs={[{ label: 'Cluster' }]}
       title="Cluster nodes"
       description="Kubernetes worker nodes available for preferred or pinned server placement."
-      meta={[
-        { value: nodes.length, label: 'nodes' },
-        {
-          value: connected ? 'connected' : 'offline',
-          tone: connected ? 'success' : 'warning'
-        }
-      ]}
+      meta={connected ? [] : [{ value: 'Cluster not reachable', tone: 'warning' }]}
     >
       {#snippet actions()}
         <Button size="sm" icon="refresh" onclick={loadNodes}>Refresh</Button>
@@ -112,11 +87,6 @@
     </PageHeader>
 
     <div class="u-main-body">
-      {#if nodes.length > 0}
-        <Panel flush>
-          <KpiStrip items={clusterKpis} />
-        </Panel>
-      {/if}
 
       {#if infoMessage}
         <Callout tone="warning" word="Cluster">{infoMessage}</Callout>
@@ -162,3 +132,7 @@
     </Inspector>
   {/if}
 </div>
+
+<style>
+  .nd-roles { font-family: var(--font-mono); font-size: 13px; color: var(--ink-muted); }
+</style>

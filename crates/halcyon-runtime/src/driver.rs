@@ -59,6 +59,13 @@ pub struct ServerRuntimeState {
     pub ports: Vec<RuntimePortStatus>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct VolumeSnapshotStatus {
+    pub ready_to_use: bool,
+    pub restore_size_bytes: Option<i64>,
+    pub error: Option<String>,
+}
+
 pub type LogByteStream = Pin<Box<dyn Stream<Item = Result<String, RuntimeError>> + Send>>;
 
 #[async_trait]
@@ -246,6 +253,13 @@ pub trait WorkloadDriver: Send + Sync {
             "volume snapshot deletion not implemented for {}",
             self.kind().as_str()
         )))
+    }
+
+    async fn list_volume_snapshots(
+        &self,
+        _server: &Server,
+    ) -> Result<HashMap<String, VolumeSnapshotStatus>, RuntimeError> {
+        Ok(HashMap::new())
     }
 
     fn render_manifests_yaml(

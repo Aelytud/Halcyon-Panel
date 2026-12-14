@@ -71,6 +71,20 @@
         "url": null
       }
     },
+    "dns": {
+      "description": "Server names published through external-dns. See `crate::dns`.",
+      "$ref": "#/$defs/DnsConfig",
+      "default": {
+        "enabled": false,
+        "internal": true,
+        "public": {
+          "enabled": false,
+          "target": ""
+        },
+        "ttl": 300,
+        "zone": ""
+      }
+    },
     "kubernetes": {
       "$ref": "#/$defs/KubernetesConfig",
       "default": {
@@ -100,7 +114,7 @@
       "default": {
         "admin_bind": "0.0.0.0:9090",
         "bind": "0.0.0.0:8080",
-        "body_limit_bytes": 2097152,
+        "body_limit_bytes": 6291456,
         "cors_allowed_origins": [],
         "public_url": null,
         "request_timeout_secs": 30,
@@ -266,6 +280,42 @@
         "username": {
           "type": "string",
           "default": "dev"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DnsConfig": {
+      "description": "`dns:` in `halcyon.yaml`.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Offer server names at all.",
+          "type": "boolean",
+          "default": false
+        },
+        "internal": {
+          "description": "Publish names inside the network (needs an external-dns with\n`--annotation-filter=halcyon.io/dns-scope in (internal)`).",
+          "type": "boolean",
+          "default": true
+        },
+        "public": {
+          "$ref": "#/$defs/PublicDnsConfig",
+          "default": {
+            "enabled": false,
+            "target": ""
+          }
+        },
+        "ttl": {
+          "description": "TTL in seconds for every record.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 300,
+          "minimum": 0
+        },
+        "zone": {
+          "description": "Zone the names live under, e.g. `play.example.com`.",
+          "type": "string",
+          "default": ""
         }
       },
       "additionalProperties": false
@@ -540,6 +590,23 @@
           "items": {
             "type": "string"
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PublicDnsConfig": {
+      "description": "Names reachable from the internet.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Allow servers to be published publicly (needs an external-dns for Cloudflare with\n`--source=crd --annotation-filter=halcyon.io/dns-scope in (public)`).",
+          "type": "boolean",
+          "default": false
+        },
+        "target": {
+          "description": "Your public IP or a hostname that points at it (for example a `DynDNS` name). Forward the\ngame ports on the router to the `LoadBalancer` IPs.",
+          "type": "string",
+          "default": ""
         }
       },
       "additionalProperties": false
