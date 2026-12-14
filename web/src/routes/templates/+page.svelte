@@ -305,7 +305,7 @@
   </div>
 
   {#if selected}
-    <Inspector title={selected.name} subtitle={`${selected.slug} · ${selected.source}`}>
+    <Inspector title={selected.name} subtitle={`${selected.slug} · ${selected.source}`} widthKey="halcyon-templates">
       {#snippet actions()}
         {#if canCreateServer}
           <Button

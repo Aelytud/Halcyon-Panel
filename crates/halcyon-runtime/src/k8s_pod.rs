@@ -7,9 +7,9 @@ use futures::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 use futures::stream;
 use halcyon_core::dns::{DnsConfig, DnsScope};
 use halcyon_core::{
-    ClusterNode, FileEntry, GameTemplate, PortExposure, PortProtocol, PowerAction, RuntimeKind,
-    SchedulingMode, Server, ServerStats, ServerStatus, memory_to_mib, parse_memory_bytes,
-    port_env_key,
+    ClusterNode, FileEntry, GameTemplate, NodeWorkload, PortExposure, PortProtocol, PowerAction,
+    RuntimeKind, SchedulingMode, Server, ServerStats, ServerStatus, memory_to_mib,
+    parse_memory_bytes, port_env_key,
 };
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
@@ -34,8 +34,8 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::driver::{
-    LogByteStream, LogStart, RuntimeError, RuntimePortStatus, ServerRuntimeState, VolumeSnapshotStatus,
-    WorkloadDriver,
+    LogByteStream, LogStart, RuntimeError, RuntimePortStatus, ServerRuntimeState,
+    VolumeSnapshotStatus, WorkloadDriver,
 };
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -1440,8 +1440,78 @@ impl WorkloadDriver for K8sPodDriver {
 
     async fn list_nodes(&self) -> Result<Vec<ClusterNode>, RuntimeError> {
         let client = self.try_client().await?;
-        let nodes: Api<Node> = Api::all(client);
+        let nodes: Api<Node> = Api::all(client.clone());
         let list = nodes.list(&ListParams::default()).await?;
+
+        // Reservations per node: every pod that still holds its slot (not Succeeded/Failed).
+        // Listing pods cluster-wide needs the nodes-reader ClusterRole; without it the page
+        // still shows capacity, just no breakdown.
+        let mut workloads: HashMap<String, Vec<NodeWorkload>> = HashMap::new();
+        match Api::<Pod>::all(client.clone())
+            .list(&ListParams::default())
+            .await
+        {
+            Ok(pods) => {
+                for pod in pods.items {
+                    let Some(node_name) = pod.spec.as_ref().and_then(|s| s.node_name.clone())
+                    else {
+                        continue;
+                    };
+                    let phase = pod
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.phase.clone())
+                        .unwrap_or_default();
+                    if phase == "Succeeded" || phase == "Failed" {
+                        continue;
+                    }
+                    let (cpu_req, mem_req, cpu_lim, mem_lim) = pod_resources(&pod);
+                    let labels = pod.metadata.labels.clone().unwrap_or_default();
+                    workloads.entry(node_name).or_default().push(NodeWorkload {
+                        name: pod.metadata.name.clone().unwrap_or_default(),
+                        namespace: pod.metadata.namespace.clone().unwrap_or_default(),
+                        server_id: labels.get("halcyon.io/server-id").cloned(),
+                        server_slug: labels.get("halcyon.io/server-slug").cloned(),
+                        phase,
+                        cpu_request_milli: cpu_req,
+                        memory_request_bytes: mem_req,
+                        cpu_limit_milli: cpu_lim,
+                        memory_limit_bytes: mem_lim,
+                    });
+                }
+            }
+            Err(err) => warn!(error = %err, "listing pods for node usage failed"),
+        }
+
+        // Live use, when metrics-server is there.
+        let mut usage: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
+        let ar = ApiResource {
+            group: "metrics.k8s.io".to_string(),
+            version: "v1beta1".to_string(),
+            api_version: "metrics.k8s.io/v1beta1".to_string(),
+            kind: "NodeMetrics".to_string(),
+            plural: "nodes".to_string(),
+        };
+        if let Ok(metrics) = Api::<DynamicObject>::all_with(client, &ar)
+            .list(&ListParams::default())
+            .await
+        {
+            for m in metrics.items {
+                let Some(name) = m.metadata.name.clone() else {
+                    continue;
+                };
+                let u = m.data.get("usage");
+                let cpu = u
+                    .and_then(|v| v.get("cpu"))
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_metrics_cpu_millicores);
+                let mem = u
+                    .and_then(|v| v.get("memory"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| parse_memory_bytes(s).ok());
+                usage.insert(name, (cpu, mem));
+            }
+        }
 
         let mut out = Vec::with_capacity(list.items.len());
         for node in list.items {
@@ -1476,6 +1546,27 @@ impl WorkloadDriver for K8sPodDriver {
                 .and_then(|c| c.get("memory"))
                 .map_or_else(|| "0".to_string(), |q| q.0.clone());
             let node_info = node.status.as_ref().and_then(|s| s.node_info.as_ref());
+            let allocatable = node.status.as_ref().and_then(|s| s.allocatable.as_ref());
+            let cpu_allocatable_milli = allocatable
+                .and_then(|a| a.get("cpu"))
+                .and_then(|q| halcyon_core::parse_cpu_millicores(&q.0).ok())
+                .or_else(|| halcyon_core::parse_cpu_millicores(&cpu_capacity).ok())
+                .unwrap_or(0);
+            let memory_allocatable_bytes = allocatable
+                .and_then(|a| a.get("memory"))
+                .and_then(|q| parse_memory_bytes(&q.0).ok())
+                .or_else(|| parse_memory_bytes(&memory_capacity).ok())
+                .unwrap_or(0);
+            let mut pods = workloads.remove(&name).unwrap_or_default();
+            pods.sort_by(|a, b| {
+                b.cpu_request_milli
+                    .cmp(&a.cpu_request_milli)
+                    .then(b.memory_request_bytes.cmp(&a.memory_request_bytes))
+            });
+            let cpu_requested_milli = pods.iter().map(|p| p.cpu_request_milli).sum();
+            let memory_requested_bytes = pods.iter().map(|p| p.memory_request_bytes).sum();
+            let (cpu_usage_milli, memory_usage_bytes) =
+                usage.get(&name).copied().unwrap_or((None, None));
 
             out.push(ClusterNode {
                 name,
@@ -1486,6 +1577,13 @@ impl WorkloadDriver for K8sPodDriver {
                 memory_capacity,
                 kubelet_version: node_info.map(|i| i.kubelet_version.clone()),
                 os_image: node_info.map(|i| i.os_image.clone()),
+                cpu_allocatable_milli,
+                memory_allocatable_bytes,
+                cpu_requested_milli,
+                memory_requested_bytes,
+                cpu_usage_milli,
+                memory_usage_bytes,
+                workloads: pods,
             });
         }
         Ok(out)
@@ -1505,30 +1603,7 @@ impl WorkloadDriver for K8sPodDriver {
             .get_opt(&pod_name)
             .await?
             .ok_or_else(|| RuntimeError::WorkloadNotReady("server is stopped".to_string()))?;
-
-        let game_started = pod
-            .status
-            .as_ref()
-            .and_then(|s| s.container_statuses.as_ref())
-            .and_then(|cs| cs.iter().find(|c| c.name == "game"))
-            .and_then(|c| c.state.as_ref())
-            .is_some_and(|st| st.running.is_some() || st.terminated.is_some());
-        let has_install_init = pod
-            .status
-            .as_ref()
-            .and_then(|s| s.init_container_statuses.as_ref())
-            .is_some_and(|ics| ics.iter().any(|c| c.name == "halcyon-install"));
-
-        let container_name = if !game_started && has_install_init {
-            "halcyon-install"
-        } else if game_started {
-            "game"
-        } else {
-            let (_, _, msg) = derive_pod_state(&pod);
-            return Err(RuntimeError::WorkloadNotReady(
-                msg.unwrap_or_else(|| "container is starting".to_string()),
-            ));
-        };
+        let container_name = resolve_log_container(&pod)?;
 
         let (tail_lines, since_seconds) = match start {
             LogStart::Tail(n) => (Some(n), None),
@@ -1551,6 +1626,27 @@ impl WorkloadDriver for K8sPodDriver {
             }
         });
         Ok(Box::pin(chunk_stream))
+    }
+
+    async fn get_logs(&self, server: &Server, tail_lines: i64) -> Result<String, RuntimeError> {
+        let client = self.try_client().await?;
+        let ns = self.namespace(server);
+        let pods: Api<Pod> = Api::namespaced(client, &ns);
+        let pod_name = Self::pod_name(server);
+
+        let pod = pods
+            .get_opt(&pod_name)
+            .await?
+            .ok_or_else(|| RuntimeError::WorkloadNotReady("server is stopped".to_string()))?;
+        let container_name = resolve_log_container(&pod)?;
+
+        let params = LogParams {
+            follow: false,
+            tail_lines: Some(tail_lines.clamp(1, 5000)),
+            container: Some(container_name.to_string()),
+            ..Default::default()
+        };
+        Ok(pods.logs(&pod_name, &params).await?)
     }
 
     async fn send_stdin(&self, server: &Server, command: &str) -> Result<(), RuntimeError> {
@@ -2277,6 +2373,56 @@ fn extract_ports_from_services(services: &[Service]) -> Vec<RuntimePortStatus> {
     ports
 }
 
+/// What a pod reserves, the way the scheduler counts it: the sum over its containers, or the
+/// largest init container when that is bigger (they run one at a time, before the rest).
+/// Returns (cpu request m, memory request bytes, cpu limit m, memory limit bytes).
+fn pod_resources(pod: &Pod) -> (u64, u64, u64, u64) {
+    fn of(c: &Container) -> (u64, u64, u64, u64) {
+        let res = c.resources.as_ref();
+        let get = |map: Option<&BTreeMap<String, Quantity>>, key: &str, cpu: bool| -> u64 {
+            map.and_then(|m| m.get(key)).map_or(0, |q| {
+                if cpu {
+                    halcyon_core::parse_cpu_millicores(&q.0).unwrap_or(0)
+                } else {
+                    parse_memory_bytes(&q.0).unwrap_or(0)
+                }
+            })
+        };
+        let req = res.and_then(|r| r.requests.as_ref());
+        let lim = res.and_then(|r| r.limits.as_ref());
+        // Kubernetes uses the limit as the request when only a limit is set.
+        let cpu_lim = get(lim, "cpu", true);
+        let mem_lim = get(lim, "memory", false);
+        let cpu_req = match get(req, "cpu", true) {
+            0 => cpu_lim,
+            v => v,
+        };
+        let mem_req = match get(req, "memory", false) {
+            0 => mem_lim,
+            v => v,
+        };
+        (cpu_req, mem_req, cpu_lim, mem_lim)
+    }
+    let Some(spec) = pod.spec.as_ref() else {
+        return (0, 0, 0, 0);
+    };
+    let mut sum = (0u64, 0u64, 0u64, 0u64);
+    for c in &spec.containers {
+        let r = of(c);
+        sum = (sum.0 + r.0, sum.1 + r.1, sum.2 + r.2, sum.3 + r.3);
+    }
+    for c in spec.init_containers.iter().flatten() {
+        let r = of(c);
+        sum = (
+            sum.0.max(r.0),
+            sum.1.max(r.1),
+            sum.2.max(r.2),
+            sum.3.max(r.3),
+        );
+    }
+    sum
+}
+
 fn parse_metrics_cpu_millicores(raw: &str) -> Option<u64> {
     let s = raw.trim();
     if let Some(n) = s.strip_suffix('n') {
@@ -2288,6 +2434,32 @@ fn parse_metrics_cpu_millicores(raw: &str) -> Option<u64> {
         return Some((micros / 1_000).max(1));
     }
     halcyon_core::parse_cpu_millicores(s).ok()
+}
+
+fn resolve_log_container(pod: &Pod) -> Result<&'static str, RuntimeError> {
+    let game_started = pod
+        .status
+        .as_ref()
+        .and_then(|s| s.container_statuses.as_ref())
+        .and_then(|cs| cs.iter().find(|c| c.name == "game"))
+        .and_then(|c| c.state.as_ref())
+        .is_some_and(|st| st.running.is_some() || st.terminated.is_some());
+    let has_install_init = pod
+        .status
+        .as_ref()
+        .and_then(|s| s.init_container_statuses.as_ref())
+        .is_some_and(|ics| ics.iter().any(|c| c.name == "halcyon-install"));
+
+    if !game_started && has_install_init {
+        Ok("halcyon-install")
+    } else if game_started {
+        Ok("game")
+    } else {
+        let (_, _, msg) = derive_pod_state(pod);
+        Err(RuntimeError::WorkloadNotReady(
+            msg.unwrap_or_else(|| "container is starting".to_string()),
+        ))
+    }
 }
 
 fn volume_snapshot_api_resource() -> ApiResource {

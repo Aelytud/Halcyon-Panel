@@ -73,6 +73,10 @@
       registerHotkey('g a', () => void goto('/access'), {
         label: 'Access & permissions',
         group: 'Navigation'
+      }),
+      registerHotkey('g k', () => void goto('/tokens'), {
+        label: 'API tokens',
+        group: 'Navigation'
       })
     ];
     return () => {
@@ -122,6 +126,7 @@
         'template.manage',
         'egg.import',
         'node.select',
+        'tokens.manage',
         'rbac.read',
         'rbac.manage',
         'admin.cluster',
@@ -171,6 +176,15 @@
         shortcut: 'g c'
       }
     ];
+    if (isAdmin() || hasPerm('tokens.manage')) {
+      infraItems.push({
+        label: 'API tokens',
+        icon: 'key',
+        href: '/tokens',
+        active: currentPath.startsWith('/tokens'),
+        shortcut: 'g k'
+      });
+    }
     if (canViewAccess()) {
       infraItems.push({
         label: 'Access & Groups',
@@ -203,7 +217,7 @@
     }
   ]);
 
-  // Arrows or WASD move, E or Enter presses, Q closes or goes back.
+  // Arrows move focus between controls, Enter presses (W A S D / E / Q stay letters on a desk).
   $effect(() => installKeyNav({ onQuit: () => { if (location.pathname !== '/') history.back(); } }));
 
   // Pages rise in softly instead of popping (kit motion helper).

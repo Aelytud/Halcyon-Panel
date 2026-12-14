@@ -346,6 +346,41 @@ pub struct ClusterNode {
     pub memory_capacity: String,
     pub kubelet_version: Option<String>,
     pub os_image: Option<String>,
+    /// What the scheduler may hand out (capacity minus system reservations), in millicores.
+    #[serde(default)]
+    pub cpu_allocatable_milli: u64,
+    #[serde(default)]
+    pub memory_allocatable_bytes: u64,
+    /// Sum of the requests of every running or pending pod on the node. This, not live use,
+    /// decides whether another server fits ("Insufficient cpu").
+    #[serde(default)]
+    pub cpu_requested_milli: u64,
+    #[serde(default)]
+    pub memory_requested_bytes: u64,
+    /// Live use from metrics-server, when it is installed.
+    #[serde(default)]
+    pub cpu_usage_milli: Option<u64>,
+    #[serde(default)]
+    pub memory_usage_bytes: Option<u64>,
+    /// Pods on the node, largest CPU reservation first.
+    #[serde(default)]
+    pub workloads: Vec<NodeWorkload>,
+}
+
+/// One pod on a node and what it reserves.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeWorkload {
+    pub name: String,
+    pub namespace: String,
+    /// Set when the pod belongs to a Halcyon server.
+    pub server_id: Option<String>,
+    pub server_slug: Option<String>,
+    pub phase: String,
+    pub cpu_request_milli: u64,
+    pub memory_request_bytes: u64,
+    pub cpu_limit_milli: u64,
+    pub memory_limit_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

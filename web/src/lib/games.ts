@@ -49,7 +49,9 @@ const GAMES: Record<string, Game> = {
 export function gameOf(templateSlug: string): Game {
   const key = templateSlug.toLowerCase().replace(/[^a-z0-9]/g, '');
   const hit = GAMES[key] ?? Object.entries(GAMES).find(([k]) => key.startsWith(k))?.[1];
-  return hit ?? { name: templateSlug.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase()), scene: 'night' };
+  // Imported eggs: "egg-abiotic-factor" -> "Abiotic Factor".
+  const bare = templateSlug.replace(/^(egg|ptero|pterodactyl|pelican)[-_]/i, '');
+  return hit ?? { name: bare.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), scene: 'night' };
 }
 
 /** A small deterministic random source, so a server keeps its picture. */

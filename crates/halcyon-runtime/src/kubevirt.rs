@@ -81,7 +81,11 @@ impl WorkloadDriver for KubeVirtDriver {
         Ok(Vec::new())
     }
 
-    async fn stream_logs(&self, _s: &Server, _start: LogStart) -> Result<LogByteStream, RuntimeError> {
+    async fn stream_logs(
+        &self,
+        _s: &Server,
+        _start: LogStart,
+    ) -> Result<LogByteStream, RuntimeError> {
         Err(RuntimeError::NotImplemented(
             "Phase 3: KubeVirt serial console streaming".to_string(),
         ))

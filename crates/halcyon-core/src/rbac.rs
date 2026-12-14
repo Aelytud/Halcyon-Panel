@@ -9,6 +9,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::models::{OwnerType, Server};
 
+pub const PERM_TOKENS_MANAGE: &str = "tokens.manage";
+
 pub const ALL_PERMISSIONS: &[&str] = &[
     "server.view",
     "server.create",
@@ -29,6 +31,7 @@ pub const ALL_PERMISSIONS: &[&str] = &[
     "egg.import",
     "admin.rbac",
     "admin.cluster",
+    PERM_TOKENS_MANAGE,
     "rbac.read",
     "rbac.manage",
 ];
@@ -168,6 +171,13 @@ pub const PERMISSIONS: &[PermissionDef] = &[
         access: AccessLevel::Manage,
     },
     PermissionDef {
+        key: PERM_TOKENS_MANAGE,
+        domain: "Cluster & Access",
+        label: "Manage personal API tokens",
+        description: "Create and revoke personal Bearer API tokens.",
+        access: AccessLevel::Write,
+    },
+    PermissionDef {
         key: "rbac.read",
         domain: "Cluster & Access",
         label: "View access groups",
@@ -196,6 +206,7 @@ pub const SERVER_GRANTABLE_PERMISSIONS: &[&str] = &[
     "server.mods.manage",
     "vm.vnc",
     "vm.snapshot",
+    PERM_TOKENS_MANAGE,
 ];
 
 pub const DEFAULT_ACCESS_PERMISSIONS: &[&str] = &[
@@ -212,6 +223,7 @@ pub const DEFAULT_ACCESS_PERMISSIONS: &[&str] = &[
     "server.mods.manage",
     "vm.vnc",
     "vm.snapshot",
+    PERM_TOKENS_MANAGE,
 ];
 
 pub fn catalog() -> PermissionCatalog {

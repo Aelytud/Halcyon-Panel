@@ -38,8 +38,11 @@
   import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
   import { hasPerm, isAdmin } from '$lib/state/session.svelte.js';
   import ServerAddress from '$lib/components/ServerAddress.svelte';
+  import { BLOCKER_TEXT, parseScheduling, schedulingShort } from '$lib/scheduling.js';
   import type { DnsInfo } from '$lib/types/halcyon.js';
   import {
+    bytesOf,
+    coresOf,
     formatCores,
     formatMemory,
     formatMi,
@@ -240,7 +243,14 @@
   let lines = $state<string[]>([]);
   let partialLine = $state('');
   /** Halcyon's own notices ("[halcyon] log stream ended.") render as a dim divider, not as game output. */
-  const notice = (l: string) => (l.startsWith('[halcyon] ') ? `\x1b[2m── ${l.slice(10).replace(/\.$/, '')} ──\x1b[0m` : l);
+  const notice = (l: string) => {
+    if (!l.startsWith('[halcyon] ')) return l;
+    let text = l.slice(10).replace(/\.$/, '');
+    // "console offline: workload not ready: 0/1 nodes are available: 1 Insufficient cpu. ..."
+    const sched = parseScheduling(text);
+    if (sched) text = `console offline: ${schedulingShort(sched)}`;
+    return `\x1b[2m── ${text} ──\x1b[0m`;
+  };
   const consoleLines = $derived((partialLine ? [...lines, partialLine] : lines).map(notice));
   let history = $state<string[]>([]);
   let socket: WebSocket | null = null;
@@ -1035,6 +1045,68 @@
     }
   }
 
+  // --- Why it does not start -------------------------------------------------------------
+  const sched = $derived(server && server.status !== 'running' && server.status !== 'stopped' ? parseScheduling(server.statusMessage) : null);
+  const need = $derived(
+    server
+      ? { cpu: parseCpuMillicores(server.resourceLimits.cpuRequest || server.resourceLimits.cpuLimit), mem: parseMemoryBytes(server.resourceLimits.memoryRequest || server.resourceLimits.memoryLimit) }
+      : { cpu: 0, mem: 0 }
+  );
+  /** The node with the most free CPU, ignoring this server's own (pending) pod. */
+  const roomiest = $derived.by(() => {
+    let best: { name: string; cpu: number; mem: number } | null = null;
+    for (const n of nodes) {
+      if (!n.ready || n.cpuAllocatableMilli == null) continue;
+      const own = (n.workloads ?? []).filter((w) => w.serverId === server?.id);
+      const cpu = Math.max(0, (n.cpuAllocatableMilli ?? 0) - (n.cpuRequestedMilli ?? 0) + own.reduce((a, w) => a + w.cpuRequestMilli, 0));
+      const mem = Math.max(0, (n.memoryAllocatableBytes ?? 0) - (n.memoryRequestedBytes ?? 0) + own.reduce((a, w) => a + w.memoryRequestBytes, 0));
+      if (!best || cpu > best.cpu) best = { name: n.name, cpu, mem };
+    }
+    return best;
+  });
+  let showRaw = $state(false);
+
+  // --- Resources (settings) --------------------------------------------------------------
+  let resCpu = $state('');
+  let resMem = $state('');
+  let savingRes = $state(false);
+  $effect(() => {
+    if (server && !resCpu) {
+      resCpu = String(Math.round(parseCpuMillicores(server.resourceLimits.cpuLimit) / 100) / 10);
+      resMem = String(Math.round((parseMemoryBytes(server.resourceLimits.memoryLimit) / 1024 ** 3) * 10) / 10);
+    }
+  });
+
+  /**
+   * Saves CPU and memory. The reservation (request) keeps its share of the limit, so a server
+   * that reserved half its CPU still does; it never exceeds the new limit.
+   */
+  async function saveResources(ev: Event): Promise<void> {
+    ev.preventDefault();
+    if (!server) return;
+    const cpuM = Math.round(Number(resCpu) * 1000);
+    const memMi = Math.round(Number(resMem) * 1024);
+    if (!(cpuM >= 100) || !(memMi >= 256)) {
+      pushToast({ title: 'At least 0.1 cores and 0.25 GiB', tone: 'warning' });
+      return;
+    }
+    const rl = server.resourceLimits;
+    const ratio = (req: number, lim: number) => (lim > 0 ? Math.min(1, req / lim) : 1);
+    const cpuReq = Math.max(50, Math.round(cpuM * ratio(parseCpuMillicores(rl.cpuRequest), parseCpuMillicores(rl.cpuLimit))));
+    const memReq = Math.max(128, Math.round(memMi * ratio(parseMemoryBytes(rl.memoryRequest), parseMemoryBytes(rl.memoryLimit))));
+    savingRes = true;
+    try {
+      server = await api.patch<Server>(`/servers/${serverId}`, {
+        resourceLimits: { cpuRequest: `{cpuReq}m`, cpuLimit: `{cpuM}m`, memoryRequest: `{memReq}Mi`, memoryLimit: `{memMi}Mi` }
+      });
+      pushToast({ title: 'Resources saved', description: server.status === 'stopped' ? 'Used from the next start.' : 'The server restarts with the new size.', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Could not save resources', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      savingRes = false;
+    }
+  }
+
   const nodeOptions = $derived([{ value: '', label: 'Any node (scheduler decides)' }, ...nodes.map((n) => ({ value: n.name, label: `${n.name}${n.ready ? '' : ' (not ready)'}` }))]);
 </script>
 
@@ -1085,7 +1157,34 @@
   <div class="u-main-body sd-body">
     {#if error}<Callout tone="danger" word="Error">{error}</Callout>{/if}
     {#if server?.clusterWarning}<Callout tone="warning" word="Cluster">{server.clusterWarning}</Callout>{/if}
-    {#if server?.statusMessage && server.status !== 'running' && server.status !== 'stopped'}
+    {#if sched && server}
+      <section class="sd-sched" aria-labelledby="sd-sched-title">
+        <div class="sd-sched-head">
+          <h2 id="sd-sched-title">{server.name} can't start yet</h2>
+          <p>Kubernetes keeps it waiting until a node has room. It starts by itself once one does.</p>
+        </div>
+        <ul class="sd-sched-why">
+          {#each sched.blockers as b (b)}<li>{BLOCKER_TEXT[b]}</li>{/each}
+        </ul>
+        {#if (sched.blockers.includes('cpu') || sched.blockers.includes('memory')) && roomiest}
+          <dl class="sd-sched-nums">
+            <div><dt>This server reserves</dt><dd>{coresOf(need.cpu)} · {bytesOf(need.mem)}</dd></div>
+            <div><dt>Most free on one node ({roomiest.name})</dt><dd><span data-short={roomiest.cpu < need.cpu ? '' : undefined}>{coresOf(roomiest.cpu)}</span> · <span data-short={roomiest.mem < need.mem ? '' : undefined}>{bytesOf(roomiest.mem)}</span></dd></div>
+          </dl>
+        {/if}
+        <div class="sd-sched-do">
+          {#if sched.blockers.includes('cpu') || sched.blockers.includes('memory')}
+            <Button size="sm" variant="primary" onclick={() => setTab('settings')} disabled={!canEditConfig}>Make it smaller</Button>
+            <Button size="sm" href="/nodes">See what uses the nodes</Button>
+          {:else if sched.blockers.includes('affinity')}
+            <Button size="sm" variant="primary" onclick={() => setTab('settings')}>Change node</Button>
+          {/if}
+          {#if canPower}<Button size="sm" variant="ghost" onclick={() => void power('stop')}>Stop trying</Button>{/if}
+          <button type="button" class="sd-sched-raw-btn" aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}>Details</button>
+        </div>
+        {#if showRaw}<p class="sd-sched-raw">{sched.raw}</p>{/if}
+      </section>
+    {:else if server?.statusMessage && server.status !== 'running' && server.status !== 'stopped'}
       <Callout
         tone={server.status === 'failed' ? 'danger' : server.status === 'degraded' ? 'warning' : 'info'}
         word={server.status === 'failed' ? 'Failed' : server.status === 'degraded' ? 'Degraded' : 'Status'}
@@ -1115,7 +1214,7 @@
               <span class="sd-v-muted">{running ? 'Waiting for an address…' : 'Start the server to get an address'}</span>
             {/if}
             <dl class="sd-facts">
-              <div><dt>Status</dt><dd>{running && stats?.startedAt ? `Up ${formatUptime(stats.startedAt)}` : server?.status === 'starting' ? 'Starting…' : running ? 'Running' : 'Offline'}</dd></div>
+              <div><dt>Status</dt><dd>{sched ? 'Waiting for a node' : server?.status === 'failed' ? 'Down' : server?.status === 'degraded' ? 'Unhealthy' : running && stats?.startedAt ? `Up ${formatUptime(stats.startedAt)}` : server?.status === 'starting' ? 'Starting…' : running ? 'Running' : 'Offline'}</dd></div>
               <div><dt>Node</dt><dd>{server?.activeNode || server?.preferredNode || 'Any node'}</dd></div>
               {#if stats?.restartCount}<div><dt>Restarts</dt><dd>{stats.restartCount}× by Kubernetes</dd></div>{/if}
             </dl>
@@ -1329,6 +1428,16 @@
             <Input bind:value={rename} label="Name" />
             <Button type="submit" disabled={!canEditConfig || !rename.trim() || rename.trim() === server.name}>Save</Button>
           </form>
+        </Card>
+        <Card title="Resources" description="What the server may use. Kubernetes reserves part of it on a node; a bigger server needs a node with that much free.">
+          <form class="sd-res" onsubmit={saveResources}>
+            <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono />
+            <Input bind:value={resMem} label="Memory (GiB)" type="number" step="0.5" min="0.25" mono />
+            <Button type="submit" loading={savingRes} disabled={!canEditConfig}>Save</Button>
+          </form>
+          <p class="sd-res-note">
+            Reserves {coresOf(need.cpu)} and {bytesOf(need.mem)} on its node{#if roomiest}; the roomiest node has {coresOf(roomiest.cpu)} and {bytesOf(roomiest.mem)} free{/if}.
+          </p>
         </Card>
         <Card title="Details">
           <KeyValue
@@ -1610,4 +1719,29 @@
     .sd-console { grid-template-columns: 1fr; }
     .sd-grid-2 { grid-template-columns: 1fr; }
   }
+  .sd-sched {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: var(--space-4);
+    padding: 18px 20px;
+    border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--line));
+    border-left: 3px solid var(--warning);
+    border-radius: var(--radius-lg, 10px);
+    background: color-mix(in srgb, var(--warning) 6%, var(--bg-100));
+  }
+  .sd-sched-head h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink); }
+  .sd-sched-head p { margin: 4px 0 0; font-size: 13px; color: var(--ink-muted); }
+  .sd-sched-why { margin: 0; padding-left: 18px; font-size: 14px; color: var(--ink); list-style: disc; }
+  .sd-sched-why li, .sd-sched-why li + li { padding: 1px 0; border: 0; background: none; display: list-item; }
+  .sd-sched-nums { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0; }
+  .sd-sched-nums dt { font-size: 12px; color: var(--ink-subtle); }
+  .sd-sched-nums dd { margin: 2px 0 0; font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--ink); }
+  .sd-sched-nums [data-short] { color: var(--danger); }
+  .sd-sched-do { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .sd-sched-raw-btn { margin-left: auto; padding: 4px 6px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--ink-subtle); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+  .sd-sched-raw-btn:hover { color: var(--ink); }
+  .sd-sched-raw { margin: 0; font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); word-break: break-word; }
+  .sd-res { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; max-width: 520px; }
+  .sd-res-note { margin: 10px 0 0; font-size: 12px; color: var(--ink-subtle); }
 </style>

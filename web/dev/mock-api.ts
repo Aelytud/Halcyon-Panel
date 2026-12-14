@@ -133,6 +133,7 @@ interface MockServer {
   log: string[];
   sockets: Set<MockSocket>;
   dnsName?: string | null;
+  node?: string;
 }
 
 const PAPER_BOOT = [
@@ -191,11 +192,13 @@ function mk(id: string, name: string, templateSlug: string, status: Status, opts
 }
 
 const servers: MockServer[] = [
-  mk('7a1f0c55-1111-4c3a-9e01-000000000001', 'Survival', 'minecraft-paper', 'running', { dnsName: 'survival' }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000001', 'Survival', 'minecraft-paper', 'running', { dnsName: 'survival', node: 'k8s-main-01' }),
   mk('7a1f0c55-1111-4c3a-9e01-000000000002', 'Horde Night', '7dtd', 'running', { cpu: '4000m', mem: '10Gi', storageGi: 25, nodePort: 32611 }),
   mk('7a1f0c55-1111-4c3a-9e01-000000000003', 'Creative', 'minecraft-paper', 'stopped', { nodePort: 32496 }),
-  mk('7a1f0c55-1111-4c3a-9e01-000000000004', 'Factory', 'satisfactory', 'starting', { mem: '12Gi', storageGi: 30, nodePort: 32701 }),
-  mk('7a1f0c55-1111-4c3a-9e01-000000000005', 'Modpack test', 'minecraft-paper', 'failed', { statusMessage: 'Back-off restarting failed container game (exit code 1: java.lang.OutOfMemoryError)', nodePort: 32497 })
+  mk('7a1f0c55-1111-4c3a-9e01-000000000004', 'Factory', 'satisfactory', 'degraded', { cpu: '6000m', mem: '12Gi', storageGi: 30, nodePort: 32701, statusMessage: '0/3 nodes are available: 1 node(s) had untolerated taint {node.kubernetes.io/unreachable: }, 2 Insufficient cpu. no new claims to deallocate, preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.' }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000005', 'Modpack test', 'minecraft-paper', 'failed', { statusMessage: 'Back-off restarting failed container game (exit code 1: java.lang.OutOfMemoryError)', nodePort: 32497 }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000006', 'Night Shift', 'egg-abiotic-factor', 'running', { nodePort: 32720, node: 'k8s-game-01' }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000007', 'Lab Rats', 'egg-hollow-station', 'stopped', { nodePort: 32722 })
 ];
 const find = (id: string) => {
   const s = servers.find((x) => x.id === id);
@@ -228,7 +231,7 @@ function toDto(s: MockServer) {
     name: s.name,
     slug: s.slug,
     templateId: t.id,
-    templateSlug: t.slug,
+    templateSlug: s.templateSlug,
     runtime: 'k8s-pod',
     ownerType: 'user',
     ownerUserId: 'dev-alex',
@@ -239,11 +242,11 @@ function toDto(s: MockServer) {
     storageClass: 'game',
     storageSizeGi: s.storageGi,
     envVars: Object.fromEntries((t.spec.spec.variables ?? []).map((v: any) => [v.key, String(v.default ?? '')])),
-    resourceLimits: { cpuRequest: '1000m', memoryRequest: '2Gi', cpuLimit: s.cpu, memoryLimit: s.mem },
+    resourceLimits: { cpuRequest: s.templateSlug === 'satisfactory' ? s.cpu : '1000m', memoryRequest: s.templateSlug === 'satisfactory' ? '8Gi' : '2Gi', cpuLimit: s.cpu, memoryLimit: s.mem },
     status: s.status,
     statusMessage: s.statusMessage ?? null,
     image: t.spec.spec.image?.default ?? null,
-    activeNode: s.status === 'stopped' ? null : 'k8s-main-01',
+    activeNode: s.status === 'stopped' || s.status === 'degraded' ? null : (s.node ?? 'k8s-game-01'),
     ports,
     dnsName: s.dnsName ?? null,
     dnsPublic: false,
@@ -303,12 +306,49 @@ r.get('/api/v1/dns/check', () => ({ available: true }));
 r.get('/api/v1/rbac/synced-groups', () => [{ id: 'g1', authentikGroupName: 'friends', displayName: 'Friends', syncedAt: iso(HOUR) }]);
 r.get('/api/v1/rbac/users', () => [{ id: 'dev-alex', username: 'alex', displayName: 'Alex' }, { id: 'u2', username: 'sam', displayName: 'Sam' }]);
 
+// Nodes with what runs on them: game servers by their limits, plus some system pods.
+const GiB = 1024 ** 3;
+const MiB = 1024 ** 2;
+function mockWorkloads(node: string) {
+  const games = servers
+    .filter((s) => s.status !== 'stopped' && s.status !== 'degraded' && (s.node ?? 'k8s-game-01') === node)
+    .map((s) => ({
+      name: `halcyon-${s.slug}-0`,
+      namespace: 'halcyon-games',
+      serverId: s.id,
+      serverSlug: s.slug,
+      phase: s.status === 'running' ? 'Running' : 'Pending',
+      cpuRequestMilli: Number.parseInt(s.cpu) || 2000,
+      memoryRequestBytes: Number.parseInt(s.mem) * GiB,
+      cpuLimitMilli: Number.parseInt(s.cpu) || 2000,
+      memoryLimitBytes: Number.parseInt(s.mem) * GiB
+    }));
+  const sys = (name: string, ns: string, cpu: number, mem: number) => ({ name, namespace: ns, serverId: null, serverSlug: null, phase: 'Running', cpuRequestMilli: cpu, memoryRequestBytes: mem * MiB, cpuLimitMilli: 0, memoryLimitBytes: 0 });
+  const system = node === 'k8s-main-01'
+    ? [sys('kube-apiserver-k8s-main-01', 'kube-system', 250, 512), sys('etcd-k8s-main-01', 'kube-system', 100, 256), sys('coredns-6f6b679f8f-2xk8d', 'kube-system', 100, 70), sys('authentik-server-7c9d', 'authentik', 500, 1024), sys('postgres-0', 'databases', 1000, 2048), sys('immich-server-5d8f', 'immich', 1500, 4096), sys('halcyon-0', 'halcyon', 100, 128)]
+    : [sys('cilium-8kq2m', 'kube-system', 100, 128), sys('longhorn-manager-x7d2', 'longhorn-system', 250, 256), sys('kube-proxy-9fd2l', 'kube-system', 0, 0)];
+  return [...games, ...system].sort((a, b) => b.cpuRequestMilli - a.cpuRequestMilli);
+}
+function mockNode(name: string, ready: boolean, roles: string[], cpu: number, memGi: number, labels: Record<string, string>) {
+  const workloads = mockWorkloads(name);
+  const cpuReq = workloads.reduce((a, w) => a + w.cpuRequestMilli, 0);
+  const memReq = workloads.reduce((a, w) => a + w.memoryRequestBytes, 0);
+  return {
+    name, ready, roles, labels,
+    cpuCapacity: String(cpu), memoryCapacity: `{memGi * 1024 * 1024}Ki`,
+    kubeletVersion: 'v1.36.5', osImage: 'Talos (v1.12.0)',
+    cpuAllocatableMilli: cpu * 1000 - 200, memoryAllocatableBytes: (memGi - 1) * GiB,
+    cpuRequestedMilli: ready ? cpuReq : 0, memoryRequestedBytes: ready ? memReq : 0,
+    cpuUsageMilli: ready ? Math.round(cpuReq * 0.45) : null, memoryUsageBytes: ready ? Math.round(memReq * 0.7) : null,
+    workloads: ready ? workloads : []
+  };
+}
 r.get('/api/v1/nodes', () => ({
   clusterConnected: true,
   nodes: [
-    { name: 'k8s-main-01', ready: true, roles: ['control-plane'], labels: { 'kubernetes.io/hostname': 'k8s-main-01' }, cpuCapacity: '8', memoryCapacity: '32779320Ki', kubeletVersion: 'v1.36.5', osImage: 'Talos (v1.12.0)' },
-    { name: 'k8s-game-01', ready: true, roles: ['worker'], labels: { 'halcyon.io/game': 'true' }, cpuCapacity: '16', memoryCapacity: '65842188Ki', kubeletVersion: 'v1.36.5', osImage: 'Talos (v1.12.0)' },
-    { name: 'k8s-game-02', ready: false, roles: [], labels: {}, cpuCapacity: '12', memoryCapacity: '49283072Ki', kubeletVersion: 'v1.36.4', osImage: 'Talos (v1.12.0)' }
+    mockNode('k8s-main-01', true, ['control-plane'], 8, 32, { 'kubernetes.io/hostname': 'k8s-main-01' }),
+    mockNode('k8s-game-01', true, ['worker'], 12, 48, { 'halcyon.io/game': 'true' }),
+    mockNode('k8s-game-02', false, [], 12, 48, {})
   ]
 }));
 
@@ -388,6 +428,32 @@ r.get('/api/v1/servers/:id/files', ({ query }) => {
 for (const verb of ['mkdir', 'rename', 'extract', 'compress']) r.post(`/api/v1/servers/:id/files/${verb}`, () => ({ ok: true }));
 r.put('/api/v1/servers/:id/files', () => ({ ok: true }));
 r.delete('/api/v1/servers/:id/files', () => undefined);
+// API tokens (scoped, expiring): what the kit's ApiTokenManager talks to.
+const tokens: any[] = [
+  { id: 'tk1', subject: 'dev-alex', username: 'alex', groups: [], name: 'backup-script', tokenPrefix: 'kt_3f9a', scopes: ['server.view', 'server.backups.manage'], expiresAt: iso(-30 * DAY), lastUsedAt: iso(2 * HOUR), createdAt: iso(20 * DAY) },
+  { id: 'tk2', subject: 'dev-alex', username: 'alex', groups: [], name: 'discord-bot', tokenPrefix: 'kt_81cd', scopes: null, expiresAt: null, lastUsedAt: null, createdAt: iso(3 * DAY) }
+];
+r.get('/api/v1/tokens', () => ({ tokens }));
+r.post('/api/v1/tokens', ({ body }) => {
+  const rec = { id: crypto.randomUUID(), subject: 'dev-alex', username: 'alex', groups: [], name: body?.name ?? 'token', tokenPrefix: 'kt_' + Math.random().toString(16).slice(2, 6), scopes: body?.scopes ?? null, expiresAt: body?.expiresInDays ? iso(-body.expiresInDays * DAY) : null, lastUsedAt: null, createdAt: iso() };
+  tokens.unshift(rec);
+  return { token: rec.tokenPrefix + '_' + crypto.randomUUID().replace(/-/g, ''), record: rec };
+});
+r.delete('/api/v1/tokens/:id', ({ params }) => {
+  const i = tokens.findIndex((t) => t.id === params.id);
+  if (i >= 0) tokens.splice(i, 1);
+  return undefined;
+});
+r.get('/api/v1/rbac/permissions', () => ({
+  groupPrefix: 'grp-halcyon-',
+  permissions: [...SERVER_PERMS, 'node.select', 'templates.manage', 'tokens.manage'].map((key) => ({
+    key,
+    domain: key.split('.')[0]!.replace(/^\w/, (c) => c.toUpperCase()),
+    label: key.replace(/[._]/g, ' '),
+    description: '',
+    access: /view|read|select/.test(key) ? 'read' : /manage|delete/.test(key) ? 'manage' : 'write'
+  }))
+}));
 r.post('/api/v1/servers/:id/config/apply', () => ({ updated: ['server.properties'] }));
 
 function consoleSocket(path: string, req: IncomingMessage, socket: Duplex): boolean {

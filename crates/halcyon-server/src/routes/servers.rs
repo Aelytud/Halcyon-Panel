@@ -106,6 +106,18 @@ const SERVER_EFFECTIVE_PERMISSIONS: &[&str] = &[
     "vm.snapshot",
 ];
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogsQuery {
+    pub tail_lines: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleCommandRequest {
+    pub command: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerResponse {
@@ -1121,6 +1133,64 @@ pub async fn get_server_yaml(
     let driver = state.drivers.get(server.runtime)?;
     let yaml = driver.render_manifests_yaml(&server, &tpl)?;
     Ok(Json(serde_json::json!({ "yaml": yaml })))
+}
+
+pub async fn get_server_logs(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LogsQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let server = load_server_record(&state.db, id).await?;
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_access_server(&principal, &server, "server.console.read", &grants) {
+        return Err(AppError::Forbidden(
+            "missing permission server.console.read".to_string(),
+        ));
+    }
+    let tail_lines = query.tail_lines.unwrap_or(200).clamp(1, 5000);
+    let driver = state.drivers.get(server.runtime)?;
+    let logs = driver.get_logs(&server, tail_lines).await?;
+    Ok(Json(serde_json::json!({
+        "serverId": id,
+        "tailLines": tail_lines,
+        "logs": logs,
+    })))
+}
+
+pub async fn send_console_command(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ConsoleCommandRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let server = load_server_record(&state.db, id).await?;
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_access_server(&principal, &server, "server.console.write", &grants) {
+        return Err(AppError::Forbidden(
+            "missing permission server.console.write".to_string(),
+        ));
+    }
+    let cmd = req.command.trim();
+    if cmd.is_empty() || cmd.len() > 4096 {
+        return Err(AppError::BadRequest(
+            "command must be 1–4096 characters".to_string(),
+        ));
+    }
+    let driver = state.drivers.get(server.runtime)?;
+    driver.send_stdin(&server, cmd).await?;
+
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "server.console.command",
+        "server",
+        Some(&id.to_string()),
+        serde_json::json!({ "command": cmd }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "sent": true, "command": cmd })))
 }
 
 pub async fn console_ws(

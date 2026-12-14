@@ -136,6 +136,13 @@ pub trait WorkloadDriver: Send + Sync {
         start: LogStart,
     ) -> Result<LogByteStream, RuntimeError>;
 
+    async fn get_logs(&self, _server: &Server, _tail_lines: i64) -> Result<String, RuntimeError> {
+        Err(RuntimeError::NotImplemented(format!(
+            "logs fetch not implemented for {}",
+            self.kind().as_str()
+        )))
+    }
+
     async fn send_stdin(&self, server: &Server, command: &str) -> Result<(), RuntimeError>;
 
     async fn list_files(

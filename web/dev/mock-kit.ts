@@ -113,9 +113,7 @@ export function authRoutes(r: MockRouter): void {
   r.get('/api/v1/auth/me', () => devUser());
   r.post('/api/v1/auth/login', () => devUser());
   r.post('/api/v1/auth/logout', () => ({ redirectUrl: '/login' }));
-  r.get('/api/v1/rbac/permissions', () => []);
-  r.get('/api/v1/rbac/groups', () => []);
-  r.get('/api/v1/tokens', () => []);
+  r.get('/api/v1/rbac/groups', () => ({ groups: [], groupPrefix: 'grp-', adminGroups: [] }));
 }
 
 /** An open server-side WebSocket: text frames only, enough for log streams. */

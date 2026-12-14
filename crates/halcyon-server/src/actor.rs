@@ -14,7 +14,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use dashmap::DashMap;
 use halcyon_core::Actor;
-use kronos_auth::Principal;
+use kronos_auth::{AuthMethod, Principal};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -63,8 +63,15 @@ impl ActorCache {
             return Ok(hit.actor.clone());
         }
         let resolved_perms = principal.permissions.clone();
-        let actor =
-            jit_sync_principal(db, ExternalIdentity::from(principal), resolved_perms).await?;
+        let actor = if principal.method == AuthMethod::ApiToken {
+            if let Some(existing_id) = find_user_id_by_subject(db, &principal.subject).await? {
+                load_principal_by_user_id(db, existing_id, resolved_perms).await?
+            } else {
+                jit_sync_principal(db, ExternalIdentity::from(principal), resolved_perms).await?
+            }
+        } else {
+            jit_sync_principal(db, ExternalIdentity::from(principal), resolved_perms).await?
+        };
         if self.entries.len() > 4096 {
             self.entries.retain(|_, e| e.at.elapsed() < CACHE_TTL);
         }
@@ -88,13 +95,25 @@ impl ActorCache {
 fn fingerprint(p: &Principal) -> String {
     let perms: Vec<&str> = p.permissions.iter().map(String::as_str).collect();
     format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{:?}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        p.method,
         p.username,
         p.email.as_deref().unwrap_or_default(),
         p.display_name.as_deref().unwrap_or_default(),
         p.groups.join("\u{1f}"),
         perms.join(","),
     )
+}
+
+async fn find_user_id_by_subject(
+    db: &PgPool,
+    authentik_uid: &str,
+) -> Result<Option<Uuid>, AppError> {
+    let row = sqlx::query("SELECT id FROM users WHERE authentik_uid = $1")
+        .bind(authentik_uid)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(|r| r.get("id")))
 }
 
 impl From<&Principal> for ExternalIdentity {

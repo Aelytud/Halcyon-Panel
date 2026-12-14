@@ -433,7 +433,7 @@
 </script>
 
 {#snippet cover(t: TemplateRecord, big = false)}
-  <span class="nw-cover" class:is-big={big}><GameArt scene={gameOf(t.slug).scene} art={gameOf(t.slug).art} steam={gameOf(t.slug).steam} seed={t.slug} large={big} /></span>
+  <span class="nw-cover" class:is-big={big}><GameArt name={gameOf(t.slug).name} scene={gameOf(t.slug).scene} art={gameOf(t.slug).art} steam={gameOf(t.slug).steam} seed={t.slug} large={big} /></span>
 {/snippet}
 
 <div class="u-main-col">

@@ -211,6 +211,28 @@ export interface ClusterNode {
   memoryCapacity: string;
   kubeletVersion?: string | null;
   osImage?: string | null;
+  /** What the scheduler may hand out, after system reservations. */
+  cpuAllocatableMilli?: number;
+  memoryAllocatableBytes?: number;
+  /** Sum of pod requests: decides whether another server fits. */
+  cpuRequestedMilli?: number;
+  memoryRequestedBytes?: number;
+  /** Live use from metrics-server, when installed. */
+  cpuUsageMilli?: number | null;
+  memoryUsageBytes?: number | null;
+  workloads?: NodeWorkload[];
+}
+
+export interface NodeWorkload {
+  name: string;
+  namespace: string;
+  serverId?: string | null;
+  serverSlug?: string | null;
+  phase: string;
+  cpuRequestMilli: number;
+  memoryRequestBytes: number;
+  cpuLimitMilli: number;
+  memoryLimitBytes: number;
 }
 
 export interface NodesResponse {
@@ -388,4 +410,15 @@ export function formatCores(qty: string | null | undefined): string {
   if (m <= 0) return qty || "–";
   const n = Math.round(m / 100) / 10;
   return `${n} ${n === 1 ? "core" : "cores"}`;
+}
+
+/** Millicores for people: 3500 -> "3.5 cores". */
+export function coresOf(milli: number): string {
+  const n = Math.round(milli / 100) / 10;
+  return `${n} ${n === 1 ? "core" : "cores"}`;
+}
+
+/** Bytes for people: GiB from 1 GiB up, else MiB. */
+export function bytesOf(bytes: number): string {
+  return formatMi(bytes / 1024 ** 2);
 }

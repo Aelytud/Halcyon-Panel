@@ -8,7 +8,7 @@ use halcyon_core::{Config, GameTemplate, build_rbac_service, load_templates_from
 use halcyon_runtime::{DriverRegistry, K8sPodDriver, KubeVirtDriver, ProxmoxDriver};
 use halcyon_server::rbac_store::PostgresRbacStore;
 use halcyon_server::routes::templates::upsert_template;
-use halcyon_server::{AppState, router};
+use halcyon_server::{AppState, PostgresTokenVerifier, router};
 use kronos_config::{AppConfig as _, Source};
 
 #[derive(Debug, Parser)]
@@ -42,6 +42,11 @@ enum Commands {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
+    /// Print or write the `OpenAPI` 3.1 specification of the HTTP API.
+    Openapi {
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Read a password from stdin and print its argon2id hash for `auth.local.users`.
     HashPassword,
 }
@@ -59,6 +64,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Commands::TemplateSchema { output } => write_template_schema(output.as_deref()),
+        Commands::Openapi { output } => write_openapi(output.as_deref()),
         Commands::HashPassword => {
             let mut line = String::new();
             std::io::stdin().lock().read_line(&mut line)?;
@@ -110,6 +116,7 @@ async fn serve(source: Source) -> anyhow::Result<()> {
     drivers.register(Arc::new(ProxmoxDriver::new()));
 
     let auth = kronos_auth::Auth::builder(cfg.auth.clone(), &cfg.server)
+        .api_tokens(Arc::new(PostgresTokenVerifier::new(db.clone())))
         .permission_resolver(Arc::new(rbac.clone()))
         .build()
         .context("failed to initialize authentication")?;
@@ -140,6 +147,19 @@ async fn seed_templates(db: &sqlx::PgPool, dir: &Path) {
 
 fn write_template_schema(output: Option<&Path>) -> anyhow::Result<()> {
     let json = serde_json::to_string_pretty(&schemars::schema_for!(GameTemplate))? + "\n";
+    if let Some(path) = output {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, json).with_context(|| format!("cannot write {}", path.display()))
+    } else {
+        print!("{json}");
+        Ok(())
+    }
+}
+
+fn write_openapi(output: Option<&Path>) -> anyhow::Result<()> {
+    let json = serde_json::to_string_pretty(&halcyon_server::openapi_document(None))? + "\n";
     if let Some(path) = output {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

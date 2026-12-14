@@ -57,7 +57,11 @@ impl WorkloadDriver for ProxmoxDriver {
         Ok(Vec::new())
     }
 
-    async fn stream_logs(&self, _s: &Server, _start: LogStart) -> Result<LogByteStream, RuntimeError> {
+    async fn stream_logs(
+        &self,
+        _s: &Server,
+        _start: LogStart,
+    ) -> Result<LogByteStream, RuntimeError> {
         Err(RuntimeError::NotImplemented(
             "Phase 3: Proxmox VE console".to_string(),
         ))

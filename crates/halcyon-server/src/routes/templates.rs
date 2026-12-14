@@ -116,6 +116,39 @@ pub async fn list_templates(
         .map(Json)
 }
 
+pub async fn get_template(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id_or_slug): Path<String>,
+) -> Result<Json<TemplateRecord>, AppError> {
+    if !principal.has_global_permission("server.view")
+        && !principal.has_global_permission("server.create")
+        && !principal.has_global_permission("template.manage")
+    {
+        return Err(AppError::Forbidden(
+            "missing permission server.view, server.create, or template.manage".to_string(),
+        ));
+    }
+    let row = if let Ok(uuid) = Uuid::parse_str(id_or_slug.trim()) {
+        sqlx::query(
+            "SELECT id, slug, name, category, source, yaml_spec, parsed_spec, created_at, updated_at FROM templates WHERE id = $1",
+        )
+        .bind(uuid)
+        .fetch_optional(&state.db)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT id, slug, name, category, source, yaml_spec, parsed_spec, created_at, updated_at FROM templates WHERE slug = $1",
+        )
+        .bind(id_or_slug.trim())
+        .fetch_optional(&state.db)
+        .await?
+    }
+    .ok_or_else(|| AppError::NotFound("template not found".to_string()))?;
+
+    Ok(Json(row_to_template(&row)?))
+}
+
 pub async fn create_template(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
