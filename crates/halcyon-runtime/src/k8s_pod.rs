@@ -2247,18 +2247,24 @@ fn extract_ports_from_services(services: &[Service]) -> Vec<RuntimePortStatus> {
             .and_then(|ing| ing.first())
             .and_then(|i| i.ip.clone().or_else(|| i.hostname.clone()));
         if let Some(spec) = svc.spec.as_ref() {
+            let is_load_balancer = spec.type_.as_deref() == Some("LoadBalancer");
             for p in spec.ports.as_deref().unwrap_or(&[]) {
                 let protocol = p
                     .protocol
                     .as_deref()
                     .and_then(PortProtocol::parse)
                     .unwrap_or(PortProtocol::Tcp);
+                let external_port = if is_load_balancer {
+                    Some(p.port)
+                } else {
+                    p.node_port.or(Some(p.port))
+                };
                 ports.push(RuntimePortStatus {
                     name: p.name.clone().unwrap_or_default(),
                     port: p.port,
                     protocol,
                     external_ip: lb_ip.clone(),
-                    external_port: p.node_port.or(Some(p.port)),
+                    external_port,
                 });
             }
         }
@@ -2572,5 +2578,41 @@ mod tests {
         let (st4, _, msg4) = derive_pod_state(&terminating);
         assert_eq!(st4, ServerStatus::Stopping);
         assert_eq!(msg4.as_deref(), Some("Pod terminating"));
+    }
+
+    #[test]
+    fn extract_ports_uses_service_port_for_loadbalancer_and_nodeport_for_nodeport() {
+        let lb_svc = Service {
+            spec: Some(ServiceSpec {
+                type_: Some("LoadBalancer".to_string()),
+                ports: Some(vec![ServicePort {
+                    name: Some("game".to_string()),
+                    port: 25565,
+                    node_port: Some(32495),
+                    protocol: Some("TCP".to_string()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let np_svc = Service {
+            spec: Some(ServiceSpec {
+                type_: Some("NodePort".to_string()),
+                ports: Some(vec![ServicePort {
+                    name: Some("query".to_string()),
+                    port: 27015,
+                    node_port: Some(30123),
+                    protocol: Some("UDP".to_string()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ports = extract_ports_from_services(&[lb_svc, np_svc]);
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0].external_port, Some(25565));
+        assert_eq!(ports[1].external_port, Some(30123));
     }
 }
