@@ -309,9 +309,9 @@ export function formatMi(mi: number): string {
 
 /** "3d 4h" since the pod started, or "—" while it is not running. */
 export function formatUptime(startedAt?: string | null): string {
-  if (!startedAt) return "—";
+  if (!startedAt) return "";
   const sec = Math.floor((Date.now() - Date.parse(startedAt)) / 1000);
-  if (!Number.isFinite(sec) || sec < 60) return sec >= 0 ? "Just started" : "—";
+  if (!Number.isFinite(sec) || sec < 60) return sec >= 0 ? "Just started" : "";
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
@@ -401,13 +401,13 @@ export function templateIcon(slugOrCategory: string, runtime?: string): RailIcon
 /** A Kubernetes memory quantity for people: "32779320Ki" -> "31 GiB", "6Gi" -> "6.0 GiB". */
 export function formatMemory(qty: string | null | undefined): string {
   const b = qty ? parseMemoryBytes(qty) : 0;
-  return b > 0 ? formatMi(b / 1024 ** 2) : qty || "–";
+  return b > 0 ? formatMi(b / 1024 ** 2) : qty || "n/a";
 }
 
 /** A Kubernetes CPU quantity for people: "4000m" -> "4 cores", "500m" -> "0.5 cores". */
 export function formatCores(qty: string | null | undefined): string {
   const m = qty ? parseCpuMillicores(qty) : 0;
-  if (m <= 0) return qty || "–";
+  if (m <= 0) return qty || "n/a";
   const n = Math.round(m / 100) / 10;
   return `${n} ${n === 1 ? "core" : "cores"}`;
 }

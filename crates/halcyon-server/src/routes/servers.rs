@@ -1174,7 +1174,7 @@ pub async fn send_console_command(
     let cmd = req.command.trim();
     if cmd.is_empty() || cmd.len() > 4096 {
         return Err(AppError::BadRequest(
-            "command must be 1–4096 characters".to_string(),
+            "command must be 1 to 4096 characters".to_string(),
         ));
     }
     let driver = state.drivers.get(server.runtime)?;

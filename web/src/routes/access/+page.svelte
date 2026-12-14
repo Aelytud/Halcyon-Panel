@@ -11,7 +11,7 @@
     description="Assign granular server, console, file, and cluster permissions to Authentik group names matched 1:1."
   />
 
-  <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8)">
+  <div class="u-main-body">
     <AccessManager {api} canManage={canManageAccess()} />
   </div>
 </div>

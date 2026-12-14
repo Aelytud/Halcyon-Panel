@@ -32,7 +32,8 @@
     type KeyValueRow,
     type MenuItem,
     type TabItem,
-    type TableColumn
+    type TableColumn,
+    Icon
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
@@ -223,9 +224,9 @@
   /** "4000m" -> "4", "1500m" -> "1.5": people think in cores, not millicores. */
   const cpuCores = $derived.by(() => {
     const m = server ? parseCpuMillicores(server.resourceLimits.cpuLimit) : 0;
-    return m > 0 ? String(Math.round(m / 100) / 10) : '—';
+    return m > 0 ? String(Math.round(m / 100) / 10) : 'n/a';
   });
-  const memLimit = $derived(server ? formatMi(parseMemoryBytes(server.resourceLimits.memoryLimit) / 1024 ** 2) : '—');
+  const memLimit = $derived(server ? formatMi(parseMemoryBytes(server.resourceLimits.memoryLimit) / 1024 ** 2) : 'n/a');
 
   async function reinstall(): Promise<void> {
     try {
@@ -770,7 +771,7 @@
   const backupColumns: TableColumn<BackupRecord>[] = [
     { key: 'name', label: 'Name', mono: true },
     { key: 'createdAt', label: 'Made', text: (b) => when(b.createdAt) },
-    { key: 'sizeBytes', label: 'Size', num: true, mono: true, text: (b) => (b.sizeBytes != null ? formatBytes(b.sizeBytes) : '—') },
+    { key: 'sizeBytes', label: 'Size', num: true, mono: true, text: (b) => (b.sizeBytes != null ? formatBytes(b.sizeBytes) : '') },
     { key: 'backend', label: 'Stored in', text: (b) => (b.backend === 'snapshot' || b.snapshotName ? 'Volume snapshot' : b.backend) },
     { key: 'status', label: 'State', render: backupState }
   ];
@@ -986,7 +987,7 @@
   ];
 
   function when(iso?: string | null): string {
-    if (!iso) return '—';
+    if (!iso) return 'Never';
     const d = new Date(iso);
     return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   }
@@ -1158,31 +1159,33 @@
     {#if error}<Callout tone="danger" word="Error">{error}</Callout>{/if}
     {#if server?.clusterWarning}<Callout tone="warning" word="Cluster">{server.clusterWarning}</Callout>{/if}
     {#if sched && server}
-      <section class="sd-sched" aria-labelledby="sd-sched-title">
-        <div class="sd-sched-head">
-          <h2 id="sd-sched-title">{server.name} can't start yet</h2>
-          <p>Kubernetes keeps it waiting until a node has room. It starts by itself once one does.</p>
+      <section class="sd-wait" aria-labelledby="sd-wait-title">
+        <div class="sd-wait-text">
+          <h2 id="sd-wait-title"><Icon name="clock" size={16} />Waiting for room on a node</h2>
+          {#if (sched.blockers.includes('cpu') || sched.blockers.includes('memory')) && roomiest}
+            <p>
+              {server.name} reserves {coresOf(need.cpu)} and {bytesOf(need.mem)}. The node with the most room, {roomiest.name}, has
+              <span data-short={roomiest.cpu < need.cpu ? '' : undefined}>{coresOf(roomiest.cpu)}</span> and
+              <span data-short={roomiest.mem < need.mem ? '' : undefined}>{bytesOf(roomiest.mem)}</span> free.
+            </p>
+          {:else}
+            <p>{sched.blockers.map((b) => BLOCKER_TEXT[b]).join(' ')}</p>
+          {/if}
+          <p class="sd-wait-sub">
+            It starts by itself once a node has room.
+            <a href="/nodes">See what uses the nodes</a>
+            <button type="button" class="sd-wait-raw-btn" aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}>{showRaw ? 'Hide' : 'Show'} the scheduler's message</button>
+          </p>
+          {#if showRaw}<p class="sd-wait-raw">{sched.raw}</p>{/if}
         </div>
-        <ul class="sd-sched-why">
-          {#each sched.blockers as b (b)}<li>{BLOCKER_TEXT[b]}</li>{/each}
-        </ul>
-        {#if (sched.blockers.includes('cpu') || sched.blockers.includes('memory')) && roomiest}
-          <dl class="sd-sched-nums">
-            <div><dt>This server reserves</dt><dd>{coresOf(need.cpu)} · {bytesOf(need.mem)}</dd></div>
-            <div><dt>Most free on one node ({roomiest.name})</dt><dd><span data-short={roomiest.cpu < need.cpu ? '' : undefined}>{coresOf(roomiest.cpu)}</span> · <span data-short={roomiest.mem < need.mem ? '' : undefined}>{bytesOf(roomiest.mem)}</span></dd></div>
-          </dl>
-        {/if}
-        <div class="sd-sched-do">
+        <div class="sd-wait-do">
           {#if sched.blockers.includes('cpu') || sched.blockers.includes('memory')}
             <Button size="sm" variant="primary" onclick={() => setTab('settings')} disabled={!canEditConfig}>Make it smaller</Button>
-            <Button size="sm" href="/nodes">See what uses the nodes</Button>
           {:else if sched.blockers.includes('affinity')}
             <Button size="sm" variant="primary" onclick={() => setTab('settings')}>Change node</Button>
           {/if}
-          {#if canPower}<Button size="sm" variant="ghost" onclick={() => void power('stop')}>Stop trying</Button>{/if}
-          <button type="button" class="sd-sched-raw-btn" aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}>Details</button>
+          {#if canPower}<Button size="sm" onclick={() => void power('stop')}>Stop trying</Button>{/if}
         </div>
-        {#if showRaw}<p class="sd-sched-raw">{sched.raw}</p>{/if}
       </section>
     {:else if server?.statusMessage && server.status !== 'running' && server.status !== 'stopped'}
       <Callout
@@ -1223,7 +1226,7 @@
           <section class="sd-sec">
             <div class="sd-row">
               <span class="sd-k">CPU</span>
-              <span class="sd-v">{live?.cpuPct != null ? `${live.cpuPct} %` : '—'} <span class="sd-of">of {cpuCores} {cpuCores === '1' ? 'core' : 'cores'}</span></span>
+              <span class="sd-v">{#if live?.cpuPct != null}{live.cpuPct} % <span class="sd-of">of {cpuCores} {cpuCores === '1' ? 'core' : 'cores'}</span>{:else}<span class="sd-of">{cpuCores} {cpuCores === '1' ? 'core' : 'cores'}</span>{/if}</span>
             </div>
             <div class="sd-bar" style:--pct="{Math.min(100, live?.cpuPct ?? 0)}%" data-hot={(live?.cpuPct ?? 0) >= 90 ? '' : undefined}></div>
             {#if running && cpuHistory.length > 1}<Sparkline data={cpuHistory} min={0} width={222} height={28} label="CPU over the last two minutes" />{/if}
@@ -1232,7 +1235,7 @@
           <section class="sd-sec">
             <div class="sd-row">
               <span class="sd-k">Memory</span>
-              <span class="sd-v">{live?.memoryMi != null ? formatMi(live.memoryMi) : '—'} <span class="sd-of">of {memLimit}</span></span>
+              <span class="sd-v">{#if live?.memoryMi != null}{formatMi(live.memoryMi)} <span class="sd-of">of {memLimit}</span>{:else}<span class="sd-of">{memLimit}</span>{/if}</span>
             </div>
             <div class="sd-bar" style:--pct="{Math.min(100, live?.memPct ?? 0)}%" data-hot={(live?.memPct ?? 0) >= 90 ? '' : undefined}></div>
             {#if running && memHistory.length > 1}<Sparkline data={memHistory} min={0} width={222} height={28} label="Memory over the last two minutes" />{/if}
@@ -1241,7 +1244,7 @@
           <section class="sd-sec">
             <div class="sd-row">
               <span class="sd-k">Storage</span>
-              <span class="sd-v">{server ? `${server.storageSizeGi} GiB` : '—'} <span class="sd-of">on {server?.storageClass || 'the default class'}</span></span>
+              <span class="sd-v">{server ? `${server.storageSizeGi} GiB` : ''} <span class="sd-of">on {server?.storageClass || 'the default class'}</span></span>
             </div>
           </section>
 
@@ -1397,7 +1400,7 @@
       </Table>
     {:else if tab === 'users'}
       <div class="sd-users-head">
-        <p class="u-muted">The owner ({server?.ownerName ?? '—'}) can do everything. Give other people only what they need.</p>
+        <p class="u-muted">{server?.ownerName ? `The owner (${server.ownerName})` : 'The owner'} can do everything. Give other people only what they need.</p>
         {#if canShare}<Button size="sm" variant="primary" icon="plus" onclick={() => editGrant(null)}>Add user or group</Button>{/if}
       </div>
       <Table columns={grantColumns} rows={grants} rowKey={(g) => g.id}>
@@ -1716,29 +1719,19 @@
     .sd-console { grid-template-columns: 1fr; }
     .sd-grid-2 { grid-template-columns: 1fr; }
   }
-  .sd-sched {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    margin-bottom: var(--space-4);
-    padding: 18px 20px;
-    border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--line));
-    border-left: 3px solid var(--warning);
-    border-radius: var(--radius-lg, 10px);
-    background: color-mix(in srgb, var(--warning) 6%, var(--bg-100));
-  }
-  .sd-sched-head h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink); }
-  .sd-sched-head p { margin: 4px 0 0; font-size: 13px; color: var(--ink-muted); }
-  .sd-sched-why { margin: 0; padding-left: 18px; font-size: 14px; color: var(--ink); list-style: disc; }
-  .sd-sched-why li, .sd-sched-why li + li { padding: 1px 0; border: 0; background: none; display: list-item; }
-  .sd-sched-nums { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0; }
-  .sd-sched-nums dt { font-size: 12px; color: var(--ink-subtle); }
-  .sd-sched-nums dd { margin: 2px 0 0; font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--ink); }
-  .sd-sched-nums [data-short] { color: var(--danger); }
-  .sd-sched-do { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .sd-sched-raw-btn { margin-left: auto; padding: 4px 6px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--ink-subtle); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-  .sd-sched-raw-btn:hover { color: var(--ink); }
-  .sd-sched-raw { margin: 0; font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); word-break: break-word; }
+  /* Waiting to be scheduled: a calm panel, one sentence with the numbers, actions on the right. */
+  .sd-wait { display: flex; align-items: flex-start; gap: var(--space-6); margin-bottom: var(--space-4); padding: 16px 20px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-100); }
+  .sd-wait-text { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+  .sd-wait-text h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
+  .sd-wait-text h2 :global(.u-icon) { color: var(--warning); }
+  .sd-wait-text p { margin: 0; font-size: 14px; line-height: 21px; color: var(--ink); max-width: 75ch; }
+  .sd-wait-text [data-short] { color: var(--warning); font-weight: 600; }
+  .sd-wait-text .sd-wait-sub { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-muted); }
+  .sd-wait-sub a, .sd-wait-raw-btn { padding: 0; border: 0; background: none; font: inherit; color: var(--ink-muted); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; cursor: pointer; }
+  .sd-wait-sub a:hover, .sd-wait-raw-btn:hover { color: var(--ink); }
+  .sd-wait-raw { font-family: var(--font-mono); font-size: 12px !important; color: var(--ink-muted) !important; word-break: break-word; }
+  .sd-wait-do { display: flex; gap: 8px; flex: none; }
+  @media (max-width: 800px) { .sd-wait { flex-direction: column; } }
   .sd-res { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; max-width: 520px; }
   .sd-res-note { margin: 10px 0 0; font-size: 12px; color: var(--ink-subtle); }
 </style>

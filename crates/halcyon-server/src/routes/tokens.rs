@@ -69,7 +69,7 @@ pub fn validate_token_request(
     }
     let name = body.name.trim().to_string();
     if name.is_empty() || name.len() > 64 {
-        return Err(ApiError::validation("name must be 1–64 characters")
+        return Err(ApiError::validation("name must be 1 to 64 characters")
             .field("name", "invalid")
             .into());
     }

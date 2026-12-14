@@ -11,7 +11,7 @@
     description="Create scoped, expiring Bearer tokens for scripts, automation, and AI integrations."
   />
 
-  <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8)">
+  <div class="u-main-body">
     <ApiTokenManager
       {api}
       userPermissions={session.user?.permissions ?? []}

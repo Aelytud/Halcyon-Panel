@@ -15,7 +15,7 @@ use kronos_config::{AppConfig as _, Source};
 #[command(
     name = "halcyon",
     version,
-    about = "Halcyon – Kubernetes-native game server & VM orchestration panel"
+    about = "Halcyon: Kubernetes-native game server & VM orchestration panel"
 )]
 struct Cli {
     /// Path to `halcyon.yaml` (default: `./halcyon.yaml` if present).

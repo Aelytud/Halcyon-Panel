@@ -1,7 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { fade, fly } from 'svelte/transition';
-  import { cubicOut } from 'svelte/easing';
+  import { fade } from 'svelte/transition';
   import {
     Button,
     Callout,
@@ -10,7 +9,6 @@
     Dropdown,
     EmptyState,
     FilterBar,
-    Icon,
     ListSkeleton,
     Status,
     applyFilters,
@@ -59,10 +57,22 @@
     return srv.myPermissions ? srv.myPermissions.includes('server.power') : hasPerm('server.power');
   }
 
+  /**
+   * After a power action the server keeps its new state ("starting") until the backend reports
+   * something other than the state it left, or 20 s pass. Without this the next poll briefly
+   * puts the old state back and the card flickers.
+   */
+  let expect = $state<Record<string, { from: string; shown: Server['status']; until: number }>>({});
+
   async function loadServers(): Promise<void> {
     error = null;
     try {
-      servers = await api.get<Server[]>('/servers');
+      const now = Date.now();
+      const next = await api.get<Server[]>('/servers');
+      servers = next.map((s) => {
+        const e = expect[s.id];
+        return e && now < e.until && s.status === e.from ? { ...s, status: e.shown } : s;
+      });
       syncServerAlerts(servers);
     } catch (err) {
       error = errorMessage(err);
@@ -113,13 +123,16 @@
     killTarget = null;
     pending = { ...pending, [srv.id]: action };
     const optimistic = action === 'start' || action === 'restart' ? 'starting' : 'stopping';
+    expect = { ...expect, [srv.id]: { from: action === 'restart' ? 'running' : srv.status, shown: optimistic, until: Date.now() + 20_000 } };
     servers = servers.map((s) => (s.id === srv.id ? { ...s, status: optimistic } : s));
     try {
       const res = await api.post<Server>(`/servers/${srv.id}/power`, { action });
-      servers = servers.map((s) => (s.id === srv.id ? res : s));
+      servers = servers.map((s) => (s.id === srv.id ? (res.status === srv.status ? { ...res, status: optimistic } : res) : s));
       pushToast({ title: `${VERB[action]} ${srv.name}`, tone: 'info' });
     } catch (err) {
       pushToast({ title: `Could not ${action} ${srv.name}`, description: errorMessage(err), tone: 'danger' });
+      const { [srv.id]: _e, ...restExpect } = expect;
+      expect = restExpect;
       void loadServers();
     } finally {
       const { [srv.id]: _, ...rest } = pending;
@@ -193,32 +206,16 @@
   }
   /** Live use as a share of the server's limits; null parts while it is not running. */
   const sv = (s: Server) => statsView(s, stats[s.id] ?? null);
-  const busy = (s: Server) => sv(s).cpuPct ?? -1;
   /**
-   * The banner cycles through the servers that are up, in a fixed order, so it never jumps
-   * because another server briefly used more CPU. Hover or focus pauses it.
+   * The banner shows one server and stays on it: the first that is up, by name. A rotating
+   * banner moved under the pointer and its dots did little.
    */
-  const heroList = $derived.by(() => {
-    const up = servers.filter((s) => s.status !== 'stopped');
-    return (up.length ? up : servers).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const featured = $derived.by(() => {
+    const byName = servers.slice().sort((a, b) => a.name.localeCompare(b.name));
+    return byName.find((s) => s.status !== 'stopped') ?? byName[0] ?? null;
   });
-  let heroId = $state<string | null>(null);
-  let heroPaused = $state(false);
-  const heroIdx = $derived(Math.max(0, heroList.findIndex((s) => s.id === heroId)));
-  const featured = $derived(heroList[heroIdx] ?? null);
-  function heroGo(step: number): void {
-    if (!heroList.length) return;
-    heroId = heroList[(heroIdx + step + heroList.length) % heroList.length]!.id;
-  }
-  $effect(() => {
-    if (heroList.length < 2 || heroPaused) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const t = setInterval(() => heroGo(1), 9000);
-    return () => clearInterval(t);
-  });
-  const sorted = $derived(
-    filtered.slice().sort((a, b) => Number(b.status !== 'stopped') - Number(a.status !== 'stopped') || busy(b) - busy(a) || a.name.localeCompare(b.name))
-  );
+  /** By name only: a card never moves because it was started or got busier. */
+  const sorted = $derived(filtered.slice().sort((a, b) => a.name.localeCompare(b.name)));
   /** Status text for people: the scheduler's verdict becomes one plain sentence. */
   function said(msg: string | null | undefined): string {
     const p = parseScheduling(msg);
@@ -248,19 +245,11 @@
 <div class="u-main-col">
   {#if featured && !loading}
     <div class="hl-top" class:has-nodes={clusterNodes.length > 0}>
-      <section
-        class="hl-hero"
-        aria-roledescription="carousel"
-        aria-label="Servers"
-        onmouseenter={() => (heroPaused = true)}
-        onmouseleave={() => (heroPaused = false)}
-        onfocusin={() => (heroPaused = true)}
-        onfocusout={() => (heroPaused = false)}
-      >
+      <section class="hl-hero" aria-label={featured.name}>
         {#key featured.id}
           {@const fg = gameOf(featured.templateSlug)}
-          <div class="hl-hero-art" in:fade={{ duration: 700 }} out:fade={{ duration: 700 }}>
-            <div class="hl-hero-zoom"><GameArt name={fg.name} scene={fg.scene} art={fg.art} steam={fg.steam} seed={featured.id} dim={featured.status === 'stopped'} large /></div>
+          <div class="hl-hero-art" in:fade={{ duration: 300 }}>
+            <GameArt name={fg.name} scene={fg.scene} art={fg.art} steam={fg.steam} seed={featured.id} dim={featured.status === 'stopped'} large />
           </div>
         {/key}
         {#key featured.id}
@@ -268,7 +257,7 @@
           {@const fst = stats[featured.id]}
           {@const fv = sv(featured)}
           {@const faddr = primaryAddress(featured)}
-          <div class="hl-hero-body" in:fly={{ y: 14, duration: 520, delay: 180, easing: cubicOut }}>
+          <div class="hl-hero-body">
             <h1>{featured.name}</h1>
             <p class="hl-hero-facts">
               <span class="hl-state" data-s={featured.status}>{words[featured.status] ?? featured.status}</span>
@@ -293,56 +282,42 @@
             </div>
           </div>
           {#if fv.cpuPct !== null || fv.memoryMi !== null}
-            <div class="hl-hero-stats" in:fade={{ duration: 400, delay: 300 }}>
+            <div class="hl-hero-stats">
               {#if fv.cpuPct !== null}{@render bar('CPU', fv.cpuPct, 100, `${fv.cpuPct} %`)}{/if}
               {#if fv.memoryMi !== null}{@render bar('Memory', fv.memoryMi, fv.memoryLimitMi, pair(fv.memoryMi, fv.memoryLimitMi))}{/if}
               <div class="sv-res"><div class="sv-res-head"><span>Disk</span><span class="sv-res-num">{featured.storageSizeGi} GiB volume</span></div></div>
             </div>
           {/if}
         {/key}
-        {#if heroList.length > 1}
-          <div class="hl-pager">
-            <button type="button" class="hl-pager-arrow" aria-label="Previous server" onclick={() => heroGo(-1)}><Icon name="chevron-left" size={16} /></button>
-            {#each heroList as s, i (s.id)}
-              <button
-                type="button"
-                class="hl-dot"
-                class:is-on={i === heroIdx}
-                class:is-running={!heroPaused && i === heroIdx}
-                aria-label="Show {s.name}"
-                aria-current={i === heroIdx ? 'true' : undefined}
-                title={s.name}
-                onclick={() => (heroId = s.id)}
-              ></button>
-            {/each}
-            <button type="button" class="hl-pager-arrow" aria-label="Next server" onclick={() => heroGo(1)}><Icon name="chevron-right" size={16} /></button>
-          </div>
-        {/if}
       </section>
 
       {#if clusterNodes.length}
-        <aside class="hl-nodes" aria-label="Cluster nodes">
+        <aside class="hl-nodes" aria-label="Cluster">
           <div class="hl-nodes-head">
             <h2>Cluster</h2>
-            <a href="/nodes">Details</a>
+            <a href="/nodes">Nodes</a>
           </div>
-          <ul>
-            {#each clusterNodes as n (n.name)}
-              {@const l = nodeLoad(n)}
-              <li class:is-down={!n.ready}>
-                <div class="hl-node-name">
-                  <span>{n.name}</span>
-                  <span class="hl-node-meta">{n.ready ? `${l.servers} ${l.servers === 1 ? 'server' : 'servers'}` : 'not ready'}</span>
-                </div>
-                {#if l.known && n.ready}
-                  <div class="hl-node-bar" title="CPU reserved: {l.cpuText}"><span>CPU</span><i><b style:width="{l.cpuPct}%" class:is-hot={l.cpuPct >= 90}></b></i><em>{Math.round(l.cpuPct)}%</em></div>
-                  <div class="hl-node-bar" title="Memory reserved: {l.memText}"><span>Memory</span><i><b style:width="{l.memPct}%" class:is-hot={l.memPct >= 90}></b></i><em>{Math.round(l.memPct)}%</em></div>
-                {/if}
-              </li>
-            {/each}
-          </ul>
+          <table>
+            <thead><tr><th>Node</th><th>CPU</th><th>Memory</th></tr></thead>
+            <tbody>
+              {#each clusterNodes as n (n.name)}
+                {@const l = nodeLoad(n)}
+                <tr class:is-down={!n.ready}>
+                  <th scope="row">{n.name}</th>
+                  {#if !n.ready}
+                    <td colspan="2" class="hl-node-off">Not ready</td>
+                  {:else if l.known}
+                    <td title="CPU reserved: {l.cpuText}"><span class="hl-pct" class:is-hot={l.cpuPct >= 90}>{Math.round(l.cpuPct)}%</span><i><b style:width="{l.cpuPct}%"></b></i></td>
+                    <td title="Memory reserved: {l.memText}"><span class="hl-pct" class:is-hot={l.memPct >= 90}>{Math.round(l.memPct)}%</span><i><b style:width="{l.memPct}%"></b></i></td>
+                  {:else}
+                    <td colspan="2" class="hl-node-off">No figures</td>
+                  {/if}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
           {#if roomiest}
-            <p class="hl-nodes-fit">Room for a new server up to <strong>{coresOf(roomiest.cpu)}</strong> and <strong>{bytesOf(roomiest.mem)}</strong>.</p>
+            <p class="hl-nodes-fit">A new server can have up to <strong>{coresOf(roomiest.cpu)}</strong> and <strong>{bytesOf(roomiest.mem)}</strong>.</p>
           {/if}
         </aside>
       {/if}
@@ -506,41 +481,30 @@
   .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr) 300px; }
   .hl-top .hl-hero { margin: 0; }
   .hl-hero-art { overflow: hidden; }
-  .hl-hero-zoom { position: absolute; inset: 0; animation: hl-kenburns 18s ease-out both; }
-  .hl-hero-zoom :global(.ga) { width: 100%; height: 100%; }
-  @keyframes hl-kenburns { from { transform: scale(1.08) translateX(-1%); } to { transform: scale(1) translateX(0); } }
+  .hl-hero-art :global(.ga) { width: 100%; height: 100%; }
   .hl-hero-body, .hl-hero-stats { grid-row: 1; }
   .hl-hero-body { grid-column: 1; }
   .hl-hero-stats { grid-column: 2; }
-  .hl-pager { position: absolute; right: 20px; top: 18px; display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 999px; background: rgb(0 0 0 / 0.32); backdrop-filter: blur(6px); }
-  .hl-pager-arrow { display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 50%; background: none; color: rgb(255 255 255 / 0.85); cursor: pointer; }
-  .hl-pager-arrow:hover { background: rgb(255 255 255 / 0.16); color: white; }
-  .hl-dot { position: relative; width: 8px; height: 8px; padding: 0; border: 0; border-radius: 999px; background: rgb(255 255 255 / 0.4); cursor: pointer; overflow: hidden; transition: width 300ms var(--ease-out, ease), background-color 200ms ease; }
-  .hl-dot:hover { background: rgb(255 255 255 / 0.7); }
-  .hl-dot.is-on { width: 26px; background: rgb(255 255 255 / 0.4); }
-  .hl-dot.is-on::after { content: ''; position: absolute; inset: 0; background: white; transform-origin: left; transform: scaleX(1); }
-  .hl-dot.is-running::after { animation: hl-dot-fill 9s linear both; }
-  @keyframes hl-dot-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-  .hl-pager button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
-  @media (prefers-reduced-motion: reduce) { .hl-hero-zoom, .hl-dot.is-running::after { animation: none; } }
 
-  .hl-nodes { display: flex; flex-direction: column; gap: 12px; padding: 18px; border-radius: 18px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); min-width: 0; }
+  /* Cluster: one small table, percentages first, thin neutral bars under them. */
+  .hl-nodes { display: flex; flex-direction: column; gap: 14px; padding: 20px; border-radius: 18px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); min-width: 0; }
   .hl-nodes-head { display: flex; align-items: baseline; justify-content: space-between; }
   .hl-nodes-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .hl-nodes-head a { font-size: 13px; color: var(--ink-muted); }
-  .hl-nodes-head a:hover { color: var(--accent); }
-  .hl-nodes ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
-  .hl-nodes li { display: flex; flex-direction: column; gap: 5px; }
-  .hl-nodes li.is-down { opacity: 0.6; }
-  .hl-node-name { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; font-size: 13px; }
-  .hl-node-name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hl-node-meta { font-family: inherit; font-size: 13px; color: var(--ink-muted); white-space: nowrap; }
-  .hl-node-bar { display: grid; grid-template-columns: 52px 1fr 40px; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-muted); }
-  .hl-node-bar i { height: 4px; border-radius: 2px; background: var(--data-track, var(--bg-300)); overflow: hidden; }
-  .hl-node-bar b { display: block; height: 100%; background: var(--accent); transition: width 500ms var(--ease-out, ease); }
-  .hl-node-bar b.is-hot { background: var(--danger); }
-  .hl-node-bar em { font-style: normal; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-muted); }
-  .hl-nodes-fit { margin: auto 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-muted); }
+  .hl-nodes-head a { font-size: 13px; color: var(--ink-muted); text-decoration: none; }
+  .hl-nodes-head a:hover { color: var(--ink); }
+  .hl-nodes table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+  .hl-nodes thead th { padding: 0 0 8px; font-weight: 400; color: var(--ink-muted); text-align: left; }
+  .hl-nodes thead th:first-child { width: 46%; }
+  .hl-nodes tbody th { padding: 9px 8px 9px 0; font-weight: 500; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-top: 1px solid var(--line); }
+  .hl-nodes td { padding: 9px 10px 9px 0; border-top: 1px solid var(--line); vertical-align: middle; }
+  .hl-nodes td:last-child { padding-right: 0; }
+  .hl-pct { display: block; font-variant-numeric: tabular-nums; }
+  .hl-pct.is-hot { color: var(--warning); }
+  .hl-nodes td i { display: block; height: 3px; margin-top: 5px; border-radius: 2px; background: var(--data-track, var(--bg-300)); overflow: hidden; }
+  .hl-nodes td b { display: block; height: 100%; background: var(--ink-muted); transition: width 500ms var(--ease-out, ease); }
+  .hl-nodes tr.is-down th { color: var(--ink-muted); }
+  .hl-node-off { color: var(--ink-muted); }
+  .hl-nodes-fit { margin: auto 0 0; font-size: 13px; color: var(--ink-muted); }
   .hl-nodes-fit strong { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
   @media (max-width: 1100px) { .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr); } }
   .hl-head { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-8) var(--space-6) var(--space-4); }
@@ -559,11 +523,10 @@
   .hl-head-right { display: flex; align-items: center; gap: var(--space-3); margin-left: auto; }
 
   .hl-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-4); }
-  .hl-card { display: flex; flex-direction: column; border-radius: 14px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; transition: box-shadow 140ms ease, transform 140ms ease; }
-  .hl-card:hover { box-shadow: inset 0 0 0 1px var(--ink-subtle), 0 12px 28px -18px rgb(0 0 0 / 0.4); transform: translateY(-1px); }
+  /* Hover only sharpens the edge: nothing lifts or zooms. */
+  .hl-card { display: flex; flex-direction: column; border-radius: 14px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; transition: box-shadow 140ms ease; }
+  .hl-card:hover { box-shadow: inset 0 0 0 1px var(--ink-subtle); }
   .hl-cover { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; }
-  .hl-cover :global(.ga) { transition: transform 400ms ease, filter 240ms ease; }
-  .hl-card:hover .hl-cover :global(.ga) { transform: scale(1.04); }
   .hl-cover:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .hl-card-body { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 12px 12px 4px 14px; }
   .hl-card-title { display: flex; flex-direction: column; min-width: 0; }

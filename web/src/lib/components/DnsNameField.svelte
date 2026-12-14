@@ -26,7 +26,7 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const clean = $derived(name.trim().toLowerCase());
-  const shape = $derived(!clean || /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(clean) ? null : 'Use a–z, 0–9 and dashes, not at the start or end.');
+  const shape = $derived(!clean || /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(clean) ? null : 'Use letters, digits and hyphens, not at the start or end.');
 
   $effect(() => {
     const n = clean;

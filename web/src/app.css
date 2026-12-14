@@ -238,9 +238,10 @@
   box-shadow: 0 0 0 1px var(--control-border);
 }
 
+/* Selected: a neutral, slightly brighter edge; the game's colour stays on its icon. */
 .h-tpl-card.is-selected {
   background: var(--bg-200);
-  box-shadow: 0 0 0 1.5px var(--tpl-c, var(--sky));
+  box-shadow: 0 0 0 1px var(--ink-muted);
 }
 
 .h-tpl-main {
