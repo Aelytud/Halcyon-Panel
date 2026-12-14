@@ -3,7 +3,7 @@
    * A cover picture for a server: the game's own banner (`art`, from static/images/games;
    * the hero uses the wide version without logo), else the official banner from Steam.
    * Games without either (most imported eggs) get a banner drawn here: a sky in the game's
-   * own colour, a sun, stars and three mountain ridges, and the game's initials. Everything
+   * own colour, a sun, stars and three mountain ridges (no letters: the name is printed beside it). Everything
    * derives from the game's name, so one game always looks the same and no two look alike.
    * Use `dim` for stopped servers and `large` for the hero.
    */
@@ -12,7 +12,7 @@
   interface Props {
     scene: Scene;
     seed: string;
-    /** The game's name; it picks the drawn banner's colours and initials. */
+    /** The game's name; it picks the drawn banner's colours. */
     name?: string;
     /** The game's banner name, see `Game.art`. */
     art?: string;
@@ -57,9 +57,7 @@
       }
       return `M0,${H} L${pts.join(' L')} L${W},${H} Z`;
     });
-    const words = (name || seed).replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/);
-    const initials = (words.length > 1 ? words[0]![0]! + words[1]![0]! : (words[0] ?? '?').slice(0, 2)).toUpperCase();
-    return { hue, sunX: sunX * W, sunY: sunY * H, stars, ridges, initials, id: `ga-${Math.round(rnd() * 1e9).toString(36)}` };
+    return { hue, sunX: sunX * W, sunY: sunY * H, stars, ridges, id: `ga-${Math.round(rnd() * 1e9).toString(36)}` };
   });
 
 </script>
@@ -118,16 +116,6 @@
   {/each}
   <circle cx={d.sunX} cy={d.sunY} r="420" fill="url(#{d.id}-sun)" />
   <circle cx={d.sunX} cy={d.sunY} r="92" fill="hsl({(d.hue + 60) % 360} 100% 88%)" opacity="0.9" />
-  <text
-    x={W - 70}
-    y={H * 0.5}
-    text-anchor="end"
-    font-size="360"
-    font-weight="800"
-    letter-spacing="-12"
-    fill="white"
-    opacity="0.18"
-    font-family="var(--font-sans, system-ui, sans-serif)">{d.initials}</text>
   {#each d.ridges as path, i (i)}
     <path d={path} fill="hsl({(d.hue + 340 + 10 * i) % 360} {42 - i * 8}% {30 - i * 9}%)" />
   {/each}

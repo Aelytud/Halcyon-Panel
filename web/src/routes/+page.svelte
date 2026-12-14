@@ -336,7 +336,7 @@
                 </div>
                 {#if l.known && n.ready}
                   <div class="hl-node-bar" title="CPU reserved: {l.cpuText}"><span>CPU</span><i><b style:width="{l.cpuPct}%" class:is-hot={l.cpuPct >= 90}></b></i><em>{Math.round(l.cpuPct)}%</em></div>
-                  <div class="hl-node-bar" title="Memory reserved: {l.memText}"><span>RAM</span><i><b style:width="{l.memPct}%" class:is-hot={l.memPct >= 90}></b></i><em>{Math.round(l.memPct)}%</em></div>
+                  <div class="hl-node-bar" title="Memory reserved: {l.memText}"><span>Memory</span><i><b style:width="{l.memPct}%" class:is-hot={l.memPct >= 90}></b></i><em>{Math.round(l.memPct)}%</em></div>
                 {/if}
               </li>
             {/each}
@@ -527,21 +527,21 @@
   .hl-nodes { display: flex; flex-direction: column; gap: 12px; padding: 18px; border-radius: 18px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); min-width: 0; }
   .hl-nodes-head { display: flex; align-items: baseline; justify-content: space-between; }
   .hl-nodes-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .hl-nodes-head a { font-size: 12px; color: var(--ink-muted); }
+  .hl-nodes-head a { font-size: 13px; color: var(--ink-muted); }
   .hl-nodes-head a:hover { color: var(--accent); }
   .hl-nodes ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
   .hl-nodes li { display: flex; flex-direction: column; gap: 5px; }
   .hl-nodes li.is-down { opacity: 0.6; }
-  .hl-node-name { display: flex; justify-content: space-between; gap: 8px; font-family: var(--font-mono); font-size: 13px; }
+  .hl-node-name { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; font-size: 13px; }
   .hl-node-name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hl-node-meta { font-family: inherit; font-size: 11px; color: var(--ink-subtle); white-space: nowrap; }
-  .hl-node-bar { display: grid; grid-template-columns: 30px 1fr 34px; align-items: center; gap: 8px; font-size: 11px; color: var(--ink-subtle); }
-  .hl-node-bar i { height: 5px; border-radius: 999px; background: var(--data-track, var(--bg-300)); overflow: hidden; }
+  .hl-node-meta { font-family: inherit; font-size: 13px; color: var(--ink-muted); white-space: nowrap; }
+  .hl-node-bar { display: grid; grid-template-columns: 52px 1fr 40px; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-muted); }
+  .hl-node-bar i { height: 4px; border-radius: 2px; background: var(--data-track, var(--bg-300)); overflow: hidden; }
   .hl-node-bar b { display: block; height: 100%; background: var(--accent); transition: width 500ms var(--ease-out, ease); }
   .hl-node-bar b.is-hot { background: var(--danger); }
-  .hl-node-bar em { font-style: normal; text-align: right; font-family: var(--font-mono); color: var(--ink-muted); }
-  .hl-nodes-fit { margin: auto 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-muted); }
-  .hl-nodes-fit strong { color: var(--ink); font-family: var(--font-mono); font-weight: 600; }
+  .hl-node-bar em { font-style: normal; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-muted); }
+  .hl-nodes-fit { margin: auto 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-muted); }
+  .hl-nodes-fit strong { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
   @media (max-width: 1100px) { .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr); } }
   .hl-head { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-8) var(--space-6) var(--space-4); }
   .hl-head h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }

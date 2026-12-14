@@ -241,7 +241,6 @@
       for (const id of ids) dismissedIds.add(id);
     }}
     appName="Halcyon"
-    appSub="Game servers"
     showRail={false}
     {navGroups}
     {commandGroups}

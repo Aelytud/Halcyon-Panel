@@ -298,6 +298,25 @@ setInterval(() => {
 // Routes
 // ---------------------------------------------------------------------------------------------
 const r = new MockRouter();
+// Before authRoutes: its empty group list is only a fallback (the first matching route wins).
+const groups = [
+  { name: 'grp-halcyon-admins', description: 'Runs the cluster.', permissions: [...SERVER_PERMS, 'node.select', 'templates.manage', 'tokens.manage'], builtin: true, autoDiscovered: false, updatedAt: iso(40 * DAY) },
+  { name: 'grp-halcyon-friends', description: 'Can start and join the shared servers.', permissions: SERVER_PERMS.filter((p) => /view|start|stop|restart|console\.read/.test(p)), builtin: false, autoDiscovered: false, updatedAt: iso(3 * DAY) },
+  { name: 'grp-halcyon-modders', description: null, permissions: [], builtin: false, autoDiscovered: true, updatedAt: iso(2 * HOUR) }
+];
+r.get('/api/v1/rbac/groups', () => ({ groups, groupPrefix: 'grp-halcyon-', adminGroups: ['grp-halcyon-admins'] }));
+r.put('/api/v1/rbac/groups/:name', ({ params, body }) => {
+  const g = groups.find((x) => x.name === params.name);
+  const next = { name: String(params.name), description: body?.description ?? null, permissions: body?.permissions ?? [], builtin: g?.builtin ?? false, autoDiscovered: false, updatedAt: iso() };
+  if (g) Object.assign(g, next);
+  else groups.push(next);
+  return next;
+});
+r.delete('/api/v1/rbac/groups/:name', ({ params }) => {
+  const i = groups.findIndex((x) => x.name === params.name);
+  if (i >= 0) groups.splice(i, 1);
+  return { deleted: i >= 0 };
+});
 authRoutes(r);
 
 r.get('/api/v1/access', () => ({ userId: 'dev-alex', groupIds: [], groupNames: ['halcyon-admins'], roleNames: ['admin'], permissions: ['*'], isAdmin: true }));

@@ -299,7 +299,7 @@
     font-size: 14px;
     color: var(--ink-muted);
   }
-  .nd-fit strong { color: var(--ink); font-family: var(--font-mono); font-weight: 600; }
+  .nd-fit strong { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
   .nd-fit-sep { color: var(--ink-subtle); }
   .nd-legend { display: inline-flex; gap: 14px; margin-left: auto; font-size: 12px; }
   .nd-legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -331,13 +331,13 @@
   .nd-card[aria-pressed='true'] { border-color: var(--accent); }
   .nd-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .nd-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .nd-name { font-family: var(--font-mono); font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nd-name { font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nd-card-sub { margin-top: -8px; font-size: 12px; color: var(--ink-subtle); }
 
   .nd-meter { display: flex; flex-direction: column; gap: 6px; }
   .nd-meter-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; }
   .nd-meter-name { color: var(--ink-muted); }
-  .nd-meter-val { color: var(--ink-muted); font-family: var(--font-mono); font-size: 12px; }
+  .nd-meter-val { color: var(--ink-muted); font-variant-numeric: tabular-nums; font-size: 13px; }
   .nd-meter-val strong { color: var(--ink); font-weight: 600; }
   .nd-bar {
     position: relative;
@@ -352,7 +352,7 @@
   .nd-bar[data-hot] .nd-seg[data-kind='game'] { background: var(--danger); }
   .nd-seg[data-kind='other'] { background: var(--ink-subtle); opacity: 0.55; }
   .nd-used { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--ink); }
-  .nd-meter-sub { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-subtle); font-family: var(--font-mono); }
+  .nd-meter-sub { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
 
   .nd-note { margin-top: var(--space-3); font-size: 13px; color: var(--ink-subtle); }
   .nd-none { font-size: 13px; color: var(--ink-subtle); margin: 0; }
@@ -369,5 +369,5 @@
   a.nd-li-name:hover { color: var(--accent); }
   .nd-li-name.is-muted { color: var(--ink-muted); }
   .nd-li-name small { margin-left: 6px; color: var(--ink-subtle); font-size: 11px; }
-  .nd-li-res { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); white-space: nowrap; }
+  .nd-li-res { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--ink-muted); white-space: nowrap; }
 </style>

@@ -1206,12 +1206,12 @@
           onsubmit={send}
         />
         <aside class="sd-side" aria-label="Server overview">
-          <section class="sd-card sd-connect">
+          <section class="sd-sec sd-connect">
             <span class="sd-k">Connect</span>
             {#if address}
               <CopyValue value={address} />
             {:else}
-              <span class="sd-v-muted">{running ? 'Waiting for an address…' : 'Start the server to get an address'}</span>
+              <span class="sd-of">{running ? 'Waiting for an address…' : 'Start the server to get an address'}</span>
             {/if}
             <dl class="sd-facts">
               <div><dt>Status</dt><dd>{sched ? 'Waiting for a node' : server?.status === 'failed' ? 'Down' : server?.status === 'degraded' ? 'Unhealthy' : running && stats?.startedAt ? `Up ${formatUptime(stats.startedAt)}` : server?.status === 'starting' ? 'Starting…' : running ? 'Running' : 'Offline'}</dd></div>
@@ -1220,36 +1220,33 @@
             </dl>
           </section>
 
-          <section class="sd-card">
-            <div class="sd-meter-head">
+          <section class="sd-sec">
+            <div class="sd-row">
               <span class="sd-k">CPU</span>
-              <span class="sd-v">{live?.cpuPct != null ? `${live.cpuPct} %` : '—'}</span>
+              <span class="sd-v">{live?.cpuPct != null ? `${live.cpuPct} %` : '—'} <span class="sd-of">of {cpuCores} {cpuCores === '1' ? 'core' : 'cores'}</span></span>
             </div>
             <div class="sd-bar" style:--pct="{Math.min(100, live?.cpuPct ?? 0)}%" data-hot={(live?.cpuPct ?? 0) >= 90 ? '' : undefined}></div>
-            <span class="sd-sub">of {cpuCores} {cpuCores === '1' ? 'core' : 'cores'}</span>
-            {#if running && cpuHistory.length > 1}<Sparkline data={cpuHistory} min={0} width={232} height={32} label="CPU over the last two minutes" />{/if}
+            {#if running && cpuHistory.length > 1}<Sparkline data={cpuHistory} min={0} width={222} height={28} label="CPU over the last two minutes" />{/if}
           </section>
 
-          <section class="sd-card">
-            <div class="sd-meter-head">
+          <section class="sd-sec">
+            <div class="sd-row">
               <span class="sd-k">Memory</span>
-              <span class="sd-v">{live?.memoryMi != null ? formatMi(live.memoryMi) : '—'}</span>
+              <span class="sd-v">{live?.memoryMi != null ? formatMi(live.memoryMi) : '—'} <span class="sd-of">of {memLimit}</span></span>
             </div>
             <div class="sd-bar" style:--pct="{Math.min(100, live?.memPct ?? 0)}%" data-hot={(live?.memPct ?? 0) >= 90 ? '' : undefined}></div>
-            <span class="sd-sub">of {memLimit}{live?.memPct != null ? ` · ${live.memPct} %` : ''}</span>
-            {#if running && memHistory.length > 1}<Sparkline data={memHistory} min={0} width={232} height={32} label="Memory over the last two minutes" />{/if}
+            {#if running && memHistory.length > 1}<Sparkline data={memHistory} min={0} width={222} height={28} label="Memory over the last two minutes" />{/if}
           </section>
 
-          <section class="sd-card">
-            <div class="sd-meter-head">
+          <section class="sd-sec">
+            <div class="sd-row">
               <span class="sd-k">Storage</span>
-              <span class="sd-v">{server ? `${server.storageSizeGi} GiB` : '—'}</span>
+              <span class="sd-v">{server ? `${server.storageSizeGi} GiB` : '—'} <span class="sd-of">on {server?.storageClass || 'the default class'}</span></span>
             </div>
-            <span class="sd-sub">Volume on {server?.storageClass || 'the default class'}</span>
           </section>
 
           {#if running && stats && !stats.available && stats.message}
-            <p class="sd-note">{stats.message}</p>
+            <p class="sd-sec sd-of">{stats.message}</p>
           {/if}
         </aside>
       </div>
@@ -1674,23 +1671,23 @@
   /* The console takes all the height left on the page, so there is no empty band under it. */
   .sd-console { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1fr) 264px; grid-template-rows: minmax(0, 1fr); gap: var(--space-4); align-items: stretch; }
   .sd-console > :global(:first-child) { min-height: 0; height: 100%; }
-  .sd-side { align-self: start; display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-  .sd-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); min-width: 0; }
-  .sd-card :global(.u-sparkline), .sd-card :global(svg) { max-width: 100%; margin-top: 4px; }
-  .sd-k { font-size: 12px; font-weight: 500; color: var(--ink-muted); }
-  .sd-v { font-family: var(--font-figure); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
-  .sd-v-muted { font-size: 13px; color: var(--ink-muted); }
-  .sd-sub { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
-  .sd-meter-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .sd-bar { position: relative; height: 6px; border-radius: 999px; background: var(--bg-300); overflow: hidden; }
-  .sd-bar::after { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--pct, 0%); border-radius: inherit; background: var(--accent); transition: width 600ms ease; }
+  /* One surface, sections divided by hairlines: the overview reads as one thing, not four cards. */
+  .sd-side { align-self: start; display: flex; flex-direction: column; min-width: 0; border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
+  .sd-sec { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 14px 16px; min-width: 0; }
+  .sd-sec + .sd-sec { border-top: 1px solid var(--line); }
+  .sd-sec :global(svg) { max-width: 100%; }
+  .sd-k { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--ink); }
+  .sd-v { font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; color: var(--ink); text-align: right; }
+  .sd-of { font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+  .sd-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .sd-bar { position: relative; height: 4px; border-radius: 2px; background: var(--bg-300); overflow: hidden; }
+  .sd-bar::after { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--pct, 0%); border-radius: inherit; background: var(--ink-muted); transition: width 600ms var(--ease-out); }
   .sd-bar[data-hot]::after { background: var(--danger); }
-  .sd-connect :global(.u-copy-value) { font-family: var(--font-mono); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sd-facts { display: grid; gap: 4px; margin: 6px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
-  .sd-facts div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .sd-connect :global(.u-copy-value) { font-family: var(--font-mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sd-facts { display: grid; gap: 4px; margin: 0; }
+  .sd-facts div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; line-height: 18px; }
   .sd-facts dt { color: var(--ink-muted); }
   .sd-facts dd { margin: 0; color: var(--ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sd-note { margin: 0; font-size: 12px; color: var(--ink-muted); }
   .sd-startup { display: flex; flex-direction: column; gap: var(--space-4); max-width: 960px; }
   .sd-cmd { margin: 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--bg-200); white-space: pre-wrap; word-break: break-all; font-size: 13px; }
   .sd-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }

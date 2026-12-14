@@ -62,6 +62,14 @@ spec:
       description: Use experimental Steam branch when true.
       default: "false"
       rules: "required|string"
+    - key: VMOVERRIDE
+      label: Skip CPU name check
+      description: >-
+        The image refuses CPUs named "QEMU Virtual CPU" or "Common KVM processor". Proxmox VMs
+        with a named model such as x86-64-v3 report that name but have the AVX2 the game needs.
+        Set to false only if the node runs the bare kvm64/qemu64 model.
+      default: "true"
+      rules: "required|string"
   configFiles: []
   query:
     protocol: satisfactory-https
