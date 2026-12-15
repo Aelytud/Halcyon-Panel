@@ -106,34 +106,29 @@
 
   const hasBreakdown = $derived(nodes.some((n) => (n.workloads?.length ?? 0) > 0));
 
-  /*
-   * Block grid: each block is a fixed share of the node (a quarter core, one GiB, ...), picked so
-   * a node shows 24 to 64 blocks. Blocks are filled in order: game servers (each its own run),
-   * then system and other pods, then free room.
-   */
-  interface Cell {
-    kind: 'game' | 'other' | 'free';
-    label: string;
+  /** Cluster totals for the summary line. */
+  const cluster = $derived.by(() => {
+    const up = nodes.filter((n) => n.ready);
+    const sum = (res: 'cpu' | 'mem', k: 'total' | 'reserved' | 'used') =>
+      up.reduce((acc, n) => acc + (totals(n, res)[k] ?? 0), 0);
+    const hasUse = up.some((n) => n.cpuUsageMilli != null);
+    return {
+      ready: up.length,
+      cpu: { total: sum('cpu', 'total'), reserved: sum('cpu', 'reserved'), used: hasUse ? sum('cpu', 'used') : null },
+      mem: { total: sum('mem', 'total'), reserved: sum('mem', 'reserved'), used: hasUse ? sum('mem', 'used') : null },
+      servers: nodes.reduce((acc, n) => acc + split(n).games.length, 0),
+      pods: nodes.reduce((acc, n) => acc + (n.workloads?.length ?? 0), 0)
+    };
+  });
+
+  /** Short warnings for a node row: pressure, unschedulable taints. */
+  function flags(n: ClusterNode): string[] {
+    const out: string[] = [];
+    for (const c of n.conditions ?? []) if (c.kind in PRESSURE && c.status === 'True') out.push(`${PRESSURE[c.kind]} pressure`);
+    if ((n.taints ?? []).some((t) => t.endsWith(':NoSchedule') && !t.startsWith('node-role'))) out.push('No new pods');
+    return out;
   }
-  const CPU_UNITS = [100, 250, 500, 1000, 2000, 4000];
-  const MEM_UNITS = [256, 512, 1024, 2048, 4096, 8192].map((m) => m * 1024 ** 2);
-  function unitFor(total: number, units: number[]): number {
-    return units.find((u) => total / u <= 64) ?? units[units.length - 1]!;
-  }
-  function cells(n: ClusterNode, res: 'cpu' | 'mem'): { cells: Cell[]; unit: number } {
-    const t = totals(n, res);
-    const unit = unitFor(t.total, res === 'cpu' ? CPU_UNITS : MEM_UNITS);
-    const count = Math.max(1, Math.round(t.total / unit));
-    const out: Cell[] = [];
-    let carry = 0;
-    for (const sg of segments(n, res)) {
-      carry += sg.value / unit;
-      const k = Math.round(carry) - out.length;
-      for (let i = 0; i < k && out.length < count; i++) out.push({ kind: sg.kind, label: `${sg.label}: ${t.fmt(sg.value)}` });
-    }
-    while (out.length < count) out.push({ kind: 'free', label: 'Free' });
-    return { cells: out, unit };
-  }
+  const pct = (v: number, t: number) => (t > 0 ? Math.min(100, (v / t) * 100) : 0);
 
   /** "3 days", "5 hours": how long ago an RFC 3339 time was. */
   function since(iso?: string | null): string {
@@ -162,23 +157,19 @@
   });
 </script>
 
-{#snippet blocks(n: ClusterNode, res: 'cpu' | 'mem')}
+{#snippet bar(n: ClusterNode, res: 'cpu' | 'mem')}
   {@const t = totals(n, res)}
-  {@const g = cells(n, res)}
-  <div class="nd-res" data-full={n.ready && t.pct >= 90 ? 'true' : undefined}>
-    <div class="nd-res-head">
-      <span>{res === 'cpu' ? 'CPU' : 'Memory'}</span>
-      <span class="nd-res-num"><strong>{t.fmt(t.free)}</strong> free of {t.fmt(t.total)}</span>
-    </div>
-    <div class="nd-cells" style:--cols={Math.min(32, g.cells.length)} role="img" aria-label="{res === 'cpu' ? 'CPU' : 'Memory'}: {t.fmt(t.reserved)} of {t.fmt(t.total)} reserved">
-      {#each g.cells as c, i (i)}
-        <span class="nd-cell" data-kind={c.kind} title={c.label} style:--d="{i * 8}ms"></span>
-      {/each}
-    </div>
-    {#if t.used != null}
-      <span class="nd-now">In use right now: {t.fmt(t.used)}{#if t.usedPct != null} ({Math.round(t.usedPct)} %){/if}</span>
-    {/if}
-  </div>
+  {@const segs = segments(n, res)}
+  {@const game = segs.filter((x) => x.kind === 'game').reduce((a, x) => a + x.value, 0)}
+  {@const other = Math.max(0, t.reserved - game)}
+  <span class="nd-meter" data-full={t.pct >= 90 ? 'true' : undefined}>
+    <span class="nd-meter-num"><strong>{t.fmt(t.free)}</strong> free <span>of {t.fmt(t.total)}</span></span>
+    <span class="nd-track" title="Game servers {t.fmt(game)} · other {t.fmt(other)} · free {t.fmt(t.free)}{t.used != null ? ` · in use now ${t.fmt(t.used)}` : ''}">
+      <span class="nd-fill" data-kind="game" style:width="{pct(game, t.total)}%"></span>
+      <span class="nd-fill" data-kind="other" style:width="{pct(other, t.total)}%"></span>
+      {#if t.usedPct != null}<span class="nd-use" style:left="{t.usedPct}%"></span>{/if}
+    </span>
+  </span>
 {/snippet}
 
 <div style="display: flex; flex: 1; min-width: 0; min-height: 0">
@@ -207,46 +198,84 @@
           />
         {/if}
       {:else}
-        <div class="nd-top">
-          <p class="nd-fit">
-            The largest new server that fits right now has <strong>{coresOf(bestFit.cpu)}</strong> and <strong>{bytesOf(bestFit.mem)}</strong>.
-          </p>
+        <div class="nd-wrap">
+        <section class="nd-sum" aria-label="Cluster">
+          <div class="nd-sum-item">
+            <span class="nd-sum-k">Nodes</span>
+            <span class="nd-sum-v">{cluster.ready}{" "}<small>of {nodes.length} ready</small></span>
+          </div>
+          <div class="nd-sum-item">
+            <span class="nd-sum-k">CPU reserved</span>
+            <span class="nd-sum-v">{Math.round(pct(cluster.cpu.reserved, cluster.cpu.total))} %{" "}<small>of {coresOf(cluster.cpu.total)}</small></span>
+            {#if cluster.cpu.used != null}<span class="nd-sum-s">{Math.round(pct(cluster.cpu.used, cluster.cpu.total))} % busy right now</span>{/if}
+          </div>
+          <div class="nd-sum-item">
+            <span class="nd-sum-k">Memory reserved</span>
+            <span class="nd-sum-v">{Math.round(pct(cluster.mem.reserved, cluster.mem.total))} %{" "}<small>of {bytesOf(cluster.mem.total)}</small></span>
+            {#if cluster.mem.used != null}<span class="nd-sum-s">{Math.round(pct(cluster.mem.used, cluster.mem.total))} % in use right now</span>{/if}
+          </div>
+          <div class="nd-sum-item">
+            <span class="nd-sum-k">Largest server that fits</span>
+            <span class="nd-sum-v">{coresOf(bestFit.cpu)}{" "}<small>· {bytesOf(bestFit.mem)}</small></span>
+            <span class="nd-sum-s">{cluster.servers} {cluster.servers === 1 ? 'server' : 'servers'} and {cluster.pods} pods running</span>
+          </div>
+        </section>
+
+        <div class="nd-list-head">
+          <h2>All nodes</h2>
           {#if hasBreakdown}
             <p class="nd-legend">
               <span><i data-kind="game"></i>Game servers</span>
-              <span><i data-kind="other"></i>System and other apps</span>
-              <span><i data-kind="free"></i>Free</span>
+              <span><i data-kind="other"></i>Everything else</span>
+              <span><i data-kind="use"></i>In use now</span>
             </p>
           {/if}
         </div>
 
-        <ul class="nd-grid">
+        <div class="nd-rows" role="grid" aria-label="Nodes">
+          <div class="nd-row nd-row-head" role="row">
+            <span role="columnheader">Node</span>
+            <span role="columnheader">CPU</span>
+            <span role="columnheader">Memory</span>
+            <span role="columnheader" class="nd-num">Pods</span>
+            <span role="columnheader" class="nd-num">Servers</span>
+            <span role="columnheader">Up for</span>
+          </div>
           {#each nodes as n (n.name)}
             {@const { games } = split(n)}
-            <li>
-              <button
-                type="button"
-                class="nd-card"
-                class:is-down={!n.ready}
-                class:is-on={selected?.name === n.name}
-                aria-pressed={selected?.name === n.name}
-                onclick={() => (selectedName = selected?.name === n.name ? null : n.name)}
-              >
-                <span class="nd-card-head">
-                  <span class="nd-dot" data-ok={n.ready ? 'true' : 'false'}></span>
+            {@const warn = flags(n)}
+            <button
+              type="button"
+              role="row"
+              class="nd-row"
+              class:is-down={!n.ready}
+              aria-selected={selected?.name === n.name}
+              onclick={() => (selectedName = selected?.name === n.name ? null : n.name)}
+            >
+              <span class="nd-node" role="cell">
+                <span class="nd-dot" data-ok={n.ready && warn.length === 0 ? 'true' : n.ready ? 'warn' : 'false'}></span>
+                <span class="nd-node-text">
                   <strong>{n.name}</strong>
-                  <span class="nd-card-sub">{n.ready ? `${games.length} ${games.length === 1 ? 'server' : 'servers'}` : 'Not ready'}{n.internalIp ? ` · ${n.internalIp}` : ''}</span>
+                  <span>{[(n.roles.length ? n.roles : ['worker']).join(', '), n.internalIp].filter(Boolean).join(' · ')}</span>
                 </span>
-                {#if n.ready}
-                  {@render blocks(n, 'cpu')}
-                  {@render blocks(n, 'mem')}
-                {:else}
-                  <span class="nd-off">Nothing can start here until the node is back.</span>
-                {/if}
-              </button>
-            </li>
+              </span>
+              {#if n.ready}
+                <span role="cell">{@render bar(n, 'cpu')}</span>
+                <span role="cell">{@render bar(n, 'mem')}</span>
+                <span role="cell" class="nd-num">{n.workloads?.length ?? 0}{#if n.podsAllocatable}{" "}<small>/ {n.podsAllocatable}</small>{/if}</span>
+                <span role="cell" class="nd-num">{hasBreakdown ? games.length : ''}</span>
+                <span role="cell" class="nd-up">
+                  {n.readySince ? since(n.readySince) : ''}
+                  {#each warn as w (w)}<span class="nd-flag">{w}</span>{/each}
+                </span>
+              {:else}
+                <span role="cell" class="nd-off">Not ready. Nothing can start here until the node is back.</span>
+              {/if}
+            </button>
           {/each}
-        </ul>
+        </div>
+
+        </div>
 
         {#if !hasBreakdown && connected}
           <p class="nd-legend">Which server reserves what needs permission to list pods. Update the Halcyon Helm chart to get it.</p>
@@ -370,44 +399,68 @@
 </div>
 
 <style>
-  .nd-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin-bottom: var(--space-4); }
-  .nd-fit { margin: 0; font-size: 14px; color: var(--ink-muted); }
-  .nd-fit strong { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .nd-wrap { container-type: inline-size; }
+  .nd-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin-bottom: var(--space-8); border-radius: var(--radius-lg); background: var(--line); box-shadow: 0 0 0 1px var(--line); overflow: hidden; }
+  .nd-sum-item { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; background: var(--bg-000); }
+  .nd-sum-k { font-size: 13px; color: var(--ink-muted); }
+  .nd-sum-v { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  .nd-sum-v small { font-size: 13px; font-weight: 400; color: var(--ink-muted); letter-spacing: 0; }
+  .nd-sum-s { font-size: 12px; color: var(--ink-subtle); }
 
-  .nd-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: var(--space-4); }
-  .nd-card { display: flex; flex-direction: column; gap: 18px; width: 100%; padding: 18px 20px 20px; border: 0; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: box-shadow 140ms ease, background-color 140ms ease; }
-  .nd-card:hover { box-shadow: inset 0 0 0 1px var(--ink-subtle); }
-  .nd-card.is-on { background: var(--bg-200); box-shadow: inset 0 0 0 1px var(--ink-muted); }
-  .nd-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .nd-card-head { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 10px; }
-  .nd-card-head strong { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .nd-card-sub { grid-column: 2; font-size: 13px; color: var(--ink-muted); }
-  .nd-card.is-down strong { color: var(--ink-muted); }
-  .nd-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); flex: none; }
-  .nd-dot[data-ok='false'] { background: var(--danger); }
-  .nd-off { font-size: 13px; color: var(--ink-muted); }
-  .nd-bad { color: var(--danger); }
-
-  .nd-res { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .nd-res-head { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--ink-muted); }
-  .nd-res-num { font-variant-numeric: tabular-nums; }
-  .nd-res-num strong { color: var(--ink); font-weight: 600; }
-  .nd-res[data-full] .nd-res-num strong { color: var(--warning); }
-  .nd-cells { display: grid; grid-template-columns: repeat(var(--cols), 1fr); gap: 4px; max-width: calc(var(--cols) * 22px); }
-  .nd-cell { aspect-ratio: 1; border-radius: 3px; background: var(--bg-300); animation: nd-pop 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: var(--d); }
-  .nd-cell[data-kind='game'] { background: var(--accent); }
-  .nd-cell[data-kind='other'] { background: var(--ink-subtle); opacity: 0.7; }
-  .nd-cell[data-kind='free'] { background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); }
-  @keyframes nd-pop { from { opacity: 0; transform: scale(0.6); } }
-  @media (prefers-reduced-motion: reduce) { .nd-cell { animation: none; } }
-  .nd-now { font-size: 12px; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
-
-  .nd-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0; font-size: 13px; color: var(--ink-muted); }
+  .nd-list-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin-bottom: var(--space-3); }
+  .nd-list-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .nd-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0; font-size: 12px; color: var(--ink-muted); }
   .nd-legend span { display: inline-flex; align-items: center; gap: 6px; }
-  .nd-legend i { width: 9px; height: 9px; border-radius: 2px; }
+  .nd-legend i { width: 10px; height: 6px; border-radius: 2px; }
   .nd-legend i[data-kind='game'] { background: var(--accent); }
-  .nd-legend i[data-kind='other'] { background: var(--ink-subtle); opacity: 0.7; }
-  .nd-legend i[data-kind='free'] { box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .nd-legend i[data-kind='other'] { background: var(--ink-subtle); }
+  .nd-legend i[data-kind='use'] { width: 2px; height: 10px; border-radius: 1px; background: var(--ink); }
+
+  .nd-rows { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; }
+  .nd-row { display: grid; grid-template-columns: minmax(190px, 1.2fr) minmax(170px, 1fr) minmax(170px, 1fr) 76px 64px minmax(110px, 0.8fr); align-items: center; gap: 28px; padding: 12px 18px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; }
+  .nd-row-head { padding-block: 9px; border-top: 0; font-size: 12px; color: var(--ink-muted); background: var(--bg-000); box-shadow: inset 0 -1px 0 var(--line-strong); }
+  button.nd-row { cursor: pointer; transition: background-color 120ms ease; }
+  button.nd-row:hover, button.nd-row[aria-selected='true'] { background: var(--bg-200); }
+  button.nd-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .nd-node { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .nd-node-text { display: flex; flex-direction: column; min-width: 0; }
+  .nd-node-text strong { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nd-node-text span { font-size: 12px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .nd-row.is-down .nd-node-text strong { color: var(--ink-muted); }
+  .nd-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); flex: none; }
+  .nd-dot[data-ok='warn'] { background: var(--warning); }
+  .nd-dot[data-ok='false'] { background: var(--danger); }
+  .nd-off { grid-column: 2 / -1; font-size: 13px; color: var(--ink-muted); }
+  .nd-bad { color: var(--danger); }
+  .nd-num { text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .nd-num small { color: var(--ink-subtle); font-size: 12px; }
+  .nd-up { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--ink-muted); }
+  .nd-flag { padding: 1px 6px; border-radius: 4px; font-size: 11px; color: var(--warning); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 45%, transparent); }
+
+  .nd-meter { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .nd-meter-num { font-size: 13px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .nd-meter-num strong { color: var(--ink); font-weight: 600; }
+  .nd-meter-num span { color: var(--ink-subtle); }
+  .nd-meter[data-full] .nd-meter-num strong { color: var(--warning); }
+  .nd-track { position: relative; display: flex; height: 6px; border-radius: 3px; background: var(--bg-300); }
+  .nd-fill { height: 100%; flex: none; transition: width 400ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .nd-fill:first-child { border-radius: 3px 0 0 3px; }
+  .nd-fill[data-kind='game'] { background: var(--accent); }
+  .nd-fill[data-kind='other'] { background: var(--ink-subtle); }
+  .nd-use { position: absolute; top: -3px; width: 2px; height: 12px; margin-left: -1px; border-radius: 1px; background: var(--ink); }
+
+  @container (max-width: 760px) {
+    .nd-sum { grid-template-columns: repeat(2, 1fr); }
+  }
+  @container (max-width: 980px) {
+    .nd-row { grid-template-columns: minmax(150px, 1.1fr) 1fr 1fr 64px; gap: 20px; }
+    .nd-row > :nth-child(5), .nd-row > :nth-child(6) { display: none; }
+  }
+  @container (max-width: 560px) {
+    .nd-row { grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+    .nd-row-head, .nd-row > :nth-child(4) { display: none; }
+    .nd-node, .nd-off { grid-column: 1 / -1; }
+  }
 
   .nd-room { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
   .nd-room th, .nd-room td { padding: 7px 0; text-align: right; border-bottom: 1px solid var(--line); }

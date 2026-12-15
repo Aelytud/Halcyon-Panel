@@ -241,6 +241,12 @@
       for (const id of ids) dismissedIds.add(id);
     }}
     appName="Halcyon"
+    brandLinks={[
+      { label: 'New server', icon: 'plus', href: '/servers/new' },
+      { label: 'Templates', icon: 'box', href: '/templates' },
+      { label: 'Nodes', icon: 'server', href: '/nodes' },
+      { label: 'API tokens', icon: 'key', href: '/tokens' }
+    ]}
     showRail={false}
     {navGroups}
     {commandGroups}

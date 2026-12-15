@@ -383,7 +383,11 @@ r.get('/api/v1/nodes', () => ({
   nodes: [
     mockNode('k8s-main-01', true, ['control-plane'], 8, 32, { 'kubernetes.io/hostname': 'k8s-main-01' }),
     mockNode('k8s-game-01', true, ['worker'], 12, 48, { 'halcyon.io/game': 'true' }),
-    mockNode('k8s-game-02', false, [], 12, 48, {})
+    mockNode('k8s-game-02', false, [], 12, 48, {}),
+    mockNode('k8s-game-03', true, ['worker'], 16, 64, { 'halcyon.io/game': 'true' }),
+    { ...mockNode('k8s-game-04', true, ['worker'], 8, 16, { 'halcyon.io/game': 'true' }), conditions: [{ kind: 'Ready', status: 'True' }, { kind: 'MemoryPressure', status: 'True', message: 'kubelet has insufficient memory available' }] },
+    mockNode('k8s-edge-01', true, ['worker'], 4, 8, {}),
+    mockNode('k8s-gpu-01', true, ['worker'], 24, 96, { 'nvidia.com/gpu.present': 'true' })
   ]
 }));
 
