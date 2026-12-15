@@ -85,7 +85,11 @@
     const live = servers.filter((s) => s.status !== 'stopped' && s.status !== 'stopping');
     const results = await Promise.allSettled(live.map((s) => api.get<ServerStats>(`/servers/${s.id}/stats`)));
     const next: Record<string, ServerStats> = {};
-    results.forEach((r, i) => r.status === 'fulfilled' && (next[live[i]!.id] = r.value));
+    results.forEach((r, i) => {
+      const id = live[i]!.id;
+      if (r.status === 'fulfilled') next[id] = r.value;
+      else if (stats[id]) next[id] = stats[id]; // one failed poll must not blank the numbers
+    });
     stats = next;
   }
 
@@ -210,10 +214,14 @@
    * The banner shows one server and stays on it: the first that is up, by name. A rotating
    * banner moved under the pointer and its dots did little.
    */
-  const featured = $derived.by(() => {
+  let featuredId = $state<string | null>(null);
+  $effect(() => {
+    // Chosen once and kept: starting or stopping a server never swaps the banner to another one.
+    if (featuredId && servers.some((s) => s.id === featuredId)) return;
     const byName = servers.slice().sort((a, b) => a.name.localeCompare(b.name));
-    return byName.find((s) => s.status !== 'stopped') ?? byName[0] ?? null;
+    featuredId = (byName.find((s) => s.status !== 'stopped') ?? byName[0])?.id ?? null;
   });
+  const featured = $derived(servers.find((s) => s.id === featuredId) ?? null);
   /** By name only: a card never moves because it was started or got busier. */
   const sorted = $derived(filtered.slice().sort((a, b) => a.name.localeCompare(b.name)));
   /** Status text for people: the scheduler's verdict becomes one plain sentence. */
@@ -233,6 +241,18 @@
     return limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
   }
 </script>
+
+{#snippet toggle(srv: Server, size: 'sm' | 'md')}
+  <!-- One button that turns from Start into Stop in place: same slot, same width, nothing moves. -->
+  {@const off = srv.status === 'stopped'}
+  <span class="hl-toggle" class:is-sm={size === 'sm'}>
+    {#if off}
+      <Button {size} icon="play" loading={pending[srv.id] === 'start'} onclick={() => void power(srv, 'start')}>Start</Button>
+    {:else}
+      <Button {size} variant={size === 'sm' ? 'ghost' : undefined} icon="stop" loading={pending[srv.id] === 'stop'} disabled={srv.status === 'stopping'} onclick={() => void power(srv, 'stop')}>Stop</Button>
+    {/if}
+  </span>
+{/snippet}
 
 {#snippet bar(label: string, used: number, limit: number, text: string)}
   {@const p = pct(used, limit)}
@@ -265,29 +285,21 @@
               {#if featured.activeNode}<span>on {featured.activeNode}</span>{/if}
               {#if fst?.startedAt}<span>up {formatUptime(fst.startedAt)}</span>{/if}
             </p>
-            {#if featured.statusMessage && featured.status !== 'running' && featured.status !== 'stopped'}
-              <p class="hl-hero-note">{said(featured.statusMessage)}</p>
-            {/if}
+            <p class="hl-hero-note">{featured.statusMessage && featured.status !== 'running' && featured.status !== 'stopped' ? said(featured.statusMessage) : ''}</p>
             {#if faddr}<div class="hl-hero-addr"><span>Join at</span><CopyValue value={faddr} label="Copy address" /></div>{/if}
             <div class="hl-hero-actions">
               <Button variant="primary" icon="terminal" href={`/servers/${featured.id}`}>Open console</Button>
               {#if canPowerServer(featured)}
-                {#if featured.status === 'stopped'}
-                  <Button icon="play" loading={pending[featured.id] === 'start'} onclick={() => void power(featured, 'start')}>Start</Button>
-                {:else}
-                  <Button icon="refresh" loading={pending[featured.id] === 'restart'} disabled={featured.status === 'stopping' || featured.status === 'starting'} onclick={() => void power(featured, 'restart')}>Restart</Button>
-                  <Button icon="stop" loading={pending[featured.id] === 'stop'} disabled={featured.status === 'stopping'} onclick={() => void power(featured, 'stop')}>Stop</Button>
-                {/if}
+                {@render toggle(featured, 'md')}
+                <Button icon="refresh" loading={pending[featured.id] === 'restart'} disabled={featured.status !== 'running' && featured.status !== 'degraded'} onclick={() => void power(featured, 'restart')}>Restart</Button>
               {/if}
             </div>
           </div>
-          {#if fv.cpuPct !== null || fv.memoryMi !== null}
-            <div class="hl-hero-stats">
-              {#if fv.cpuPct !== null}{@render bar('CPU', fv.cpuPct, 100, `${fv.cpuPct} %`)}{/if}
-              {#if fv.memoryMi !== null}{@render bar('Memory', fv.memoryMi, fv.memoryLimitMi, pair(fv.memoryMi, fv.memoryLimitMi))}{/if}
-              <div class="sv-res"><div class="sv-res-head"><span>Disk</span><span class="sv-res-num">{featured.storageSizeGi} GiB volume</span></div></div>
-            </div>
-          {/if}
+          <div class="hl-hero-stats">
+            {@render bar('CPU', fv.cpuPct ?? 0, 100, fv.cpuPct !== null ? `${fv.cpuPct} %` : '–')}
+            {@render bar('Memory', fv.memoryMi ?? 0, fv.memoryLimitMi || 1, fv.memoryMi !== null ? pair(fv.memoryMi, fv.memoryLimitMi) : '–')}
+            <div class="sv-res"><div class="sv-res-head"><span>Disk</span><span class="sv-res-num">{featured.storageSizeGi} GiB volume</span></div></div>
+          </div>
         {/key}
       </section>
 
@@ -369,13 +381,7 @@
                 <span><span class="hl-state" data-s={srv.status}>{words[srv.status] ?? srv.status}</span> · {g.name} · {srv.activeNode || srv.preferredNode || 'any node'}</span>
               </div>
               <div class="hl-card-actions">
-                {#if canPowerServer(srv)}
-                  {#if srv.status === 'stopped'}
-                    <Button size="sm" icon="play" loading={pending[srv.id] === 'start'} onclick={() => void power(srv, 'start')}>Start</Button>
-                  {:else}
-                    <Button size="sm" variant="ghost" icon="stop" loading={pending[srv.id] === 'stop'} disabled={srv.status === 'stopping'} onclick={() => void power(srv, 'stop')}>Stop</Button>
-                  {/if}
-                {/if}
+                {#if canPowerServer(srv)}{@render toggle(srv, 'sm')}{/if}
                 <Dropdown items={menuFor(srv)} align="end">
                   {#snippet trigger({ toggle })}
                     <Button size="sm" variant="ghost" icon="more" aria-label={`More actions for ${srv.name}`} onclick={toggle} />
@@ -389,6 +395,8 @@
                 <span class="hl-mini">{v.cpuPct} % CPU · {pair(v.memoryMi, v.memoryLimitMi)}</span>
               {:else if srv.status !== 'stopped' && (srv.statusMessage || srv.clusterWarning)}
                 <span class="hl-mini hl-note">{said(srv.statusMessage) || srv.clusterWarning}</span>
+              {:else}
+                <span class="hl-mini">{srv.status === 'stopped' ? 'Not running' : 'Waiting for numbers…'}</span>
               {/if}
             </div>
           </li>
@@ -415,8 +423,8 @@
               {#if v.cpuPct !== null && v.memoryMi !== null}
                 {@render bar('CPU', v.cpuPct, 100, `${v.cpuPct} %`)}
                 {@render bar('Memory', v.memoryMi, v.memoryLimitMi, pair(v.memoryMi, v.memoryLimitMi))}
-              {:else if srv.status !== 'stopped'}
-                <span class="u-muted sv-off">{said(srv.statusMessage) || srv.clusterWarning || 'No live numbers yet'}</span>
+              {:else}
+                <span class="u-muted sv-off">{srv.status === 'stopped' ? 'Not running' : said(srv.statusMessage) || srv.clusterWarning || 'Waiting for numbers…'}</span>
               {/if}
             </div>
             <div class="sv-state">
@@ -424,12 +432,8 @@
             </div>
             <div class="sv-actions">
               {#if canPowerServer(srv)}
-                {#if srv.status === 'stopped'}
-                  <Button size="sm" icon="play" loading={pending[srv.id] === 'start'} onclick={() => void power(srv, 'start')}>Start</Button>
-                {:else}
-                  <Button size="sm" variant="ghost" icon="refresh" loading={pending[srv.id] === 'restart'} disabled={srv.status === 'stopping' || srv.status === 'starting'} onclick={() => void power(srv, 'restart')}>Restart</Button>
-                  <Button size="sm" variant="ghost" icon="stop" loading={pending[srv.id] === 'stop'} disabled={srv.status === 'stopping'} onclick={() => void power(srv, 'stop')}>Stop</Button>
-                {/if}
+                <Button size="sm" variant="ghost" icon="refresh" loading={pending[srv.id] === 'restart'} disabled={srv.status !== 'running' && srv.status !== 'degraded'} onclick={() => void power(srv, 'restart')}>Restart</Button>
+                {@render toggle(srv, 'sm')}
               {/if}
               <Dropdown items={menuFor(srv)} align="end">
                 {#snippet trigger({ toggle })}
@@ -518,7 +522,11 @@
   .hl-hero .hl-state[data-s='stopped'] { color: rgb(255 255 255 / 0.7); }
   .hl-hero .hl-state[data-s='degraded'], .hl-hero .hl-state[data-s='starting'], .hl-hero .hl-state[data-s='stopping'] { color: color-mix(in srgb, var(--warning) 75%, white); }
   .hl-hero .hl-state[data-s='failed'] { color: color-mix(in srgb, var(--danger) 75%, white); }
-  .hl-hero-note { margin: 8px 0 0; font-size: 13px; color: rgb(255 255 255 / 0.85); }
+  .hl-hero-note { margin: 8px 0 0; min-height: 18px; font-size: 13px; line-height: 18px; color: rgb(255 255 255 / 0.85); }
+  .hl-toggle { display: inline-flex; min-width: 92px; }
+  .hl-toggle.is-sm { min-width: 74px; }
+  .hl-toggle :global(.u-btn) { width: 100%; justify-content: center; }
+  .hl-mini { min-height: 18px; line-height: 18px; }
   .hl-note { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
   .hl-head-right { display: flex; align-items: center; gap: var(--space-3); margin-left: auto; }
 
@@ -568,7 +576,8 @@
   .sv-title span { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sv-addr, .sv-actions, .sv-stats { position: relative; z-index: 1; }
   .sv-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-3); }
-  .sv-off { grid-column: 1 / -1; font-size: 13px; }
+  .sv-off { grid-column: 1 / -1; font-size: 13px; line-height: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sv-stats { min-height: 34px; align-items: center; }
   .sv-res { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .sv-res-num { font-family: var(--font-figure); font-variant-numeric: tabular-nums; color: var(--ink); }
   .sv-res-head { display: flex; justify-content: space-between; gap: var(--space-2); font-size: 11px; color: var(--ink-muted); white-space: nowrap; }
