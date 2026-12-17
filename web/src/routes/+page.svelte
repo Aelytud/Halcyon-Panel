@@ -12,6 +12,7 @@
     Dropdown,
     EmptyState,
     FilterBar,
+    Icon,
     ListSkeleton,
     Status,
     applyFilters,
@@ -279,11 +280,30 @@
         onmouseenter={() => hovered = true} onmouseleave={() => hovered = false}
         onfocusin={() => focused = true} onfocusout={() => focused = false}>
         {#if rotation.length > 1}
-          <div class="rotation">
-            <button aria-label="Previous server" onclick={() => advance(-1)}>&#8249;</button>
-            <span>{index + 1} / {rotation.length}</span>
-            <button aria-label="Next server" onclick={() => advance(1)}>&#8250;</button>
-            <button class="play" aria-label={paused ? 'Resume rotation' : 'Pause rotation'} onclick={() => paused = !paused}>{paused ? '▶' : 'Ⅱ'}</button>
+          <div class="hl-hero-bar">
+            <div class="hl-switcher" role="group" aria-label="Switch featured server">
+              {#each rotation as s (s.id)}
+                <button
+                  type="button"
+                  class="hl-sw-item"
+                  class:is-active={s.id === featured.id}
+                  aria-pressed={s.id === featured.id}
+                  onclick={() => (featuredId = s.id)}
+                >
+                  <span class="hl-sw-dot" data-s={s.status} aria-hidden="true"></span>
+                  <span class="hl-sw-name">{s.name}</span>
+                </button>
+              {/each}
+            </div>
+            <button
+              type="button"
+              class="hl-sw-play"
+              aria-label={paused ? 'Resume rotation' : 'Pause rotation'}
+              title={paused ? 'Resume auto-switch' : 'Pause auto-switch'}
+              onclick={() => (paused = !paused)}
+            >
+              <Icon name={paused ? 'play' : 'pause'} size={13} />
+            </button>
           </div>
         {/if}
         {#key featured.id}
@@ -306,7 +326,7 @@
               {#if fst?.startedAt}<span>up {formatUptime(fst.startedAt)}</span>{/if}
             </p>
             <p class="hl-hero-note">{featured.statusMessage && featured.status !== 'running' && featured.status !== 'stopped' ? said(featured.statusMessage) : ''}</p>
-            {#if faddr}<div class="hl-hero-addr"><span>Join at</span><CopyValue value={faddr} label="Copy address" /></div>{/if}
+            {#if faddr}<div class="hl-hero-addr" title={faddr}><CopyValue value={faddr} label="Copy server address" /></div>{/if}
             <div class="hl-hero-actions">
               <Button variant="primary" icon="terminal" href={`/servers/${featured.id}`}>Open console</Button>
               {#if canPowerServer(featured)}
@@ -485,25 +505,39 @@
 </div>
 
 <style>
-  .rotation { position: absolute; right: 14px; top: 14px; z-index: 2; display: flex; align-items: center; border-radius: 8px; background: rgb(9 9 9 / 0.67); color: white; font: 12px var(--font-mono); }
-  .rotation button { width: 32px; height: 32px; font-size: 20px; border: 0; background: none; color: inherit; cursor: pointer; border-radius: 6px; }
-  .rotation button:hover { background: rgb(255 255 255 / 0.14); }
-  .rotation .play { font-size: 12px; }
-  @media (prefers-reduced-motion: reduce) { .rotation .play { display: none; } }
-  .hl-hero:has(.rotation) { padding-top: 60px; }
+  .hl-hero-bar { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; align-self: start; }
+  .hl-switcher { background: rgb(10 12 16 / 0.34); backdrop-filter: blur(12px); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); border-radius: 10px; padding: 3px; display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .hl-switcher::-webkit-scrollbar { display: none; }
+  .hl-sw-item { display: inline-flex; align-items: center; gap: 7px; flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: rgb(255 255 255 / 0.74); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+  .hl-sw-item:hover { background: rgb(255 255 255 / 0.12); color: #fff; }
+  .hl-sw-item.is-active { background: rgb(255 255 255 / 0.22); color: #fff; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.24); }
+  .hl-sw-item:focus-visible, .hl-sw-play:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .hl-sw-name { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hl-sw-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: color-mix(in srgb, var(--success) 82%, white); }
+  .hl-sw-dot[data-s='stopped'] { background: rgb(255 255 255 / 0.45); }
+  .hl-sw-dot[data-s='degraded'], .hl-sw-dot[data-s='starting'], .hl-sw-dot[data-s='stopping'] { background: color-mix(in srgb, var(--warning) 82%, white); }
+  .hl-sw-dot[data-s='failed'] { background: color-mix(in srgb, var(--danger) 82%, white); }
+  .hl-sw-play { display: grid; place-items: center; flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 10px; background: rgb(10 12 16 / 0.34); backdrop-filter: blur(12px); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); color: rgb(255 255 255 / 0.8); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+  .hl-sw-play:hover { background: rgb(10 12 16 / 0.56); color: #fff; }
+  @media (prefers-reduced-motion: reduce) { .hl-sw-play { display: none; } }
   .hl-hero .hl-hero-actions { flex-wrap: wrap; }
   .sv-body { padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-4); }
 
   /* Featured server */
-  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: end; gap: var(--space-6); min-height: 300px; margin: var(--space-6) var(--space-6) 0; padding: 32px; border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: 0 0 0 1px var(--line-strong); }
+  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: auto 1fr; align-items: end; row-gap: 24px; column-gap: var(--space-6); min-height: 300px; margin: var(--space-6) var(--space-6) 0; padding: 24px 32px 32px; border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: 0 0 0 1px var(--line-strong); }
   .hl-hero-art { position: absolute; inset: 0; z-index: -2; }
-  .hl-hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgb(0 0 0 / 0.72), rgb(0 0 0 / 0.25) 60%, rgb(0 0 0 / 0.45)), linear-gradient(0deg, rgb(0 0 0 / 0.55), transparent 55%); }
-  .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; }
+  .hl-hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(0 0 0 / 0.36), transparent 34%), linear-gradient(90deg, rgb(0 0 0 / 0.78), rgb(0 0 0 / 0.3) 62%, rgb(0 0 0 / 0.52)), linear-gradient(0deg, rgb(0 0 0 / 0.68), transparent 58%); }
+  .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; overflow-wrap: anywhere; }
   .hl-hero-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 8px 0 0; font-size: 14px; color: rgb(255 255 255 / 0.8); }
-  .hl-hero-addr { display: flex; align-items: center; gap: 10px; margin-top: 16px; font-size: 13px; color: rgb(255 255 255 / 0.75); }
-  .hl-hero-addr :global(.u-copy) { background: rgb(255 255 255 / 0.12); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2); }
+  .hl-hero-addr { display: flex; align-items: center; margin-top: 14px; max-width: 100%; min-width: 0; }
+  .hl-hero-addr :global(.u-copy) { height: 32px; max-width: min(100%, 420px); min-width: 0; padding: 0 4px 0 11px; border-radius: 8px; background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: #fff; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.28); transition: background-color 140ms ease, box-shadow 140ms ease; }
+  .hl-hero-addr :global(.u-copy:hover) { background: rgb(10 12 16 / 0.82); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.44), 0 2px 10px rgb(0 0 0 / 0.35); }
+  .hl-hero-addr :global(.u-copy-value) { line-height: 32px; font-weight: 500; }
+  .hl-hero-addr :global(.u-copy-btn) { color: rgb(255 255 255 / 0.88); }
+  .hl-hero-addr :global(.u-copy-btn:hover) { background: rgb(255 255 255 / 0.16); color: #fff; }
   .hl-hero-actions { display: flex; gap: 8px; margin-top: 20px; }
-  .hl-hero-actions :global(.u-btn:not(.u-btn-primary)) { background: rgb(255 255 255 / 0.14); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.22); }
+  .hl-hero-actions :global(.u-btn:not(.u-btn-primary)) { background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: #fff; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.25); }
+  .hl-hero-actions :global(.u-btn:not(.u-btn-primary):hover:not(:disabled)) { background: rgb(10 12 16 / 0.82); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.44), 0 2px 10px rgb(0 0 0 / 0.35); }
   /* Load straight on the picture, like the name: no box of its own. */
   .hl-hero-stats { display: flex; flex-direction: column; gap: 14px; text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
   .hl-hero-stats .sv-res-head { font-size: 13px; }
@@ -521,8 +555,8 @@
   .hl-top .hl-hero { margin: 0; }
   .hl-hero-art { overflow: hidden; }
   .hl-hero-art :global(.ga) { width: 100%; height: 100%; }
-  .hl-hero-body, .hl-hero-stats { grid-row: 1; }
-  .hl-hero-body { grid-column: 1; }
+  .hl-hero-body, .hl-hero-stats { grid-row: 2; }
+  .hl-hero-body { grid-column: 1; min-width: 0; }
   .hl-hero-stats { grid-column: 2; }
 
   /* Cluster: one small table, percentages first, thin neutral bars under them. */
@@ -582,7 +616,8 @@
   .hl-card[data-s='stopped'] .hl-card-title strong { color: var(--ink-muted); }
 
   @media (max-width: 960px) {
-    .hl-hero { grid-template-columns: 1fr; min-height: 300px; padding: 24px; }
+    .hl-hero { grid-template-columns: 1fr; grid-template-rows: auto auto auto; min-height: 300px; padding: 20px 24px 24px; }
+    .hl-hero-body, .hl-hero-stats { grid-column: 1; grid-row: auto; }
   }
   /* One grid for the whole list: every row uses the same fixed columns, so addresses, numbers,
      states and buttons line up from row to row. */
@@ -616,7 +651,8 @@
   .sv-res-head { display: flex; justify-content: space-between; gap: var(--space-2); font-size: 12px; color: var(--ink); white-space: nowrap; }
   .sv-state { display: flex; flex-direction: column; gap: 2px; }
   .sv-actions { display: flex; gap: var(--space-1); justify-content: flex-end; }
-  .sv-addr { justify-self: start; min-width: 0; }
+  .sv-addr { justify-self: start; min-width: 0; max-width: 100%; }
+  .sv-addr :global(.u-copy) { max-width: 100%; }
   @media (max-width: 1100px) {
     .sv-list { grid-template-columns: 1fr auto; }
     .sv-row { grid-template-columns: 1fr auto; }

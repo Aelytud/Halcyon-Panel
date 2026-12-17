@@ -438,7 +438,7 @@
 {/snippet}
 
 <div class="nw-page">
-<div class="nw-bg" aria-hidden="true"><AsciiLayer variant="contours" strength={0.16} speed={0.6} /></div>
+<div class="nw-bg" aria-hidden="true"><AsciiLayer variant="contours" strength={0.20} /></div>
 <div class="u-main-col">
   <div class="u-flow">
     <Steps numbered items={STEPS} current={stepIndex} failed={failed} onselect={(i) => { if (i === 0 && phase === 'setup') void goto('/servers/new'); }} />
