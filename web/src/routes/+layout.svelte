@@ -8,7 +8,7 @@
     EmptyState,
     KronosShell,
     ToastViewport,
-    installKeyNav,
+    keyboardActions, installKeyNav,
     kronosApps,
     pageTransition,
     registerHotkey,
@@ -217,8 +217,11 @@
     }
   ]);
 
-  // Arrows move focus between controls, Enter presses (W A S D / E / Q stay letters on a desk).
-  $effect(() => installKeyNav({ onQuit: () => { if (location.pathname !== '/') history.back(); } }));
+  $effect(() => keyboardActions([
+    ['R', 'Restart focused server'],
+    ['X', 'Review deletion in server settings or file selection']
+  ]));
+  $effect(() => installKeyNav({ wasd: true, when: () => !document.activeElement?.closest('iframe, [data-nav=off], .xterm, .cm-editor'), onQuit: () => { if (location.pathname !== '/') history.back(); } }));
 
   // Pages rise in softly instead of popping (kit motion helper).
   onNavigate(pageTransition);

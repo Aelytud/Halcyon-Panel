@@ -1134,7 +1134,7 @@
       {#if server && canPower}
         <div class="sd-power" role="group" aria-label="Power">
           <Button size="sm" variant="primary" icon="play" disabled={running} onclick={() => void power('start')}>Start</Button>
-          <Button size="sm" icon="refresh" disabled={!running || stopping} onclick={() => void power('restart')}>Restart</Button>
+          <Button size="sm" icon="refresh" disabled={!running || stopping} aria-keyshortcuts="R" title="Restart (R)" onclick={() => void power('restart')}>Restart</Button>
           <Button size="sm" icon="stop" disabled={!running || stopping} onclick={() => void power('stop')}>Stop</Button>
           <Button size="sm" variant="danger" disabled={!running} onclick={() => (confirm = 'kill')}>Kill</Button>
         </div>
@@ -1278,7 +1278,7 @@
           {#snippet bulk(names)}
             {#if canWriteFiles}
               <Button size="sm" icon="archive" disabled={!running} onclick={() => ((compressName = `${names.length === 1 ? names[0] : 'files'}.tar.gz`), (compressOpen = true))}>Compress</Button>
-              <Button size="sm" variant="danger" disabled={!running} onclick={() => (deleteTargets = names.map((n) => (path.endsWith('/') ? path : path + '/') + n))}>Delete {names.length}</Button>
+              <Button size="sm" variant="danger" disabled={!running} aria-keyshortcuts="X" onclick={() => (deleteTargets = names.map((n) => (path.endsWith('/') ? path : path + '/') + n))}>Delete {names.length}</Button>
             {/if}
           {/snippet}
         </FileBrowser>
@@ -1451,7 +1451,7 @@
           <div><Button disabled={!(canEditConfig || canPower)} onclick={() => (confirm = 'reinstall')}>Reinstall {server.name}</Button></div>
         </Card>
         <Card title="Delete server" description="Removes the pod, its volume with all files, and the ports. This cannot be undone.">
-          <div><Button variant="danger" disabled={!canDelete} onclick={() => (confirm = 'delete')}>Delete {server.name}</Button></div>
+          <div><Button variant="danger" disabled={!canDelete} aria-keyshortcuts="X" title="Delete (X)" onclick={() => (confirm = 'delete')}>Delete {server.name}</Button></div>
         </Card>
       </div>
     {/if}

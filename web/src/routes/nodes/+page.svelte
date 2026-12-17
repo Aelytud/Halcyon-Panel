@@ -2,6 +2,8 @@
   import { pollVisible } from '$lib/poll.js';
   import {
     Button,
+    CapacityBar,
+    ResourceOverview,
     Callout,
     EmptyState,
     Inspector,
@@ -111,13 +113,32 @@
     const up = nodes.filter((n) => n.ready);
     const sum = (res: 'cpu' | 'mem', k: 'total' | 'reserved' | 'used') =>
       up.reduce((acc, n) => acc + (totals(n, res)[k] ?? 0), 0);
-    const hasUse = up.some((n) => n.cpuUsageMilli != null);
+    function resource(key: 'cpu' | 'mem', label: string, fmt: (value: number) => string) {
+      const total = sum(key, 'total');
+      const complete = up.length > 0 && up.every(n => totals(n, key).total > 0);
+      const reserved = complete && up.every(n => (key === 'cpu' ? n.cpuRequestedMilli : n.memoryRequestedBytes) != null);
+      const measured = complete && up.every(n => totals(n, key).used !== null);
+      return {
+        label,
+        total,
+        value: reserved ? sum(key, 'reserved') : null,
+        caption: reserved ? fmt(sum(key, 'reserved')) + ' of ' + fmt(total) + ' reserved' : 'Reservations unavailable',
+        detail: measured ? fmt(sum(key, 'used')) + ' in use' : 'Usage unavailable'
+      };
+    }
+    const pods = up.every(n => n.workloads != null) ? up.reduce((count, n) => count + (n.workloads?.length ?? 0), 0) : null;
+    const slots = up.every(n => n.podsAllocatable) ? up.reduce((count, n) => count + (n.podsAllocatable ?? 0), 0) : 0;
     return {
       ready: up.length,
-      cpu: { total: sum('cpu', 'total'), reserved: sum('cpu', 'reserved'), used: hasUse ? sum('cpu', 'used') : null },
-      mem: { total: sum('mem', 'total'), reserved: sum('mem', 'reserved'), used: hasUse ? sum('mem', 'used') : null },
-      servers: nodes.reduce((acc, n) => acc + split(n).games.length, 0),
-      pods: nodes.reduce((acc, n) => acc + (n.workloads?.length ?? 0), 0)
+      resources: [
+        resource('cpu', 'CPU', coresOf),
+        resource('mem', 'Memory', bytesOf),
+        {
+          label: 'Pods', total: slots, value: pods,
+          caption: pods == null || !up.length ? 'Pod count unavailable' : slots ? pods + ' of ' + slots + ' scheduled' : pods + ' scheduled',
+          detail: pods != null && up.length ? up.reduce((count, n) => count + split(n).games.length, 0) + ' game server pods' : undefined
+        }
+      ]
     };
   });
 
@@ -128,7 +149,6 @@
     if ((n.taints ?? []).some((t) => t.endsWith(':NoSchedule') && !t.startsWith('node-role'))) out.push('No new pods');
     return out;
   }
-  const pct = (v: number, t: number) => (t > 0 ? Math.min(100, (v / t) * 100) : 0);
 
   /** "3 days", "5 hours": how long ago an RFC 3339 time was. */
   function since(iso?: string | null): string {
@@ -140,21 +160,6 @@
   }
   const PRESSURE: Record<string, string> = { MemoryPressure: 'Memory', DiskPressure: 'Disk', PIDPressure: 'Processes', NetworkUnavailable: 'Network' };
 
-  /** Cluster-wide: the biggest server that would still fit on one node right now. */
-  const bestFit = $derived.by(() => {
-    let cpu = 0;
-    let mem = 0;
-    for (const n of nodes) {
-      if (!n.ready) continue;
-      const c = totals(n, 'cpu');
-      const m = totals(n, 'mem');
-      if (c.free > cpu) {
-        cpu = c.free;
-        mem = m.free;
-      }
-    }
-    return { cpu, mem };
-  });
 </script>
 
 {#snippet bar(n: ClusterNode, res: 'cpu' | 'mem')}
@@ -163,12 +168,10 @@
   {@const game = segs.filter((x) => x.kind === 'game').reduce((a, x) => a + x.value, 0)}
   {@const other = Math.max(0, t.reserved - game)}
   <span class="nd-meter" data-full={t.pct >= 90 ? 'true' : undefined}>
-    <span class="nd-meter-num"><strong>{t.fmt(t.free)}</strong> free <span>of {t.fmt(t.total)}</span></span>
-    <span class="nd-track" title="Game servers {t.fmt(game)} · other {t.fmt(other)} · free {t.fmt(t.free)}{t.used != null ? ` · in use now ${t.fmt(t.used)}` : ''}">
-      <span class="nd-fill" data-kind="game" style:width="{pct(game, t.total)}%"></span>
-      <span class="nd-fill" data-kind="other" style:width="{pct(other, t.total)}%"></span>
-      {#if t.usedPct != null}<span class="nd-use" style:left="{t.usedPct}%"></span>{/if}
-    </span>
+    <span class="nd-meter-num"><b>{res === 'cpu' ? 'CPU' : 'Memory'} </b><strong>{t.fmt(t.free)}</strong> free <span>of {t.fmt(t.total)}</span></span>
+    <CapacityBar total={t.total} reserved={t.reserved} primary={game} used={t.used}
+      label={['Game servers ' + t.fmt(game), 'Other ' + t.fmt(other), 'Free ' + t.fmt(t.free),
+        t.used == null ? '' : 'In use ' + t.fmt(t.used)].filter(Boolean).join(', ')} />
   </span>
 {/snippet}
 
@@ -176,7 +179,7 @@
   <div class="u-main-col">
     <PageHeader
       title="Nodes"
-      description="A server starts only on a node with enough CPU and memory that is not reserved yet."
+      description="Reservations and live usage across ready nodes"
       meta={connected ? [] : [{ value: 'Cluster not reachable', tone: 'warning' }]}
     >
       {#snippet actions()}
@@ -199,30 +202,10 @@
         {/if}
       {:else}
         <div class="nd-wrap">
-        <section class="nd-sum" aria-label="Cluster">
-          <div class="nd-sum-item">
-            <span class="nd-sum-k">Nodes</span>
-            <span class="nd-sum-v">{cluster.ready}{" "}<small>of {nodes.length} ready</small></span>
-          </div>
-          <div class="nd-sum-item">
-            <span class="nd-sum-k">CPU reserved</span>
-            <span class="nd-sum-v">{Math.round(pct(cluster.cpu.reserved, cluster.cpu.total))} %{" "}<small>of {coresOf(cluster.cpu.total)}</small></span>
-            {#if cluster.cpu.used != null}<span class="nd-sum-s">{Math.round(pct(cluster.cpu.used, cluster.cpu.total))} % busy right now</span>{/if}
-          </div>
-          <div class="nd-sum-item">
-            <span class="nd-sum-k">Memory reserved</span>
-            <span class="nd-sum-v">{Math.round(pct(cluster.mem.reserved, cluster.mem.total))} %{" "}<small>of {bytesOf(cluster.mem.total)}</small></span>
-            {#if cluster.mem.used != null}<span class="nd-sum-s">{Math.round(pct(cluster.mem.used, cluster.mem.total))} % in use right now</span>{/if}
-          </div>
-          <div class="nd-sum-item">
-            <span class="nd-sum-k">Largest server that fits</span>
-            <span class="nd-sum-v">{coresOf(bestFit.cpu)}{" "}<small>· {bytesOf(bestFit.mem)}</small></span>
-            <span class="nd-sum-s">{cluster.servers} {cluster.servers === 1 ? 'server' : 'servers'} and {cluster.pods} pods running</span>
-          </div>
-        </section>
+        <ResourceOverview label="Capacity on ready nodes" items={cluster.resources} />
 
         <div class="nd-list-head">
-          <h2>All nodes</h2>
+          <h2>Nodes <Status tone={cluster.ready === nodes.length ? 'success' : 'warning'}>{cluster.ready} / {nodes.length} ready</Status></h2>
           {#if hasBreakdown}
             <p class="nd-legend">
               <span><i data-kind="game"></i>Game servers</span>
@@ -232,7 +215,7 @@
           {/if}
         </div>
 
-        <div class="nd-rows" role="grid" aria-label="Nodes">
+        <div class="nd-rows" role="grid" data-nav-spatial aria-label="Nodes">
           <div class="nd-row nd-row-head" role="row">
             <span role="columnheader">Node</span>
             <span role="columnheader">CPU</span>
@@ -262,7 +245,7 @@
               {#if n.ready}
                 <span role="cell">{@render bar(n, 'cpu')}</span>
                 <span role="cell">{@render bar(n, 'mem')}</span>
-                <span role="cell" class="nd-num">{n.workloads?.length ?? 0}{#if n.podsAllocatable}{" "}<small>/ {n.podsAllocatable}</small>{/if}</span>
+                <span role="cell" class="nd-num">{n.workloads?.length ?? 'N/A'}{#if n.podsAllocatable}{" "}<small>/ {n.podsAllocatable}</small>{/if}</span>
                 <span role="cell" class="nd-num">{hasBreakdown ? games.length : ''}</span>
                 <span role="cell" class="nd-up">
                   {n.readySince ? since(n.readySince) : ''}
@@ -400,64 +383,51 @@
 
 <style>
   .nd-wrap { container-type: inline-size; }
-  .nd-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin-bottom: var(--space-8); border-radius: var(--radius-lg); background: var(--line); box-shadow: 0 0 0 1px var(--line); overflow: hidden; }
-  .nd-sum-item { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; background: var(--bg-000); }
-  .nd-sum-k { font-size: 13px; color: var(--ink-muted); }
-  .nd-sum-v { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
-  .nd-sum-v small { font-size: 13px; font-weight: 400; color: var(--ink-muted); letter-spacing: 0; }
-  .nd-sum-s { font-size: 12px; color: var(--ink-subtle); }
 
-  .nd-list-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin-bottom: var(--space-3); }
-  .nd-list-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .nd-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0; font-size: 12px; color: var(--ink-muted); }
+  .nd-list-head { margin-top: 24px; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin-bottom: var(--space-3); }
+  .nd-list-head h2 { display: flex; align-items: center; gap: 12px; margin: 0; font-size: 15px; font-weight: 600; }
+  .nd-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0; font-size: 12px; color: var(--ink); }
   .nd-legend span { display: inline-flex; align-items: center; gap: 6px; }
   .nd-legend i { width: 10px; height: 6px; border-radius: 2px; }
   .nd-legend i[data-kind='game'] { background: var(--accent); }
-  .nd-legend i[data-kind='other'] { background: var(--ink-subtle); }
+  .nd-legend i[data-kind='other'] { background: var(--ink-muted); }
   .nd-legend i[data-kind='use'] { width: 2px; height: 10px; border-radius: 1px; background: var(--ink); }
 
   .nd-rows { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; }
-  .nd-row { display: grid; grid-template-columns: minmax(190px, 1.2fr) minmax(170px, 1fr) minmax(170px, 1fr) 76px 64px minmax(110px, 0.8fr); align-items: center; gap: 28px; padding: 12px 18px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; }
-  .nd-row-head { padding-block: 9px; border-top: 0; font-size: 12px; color: var(--ink-muted); background: var(--bg-000); box-shadow: inset 0 -1px 0 var(--line-strong); }
+  .nd-row { display: grid; grid-template-columns: minmax(190px, 1.2fr) minmax(170px, 1fr) minmax(170px, 1fr) 76px 64px minmax(110px, 0.8fr); align-items: center; gap: 20px; padding: 12px 18px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; }
+  .nd-row-head { padding-block: 9px; border-top: 0; font-size: 13px; font-weight: 550; color: var(--ink); background: var(--bg-000); box-shadow: inset 0 -1px 0 var(--line-strong); }
   button.nd-row { cursor: pointer; transition: background-color 120ms ease; }
   button.nd-row:hover, button.nd-row[aria-selected='true'] { background: var(--bg-200); }
   button.nd-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .nd-node { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .nd-node-text { display: flex; flex-direction: column; min-width: 0; }
   .nd-node-text strong { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .nd-node-text span { font-size: 12px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .nd-row.is-down .nd-node-text strong { color: var(--ink-muted); }
+  .nd-node-text span { font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .nd-row.is-down .nd-node-text strong { color: var(--ink); }
   .nd-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); flex: none; }
   .nd-dot[data-ok='warn'] { background: var(--warning); }
   .nd-dot[data-ok='false'] { background: var(--danger); }
-  .nd-off { grid-column: 2 / -1; font-size: 13px; color: var(--ink-muted); }
+  .nd-off { grid-column: 2 / -1; font-size: 13px; color: var(--ink); }
   .nd-bad { color: var(--danger); }
   .nd-num { text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; }
-  .nd-num small { color: var(--ink-subtle); font-size: 12px; }
-  .nd-up { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--ink-muted); }
+  .nd-num small { color: var(--ink); font-size: 12px; }
+  .nd-up { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--ink); }
   .nd-flag { padding: 1px 6px; border-radius: 4px; font-size: 11px; color: var(--warning); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 45%, transparent); }
 
   .nd-meter { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .nd-meter-num { font-size: 13px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .nd-meter-num { font-size: 13px; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .nd-meter-num b { display: none; }
   .nd-meter-num strong { color: var(--ink); font-weight: 600; }
-  .nd-meter-num span { color: var(--ink-subtle); }
+  .nd-meter-num span { color: var(--ink); }
   .nd-meter[data-full] .nd-meter-num strong { color: var(--warning); }
-  .nd-track { position: relative; display: flex; height: 6px; border-radius: 3px; background: var(--bg-300); }
-  .nd-fill { height: 100%; flex: none; transition: width 400ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-  .nd-fill:first-child { border-radius: 3px 0 0 3px; }
-  .nd-fill[data-kind='game'] { background: var(--accent); }
-  .nd-fill[data-kind='other'] { background: var(--ink-subtle); }
-  .nd-use { position: absolute; top: -3px; width: 2px; height: 12px; margin-left: -1px; border-radius: 1px; background: var(--ink); }
-
-  @container (max-width: 760px) {
-    .nd-sum { grid-template-columns: repeat(2, 1fr); }
-  }
   @container (max-width: 980px) {
     .nd-row { grid-template-columns: minmax(150px, 1.1fr) 1fr 1fr 64px; gap: 20px; }
     .nd-row > :nth-child(5), .nd-row > :nth-child(6) { display: none; }
   }
   @container (max-width: 560px) {
     .nd-row { grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+    .nd-meter-num b { display: block; }
+    .nd-meter-num { white-space: normal; }
     .nd-row-head, .nd-row > :nth-child(4) { display: none; }
     .nd-node, .nd-off { grid-column: 1 / -1; }
   }
@@ -465,8 +435,8 @@
   .nd-room { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
   .nd-room th, .nd-room td { padding: 7px 0; text-align: right; border-bottom: 1px solid var(--line); }
   .nd-room th:first-child { text-align: left; font-weight: 500; color: var(--ink); }
-  .nd-room thead th { font-weight: 400; color: var(--ink-muted); }
-  .nd-note { margin: 8px 0 0; font-size: 12px; line-height: 18px; color: var(--ink-subtle); }
+  .nd-room thead th { font-weight: 400; color: var(--ink); }
+  .nd-note { margin: 8px 0 0; font-size: 12px; line-height: 18px; color: var(--ink-muted); }
   .nd-health { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
   .nd-health li { display: flex; align-items: center; gap: 10px; }
   .nd-tags { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-muted); }
@@ -474,13 +444,13 @@
   .nd-labels summary:hover { color: var(--ink); }
   .nd-labels .u-kv { margin-top: 10px; }
 
-  .nd-none { font-size: 13px; color: var(--ink-subtle); margin: 0; }
+  .nd-none { font-size: 13px; color: var(--ink-muted); margin: 0; }
   .nd-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
   .nd-list li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
   .nd-li-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
   a.nd-li-name:hover { color: var(--accent); }
-  .nd-li-name.is-muted { color: var(--ink-muted); }
-  .nd-li-name small { margin-left: 6px; color: var(--ink-subtle); font-size: 12px; }
-  .nd-li-meta { font-size: 12px; color: var(--ink-subtle); white-space: nowrap; }
-  .nd-li-res { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--ink-muted); white-space: nowrap; }
+  .nd-li-name.is-muted { color: var(--ink); }
+  .nd-li-name small { margin-left: 6px; color: var(--ink-muted); font-size: 12px; }
+  .nd-li-meta { font-size: 12px; color: var(--ink-muted); white-space: nowrap; }
+  .nd-li-res { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--ink); white-space: nowrap; }
 </style>

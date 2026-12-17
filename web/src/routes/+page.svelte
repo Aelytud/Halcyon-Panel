@@ -4,6 +4,8 @@
   import { fade } from 'svelte/transition';
   import {
     Button,
+    CapacityBar,
+    Progress,
     Callout,
     ConfirmDialog,
     CopyValue,
@@ -212,16 +214,26 @@
   }
   /** Live use as a share of the server's limits; null parts while it is not running. */
   const sv = (s: Server) => statsView(s, stats[s.id] ?? null);
-  /**
-   * The banner shows one server and stays on it: the first that is up, by name. A rotating
-   * banner moved under the pointer and its dots did little.
-   */
   let featuredId = $state<string | null>(null);
   $effect(() => {
-    // Chosen once and kept: starting or stopping a server never swaps the banner to another one.
     if (featuredId && servers.some((s) => s.id === featuredId)) return;
     const byName = servers.slice().sort((a, b) => a.name.localeCompare(b.name));
     featuredId = (byName.find((s) => s.status !== 'stopped') ?? byName[0])?.id ?? null;
+  });
+  let paused = $state(false);
+  let hovered = $state(false);
+  let focused = $state(false);
+  const rotation = $derived(servers.slice().sort((a,b) => a.name.localeCompare(b.name)));
+  const index = $derived(rotation.findIndex(s => s.id === featuredId));
+  function advance(delta: number) {
+    if (rotation.length) featuredId = rotation[(index + delta + rotation.length) % rotation.length]!.id;
+  }
+  $effect(() => {
+    if (rotation.length < 2 || paused || hovered || focused || loading) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) advance(1);
+    }, 9000);
+    return () => window.clearInterval(timer);
   });
   const featured = $derived(servers.find((s) => s.id === featuredId) ?? null);
   /** By name only: a card never moves because it was started or got busier. */
@@ -257,17 +269,23 @@
 {/snippet}
 
 {#snippet bar(label: string, used: number, limit: number, text: string)}
-  {@const p = pct(used, limit)}
-  <div class="sv-res">
-    <div class="sv-res-head"><span>{label}</span><span class="sv-res-num">{text}</span></div>
-    <div class="sv-track"><div class="sv-fill" class:is-warn={p >= 80} class:is-crit={p >= 95} style:width="{p}%"></div></div>
-  </div>
+  <Progress {label} value={pct(used, limit)} meta={text} live />
 {/snippet}
 
 <div class="u-main-col">
   {#if featured && !loading}
     <div class="hl-top" class:has-nodes={clusterNodes.length > 0}>
-      <section class="hl-hero" aria-label={featured.name}>
+      <section class="hl-hero" aria-label={featured.name} aria-roledescription="carousel" data-key-scope
+        onmouseenter={() => hovered = true} onmouseleave={() => hovered = false}
+        onfocusin={() => focused = true} onfocusout={() => focused = false}>
+        {#if rotation.length > 1}
+          <div class="rotation">
+            <button aria-label="Previous server" onclick={() => advance(-1)}>&#8249;</button>
+            <span>{index + 1} / {rotation.length}</span>
+            <button aria-label="Next server" onclick={() => advance(1)}>&#8250;</button>
+            <button class="play" aria-label={paused ? 'Resume rotation' : 'Pause rotation'} onclick={() => paused = !paused}>{paused ? '▶' : 'Ⅱ'}</button>
+          </div>
+        {/if}
         {#key featured.id}
           {@const fg = gameOf(featured.templateSlug)}
           <div class="hl-hero-art" in:fade={{ duration: 300 }}>
@@ -293,7 +311,7 @@
               <Button variant="primary" icon="terminal" href={`/servers/${featured.id}`}>Open console</Button>
               {#if canPowerServer(featured)}
                 {@render toggle(featured, 'md')}
-                <Button icon="refresh" loading={pending[featured.id] === 'restart'} disabled={featured.status !== 'running' && featured.status !== 'degraded'} onclick={() => void power(featured, 'restart')}>Restart</Button>
+                <Button aria-keyshortcuts="R" title="Restart (R)" icon="refresh" loading={pending[featured.id] === 'restart'} disabled={featured.status !== 'running' && featured.status !== 'degraded'} onclick={() => void power(featured, 'restart')}>Restart</Button>
               {/if}
             </div>
           </div>
@@ -321,8 +339,8 @@
                   {#if !n.ready}
                     <td colspan="2" class="hl-node-off">Not ready</td>
                   {:else if l.known}
-                    <td title="CPU reserved: {l.cpuText}"><span class="hl-pct" class:is-hot={l.cpuPct >= 90}>{Math.round(l.cpuPct)}%</span><i><b style:width="{l.cpuPct}%"></b></i></td>
-                    <td title="Memory reserved: {l.memText}"><span class="hl-pct" class:is-hot={l.memPct >= 90}>{Math.round(l.memPct)}%</span><i><b style:width="{l.memPct}%"></b></i></td>
+                    <td title="CPU reserved: {l.cpuText}"><span class="hl-pct" class:is-hot={l.cpuPct >= 90}>{Math.round(l.cpuPct)}%</span><CapacityBar compact total={100} reserved={l.cpuPct} label={l.cpuText} /></td>
+                    <td title="Memory reserved: {l.memText}"><span class="hl-pct" class:is-hot={l.memPct >= 90}>{Math.round(l.memPct)}%</span><CapacityBar compact total={100} reserved={l.memPct} label={l.memText} /></td>
                   {:else}
                     <td colspan="2" class="hl-node-off">No figures</td>
                   {/if}
@@ -373,7 +391,7 @@
           {@const g = gameOf(srv.templateSlug)}
           {@const v = sv(srv)}
           {@const addr = primaryAddress(srv)}
-          <li class="hl-card" data-s={srv.status}>
+          <li class="hl-card" data-key-scope data-s={srv.status}>
             <a class="hl-cover" href={`/servers/${srv.id}`} aria-label={`Open ${srv.name}`}>
               <GameArt name={g.name} scene={g.scene} art={g.art} steam={g.steam} seed={srv.id} dim={srv.status === 'stopped'} />
             </a>
@@ -383,6 +401,9 @@
                 <span><span class="hl-state" data-s={srv.status}>{words[srv.status] ?? srv.status}</span> · {g.name} · {srv.activeNode || srv.preferredNode || 'any node'}</span>
               </div>
               <div class="hl-card-actions">
+                {#if canPowerServer(srv) && (srv.status === 'running' || srv.status === 'degraded')}
+                  <Button aria-keyshortcuts="R" size="sm" variant="ghost" icon="refresh" label="Restart (R)" disabled={!!pending[srv.id]} onclick={() => void power(srv, 'restart')} />
+                {/if}
                 {#if canPowerServer(srv)}{@render toggle(srv, 'sm')}{/if}
                 <Dropdown items={menuFor(srv)} align="end">
                   {#snippet trigger({ toggle })}
@@ -410,7 +431,7 @@
           {@const v = sv(srv)}
           {@const addr = primaryAddress(srv)}
           {@const logo = matchBrandIcon({ name: srv.templateSlug, slug: srv.templateSlug })}
-          <li class="sv-row" data-status={srv.status}>
+          <li class="sv-row" data-key-scope data-status={srv.status}>
             <a class="sv-main" href={`/servers/${srv.id}`}>
               <span class="sv-glyph">{#if logo}<BrandMark icon={logo} size={18} />{:else}<GameArt name={gameOf(srv.templateSlug).name} scene={gameOf(srv.templateSlug).scene} art={gameOf(srv.templateSlug).art} steam={gameOf(srv.templateSlug).steam} seed={srv.id} />{/if}</span>
               <span class="sv-title">
@@ -433,8 +454,11 @@
               <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{words[srv.status] ?? srv.status}</Status>
             </div>
             <div class="sv-actions">
+              {#if canPowerServer(srv) && (srv.status === 'running' || srv.status === 'degraded')}
+                <Button aria-keyshortcuts="R" size="sm" variant="ghost" icon="refresh" label="Restart (R)" disabled={!!pending[srv.id]} onclick={() => void power(srv, 'restart')} />
+              {/if}
               {#if canPowerServer(srv)}
-                <Button size="sm" variant="ghost" icon="refresh" loading={pending[srv.id] === 'restart'} disabled={srv.status !== 'running' && srv.status !== 'degraded'} onclick={() => void power(srv, 'restart')}>Restart</Button>
+                <Button size="sm" variant="ghost" icon="refresh" aria-keyshortcuts="R" title="Restart (R)" loading={pending[srv.id] === 'restart'} disabled={srv.status !== 'running' && srv.status !== 'degraded'} onclick={() => void power(srv, 'restart')}>Restart</Button>
                 {@render toggle(srv, 'sm')}
               {/if}
               <Dropdown items={menuFor(srv)} align="end">
@@ -461,6 +485,13 @@
 </div>
 
 <style>
+  .rotation { position: absolute; right: 14px; top: 14px; z-index: 2; display: flex; align-items: center; border-radius: 8px; background: rgb(9 9 9 / 0.67); color: white; font: 12px var(--font-mono); }
+  .rotation button { width: 32px; height: 32px; font-size: 20px; border: 0; background: none; color: inherit; cursor: pointer; border-radius: 6px; }
+  .rotation button:hover { background: rgb(255 255 255 / 0.14); }
+  .rotation .play { font-size: 12px; }
+  @media (prefers-reduced-motion: reduce) { .rotation .play { display: none; } }
+  .hl-hero:has(.rotation) { padding-top: 60px; }
+  .hl-hero .hl-hero-actions { flex-wrap: wrap; }
   .sv-body { padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-4); }
 
   /* Featured server */
@@ -477,7 +508,9 @@
   .hl-hero-stats { display: flex; flex-direction: column; gap: 14px; text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
   .hl-hero-stats .sv-res-head { font-size: 13px; }
   .hl-hero-stats .sv-res-head, .hl-hero-stats .sv-res-num { color: rgb(255 255 255 / 0.85); }
-  .hl-hero-stats .sv-track { background: rgb(255 255 255 / 0.22); }
+  .hl-hero-stats :global(.u-progress-head), .hl-hero-stats :global(.u-progress-meta) { color: white; }
+  .sv-stats :global(.u-progress-head), .sv-stats :global(.u-progress-meta) { color: var(--ink); }
+  .hl-hero-stats :global(.u-progress-track) { background: rgb(255 255 255 / 0.22); }
 
 
 
@@ -496,20 +529,18 @@
   .hl-nodes { display: flex; flex-direction: column; gap: 14px; padding: 20px; border-radius: 18px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); min-width: 0; }
   .hl-nodes-head { display: flex; align-items: baseline; justify-content: space-between; }
   .hl-nodes-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .hl-nodes-head a { font-size: 13px; color: var(--ink-muted); text-decoration: none; }
+  .hl-nodes-head a { font-size: 13px; color: var(--ink); text-decoration: none; }
   .hl-nodes-head a:hover { color: var(--ink); }
   .hl-nodes table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
-  .hl-nodes thead th { padding: 0 0 8px; font-weight: 400; color: var(--ink-muted); text-align: left; }
+  .hl-nodes thead th { padding: 0 0 8px; font-weight: 400; color: var(--ink); text-align: left; }
   .hl-nodes thead th:first-child { width: 46%; }
   .hl-nodes tbody th { padding: 9px 8px 9px 0; font-weight: 500; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-top: 1px solid var(--line); }
   .hl-nodes td { padding: 9px 10px 9px 0; border-top: 1px solid var(--line); vertical-align: middle; }
   .hl-nodes td:last-child { padding-right: 0; }
   .hl-pct { display: block; font-variant-numeric: tabular-nums; }
   .hl-pct.is-hot { color: var(--warning); }
-  .hl-nodes td i { display: block; height: 3px; margin-top: 5px; border-radius: 2px; background: var(--data-track, var(--bg-300)); overflow: hidden; }
-  .hl-nodes td b { display: block; height: 100%; background: var(--ink-muted); transition: width 500ms var(--ease-out, ease); }
-  .hl-nodes tr.is-down th { color: var(--ink-muted); }
-  .hl-node-off { color: var(--ink-muted); }
+  .hl-nodes tr.is-down th { color: var(--ink); }
+  .hl-node-off { color: var(--ink); }
   .hl-nodes-fit { margin: auto 0 0; font-size: 13px; color: var(--ink-muted); }
   .hl-nodes-fit strong { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
   @media (max-width: 1100px) { .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr); } }
@@ -582,11 +613,7 @@
   .sv-stats { min-height: 34px; align-items: center; }
   .sv-res { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .sv-res-num { font-family: var(--font-figure); font-variant-numeric: tabular-nums; color: var(--ink); }
-  .sv-res-head { display: flex; justify-content: space-between; gap: var(--space-2); font-size: 11px; color: var(--ink-muted); white-space: nowrap; }
-  .sv-track { height: 4px; border-radius: 2px; background: var(--bg-300); overflow: hidden; }
-  .sv-fill { height: 100%; background: var(--accent); transition: width 400ms ease; }
-  .sv-fill.is-warn { background: var(--warning); }
-  .sv-fill.is-crit { background: var(--danger); }
+  .sv-res-head { display: flex; justify-content: space-between; gap: var(--space-2); font-size: 12px; color: var(--ink); white-space: nowrap; }
   .sv-state { display: flex; flex-direction: column; gap: 2px; }
   .sv-actions { display: flex; gap: var(--space-1); justify-content: flex-end; }
   .sv-addr { justify-self: start; min-width: 0; }
