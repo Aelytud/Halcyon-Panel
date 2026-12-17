@@ -20,6 +20,95 @@ export interface ServerPort {
   exposure: "loadbalancer" | "nodeport" | "hostport" | "internal";
   externalIp?: string | null;
   externalPort?: number | null;
+  loadBalancerId?: string | null;
+  allocatedPort?: number | null;
+}
+
+export type ServerRole = "viewer" | "operator" | "co_owner" | "custom";
+
+export interface LoadBalancerPermission {
+  id: string;
+  loadBalancerId: string;
+  principalType: "user" | "group";
+  principalId: string;
+  principalName: string;
+}
+
+export interface LoadBalancer {
+  id: string;
+  name: string;
+  slug: string;
+  internalIp?: string | null;
+  publicTarget?: string | null;
+  portRangeStart: number;
+  portRangeEnd: number;
+  isDefault: boolean;
+  allowAllUsers: boolean;
+  enabled: boolean;
+  notes?: string | null;
+  allocatedPorts: number;
+  permissions: LoadBalancerPermission[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DnsDomainPermission {
+  id: string;
+  domainId: string;
+  principalType: "user" | "group";
+  principalId: string;
+  principalName: string;
+  allowApex: boolean;
+}
+
+export interface DnsDomain {
+  id: string;
+  zone: string;
+  cloudflareZoneId?: string | null;
+  isDefault: boolean;
+  allowApex: boolean;
+  allowAllUsers: boolean;
+  publicEnabled: boolean;
+  internalEnabled: boolean;
+  canUseApex: boolean;
+  permissions: DnsDomainPermission[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NetworkingSettings {
+  portRangeStart: number;
+  portRangeEnd: number;
+  hideInternalIps: boolean;
+  cloudflareEnabled: boolean;
+  unifiEnabled: boolean;
+}
+
+export interface QuotaUsage {
+  cpuMillicores: number;
+  memoryMib: number;
+  storageGi: number;
+  serverCount: number;
+}
+
+export interface PrincipalQuotaRecord {
+  id?: string | null;
+  principalType: "user" | "group";
+  principalId: string;
+  principalName: string;
+  cpuMillicores?: number | null;
+  memoryMib?: number | null;
+  storageGi?: number | null;
+  maxServers?: number | null;
+  quotaDisabled: boolean;
+  usage: QuotaUsage;
+  updatedAt?: string | null;
+}
+
+export interface MyQuotasResponse {
+  isAdmin: boolean;
+  user: PrincipalQuotaRecord;
+  groups: PrincipalQuotaRecord[];
 }
 
 export interface ResourceLimits {
@@ -59,6 +148,11 @@ export interface Server {
   dnsPublic?: boolean;
   dnsSrvService?: string | null;
   dnsSrvPort?: string | null;
+  loadBalancerId?: string | null;
+  loadBalancerName?: string | null;
+  dnsDomainId?: string | null;
+  dnsFqdn?: string | null;
+  quotaExempt?: boolean;
   /** Only on single-server responses: the name and its records. */
   dns?: ServerDns | null;
   createdAt: string;
@@ -85,16 +179,24 @@ export interface ServerDns {
   problem?: string;
 }
 
-/** `GET /dns`: what the panel offers. */
+/** `GET /dns`: connected domains, defaults, and port range. */
 export interface DnsInfo {
   enabled: boolean;
   zone: string;
   internal: boolean;
   public: boolean;
+  domains: DnsDomain[];
+  defaultDomainId?: string | null;
+  portRangeStart: number;
+  portRangeEnd: number;
+  hideInternalIps: boolean;
+  cloudflareEnabled: boolean;
+  unifiEnabled: boolean;
 }
 
 export interface DnsNameCheck {
   available: boolean;
+  fqdn?: string | null;
   reason?: string;
 }
 
@@ -322,9 +424,12 @@ export function statusTone(status: string): Tone | undefined {
 
 export function primaryAddress(srv: Server): string | null {
   if (srv.dns?.address && !srv.dns.problem) return srv.dns.address;
-  const pub = srv.ports.find((p) => p.exposure !== "internal") ?? srv.ports[0];
-  if (!pub) return null;
-  return pub.externalIp ? `${pub.externalIp}:${pub.externalPort || pub.port}` : null;
+  if (srv.dnsFqdn) {
+    const pub = srv.ports.find((p) => p.exposure !== "internal");
+    const extPort = pub?.allocatedPort ?? pub?.externalPort ?? pub?.port;
+    return !srv.dnsSrvService && extPort ? `${srv.dnsFqdn}:${extPort}` : srv.dnsFqdn;
+  }
+  return null;
 }
 
 export function formatMi(mi: number): string {

@@ -24,8 +24,10 @@ pub struct Config {
     pub kubernetes: KubernetesConfig,
     pub templates: TemplatesConfig,
     pub limits: LimitsConfig,
-    /// Server names published through external-dns. See `crate::dns`.
+    /// Server names published through external-dns or Cloudflare/UniFi. See `crate::dns`.
     pub dns: crate::dns::DnsConfig,
+    /// Multi-Load-Balancer endpoints, fixed external port pool, and internal IP privacy.
+    pub networking: NetworkingConfig,
 }
 
 impl Default for Config {
@@ -43,6 +45,7 @@ impl Default for Config {
             templates: TemplatesConfig::default(),
             limits: LimitsConfig::default(),
             dns: crate::dns::DnsConfig::default(),
+            networking: NetworkingConfig::default(),
         }
     }
 }
@@ -103,6 +106,63 @@ impl Default for LimitsConfig {
     }
 }
 
+/// Optional `LoadBalancer` endpoint seeded on startup when the `load_balancers` table is empty.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoadBalancerSeedConfig {
+    pub name: String,
+    pub slug: String,
+    pub internal_ip: String,
+    pub public_target: Option<String>,
+    pub port_range_start: u16,
+    pub port_range_end: u16,
+    pub is_default: bool,
+    pub allow_all_users: bool,
+}
+
+impl Default for LoadBalancerSeedConfig {
+    fn default() -> Self {
+        Self {
+            name: "Primary".to_string(),
+            slug: "primary".to_string(),
+            internal_ip: String::new(),
+            public_target: None,
+            port_range_start: 25500,
+            port_range_end: 25999,
+            is_default: false,
+            allow_all_users: true,
+        }
+    }
+}
+
+/// Networking defaults: shared `LoadBalancer` endpoints, fixed external port pool, and IP hiding.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetworkingConfig {
+    /// Convenience `LoadBalancer` IP used to seed a default `primary` LB when `load_balancers` is empty.
+    pub shared_load_balancer_ip: Option<String>,
+    /// Inclusive start of the external port range allocated to exposed server ports.
+    pub port_range_start: u16,
+    /// Inclusive end of the external port range allocated to exposed server ports.
+    pub port_range_end: u16,
+    /// Hide raw internal cluster/LoadBalancer IPs in player-facing join addresses.
+    pub hide_internal_ips: bool,
+    /// Multiple `LoadBalancer` definitions seeded on first startup.
+    pub load_balancers: Vec<LoadBalancerSeedConfig>,
+}
+
+impl Default for NetworkingConfig {
+    fn default() -> Self {
+        Self {
+            shared_load_balancer_ip: None,
+            port_range_start: 25500,
+            port_range_end: 25999,
+            hide_internal_ips: true,
+            load_balancers: Vec::new(),
+        }
+    }
+}
+
 impl kronos_config::AppConfig for Config {
     const APP: &'static str = "halcyon";
 
@@ -120,17 +180,71 @@ impl kronos_config::AppConfig for Config {
             );
         });
         v.section("dns", |v| {
-            if self.dns.enabled {
+            let zone = self.dns.zone.trim().trim_end_matches('.');
+            if !zone.is_empty() {
                 v.check(
-                    !self.dns.zone.trim().is_empty()
-                        && self.dns.zone.trim().trim_end_matches('.').split('.').all(is_dns_label),
+                    zone.split('.').all(is_dns_label),
                     "zone",
                     "must be a domain like play.example.com",
                 );
+            } else if self.dns.enabled
+                && !self.dns.cloudflare.enabled
+                && !self.dns.unifi.enabled
+            {
+                v.check(false, "zone", "must be a domain like play.example.com");
+            }
+            if self.dns.enabled && !self.dns.cloudflare.enabled && self.dns.public.enabled {
                 v.check(
-                    !self.dns.public.enabled || !self.dns.public.target.trim().is_empty(),
+                    !self.dns.public.target.trim().is_empty(),
                     "public.target",
                     "is required when public names are enabled (your public IP or a hostname for it)",
+                );
+            }
+            if self.dns.unifi.enabled {
+                let u = self.dns.unifi.url.trim();
+                v.check(
+                    u.starts_with("https://") || u.starts_with("http://"),
+                    "unifi.url",
+                    "must start with http:// or https://",
+                );
+                v.check(
+                    !self.dns.unifi.site.trim().is_empty(),
+                    "unifi.site",
+                    "must not be empty",
+                );
+            }
+        });
+        v.section("networking", |v| {
+            v.check(
+                self.networking.port_range_start >= 1024
+                    && self.networking.port_range_start <= self.networking.port_range_end,
+                "port_range",
+                "port_range_start must be >= 1024 and <= port_range_end",
+            );
+            if let Some(ip) = self.networking.shared_load_balancer_ip.as_deref()
+                && !ip.trim().is_empty()
+            {
+                v.check(
+                    ip.trim().parse::<std::net::IpAddr>().is_ok(),
+                    "shared_load_balancer_ip",
+                    "must be a valid IPv4 or IPv6 address",
+                );
+            }
+            for (idx, lb) in self.networking.load_balancers.iter().enumerate() {
+                v.check(
+                    !lb.name.trim().is_empty() && is_dns_label(&lb.slug),
+                    &format!("load_balancers[{idx}].slug"),
+                    "slug must be lowercase a-z/0-9/hyphens and name must be non-empty",
+                );
+                v.check(
+                    lb.internal_ip.trim().parse::<std::net::IpAddr>().is_ok(),
+                    &format!("load_balancers[{idx}].internal_ip"),
+                    "must be a valid IP address",
+                );
+                v.check(
+                    lb.port_range_start >= 1024 && lb.port_range_start <= lb.port_range_end,
+                    &format!("load_balancers[{idx}].port_range"),
+                    "port_range_start must be >= 1024 and <= port_range_end",
                 );
             }
         });

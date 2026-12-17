@@ -8,6 +8,7 @@ use sqlx::PgPool;
 use tokio::sync::Mutex;
 
 use crate::actor::ActorCache;
+use crate::dns_sync::DnsSyncService;
 
 /// Shared state of all handlers (cheap to clone).
 #[derive(Clone)]
@@ -17,6 +18,7 @@ pub struct AppState {
     pub drivers: Arc<DriverRegistry>,
     pub actors: ActorCache,
     pub rbac: kronos_rbac::RbacService,
+    pub dns_sync: DnsSyncService,
     rate_limits: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
 }
 
@@ -33,12 +35,14 @@ impl AppState {
         drivers: DriverRegistry,
         rbac: kronos_rbac::RbacService,
     ) -> Self {
+        let dns_sync = DnsSyncService::new(config.dns.clone());
         Self {
             db,
             config,
             drivers: Arc::new(drivers),
             actors: ActorCache::default(),
             rbac,
+            dns_sync,
             rate_limits: Arc::new(Mutex::new(HashMap::new())),
         }
     }

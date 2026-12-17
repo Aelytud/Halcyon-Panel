@@ -61,7 +61,7 @@ async fn reconcile_once(state: &AppState) -> Result<(), String> {
     }
 
     let port_rows = sqlx::query(
-        "SELECT id, server_id, name, port, protocol, external_ip, external_port FROM server_ports WHERE server_id = ANY($1)",
+        "SELECT id, server_id, name, port, protocol, external_ip, external_port, allocated_port FROM server_ports WHERE server_id = ANY($1)",
     )
     .bind(
         server_rows
@@ -84,6 +84,7 @@ async fn reconcile_once(state: &AppState) -> Result<(), String> {
             protocol: PortProtocol::parse(&proto_str).unwrap_or(PortProtocol::Tcp),
             external_ip: pr.get("external_ip"),
             external_port: pr.get("external_port"),
+            allocated_port: pr.get("allocated_port"),
         });
     }
 
@@ -133,8 +134,8 @@ async fn reconcile_once(state: &AppState) -> Result<(), String> {
         if let Some(db_ports) = ports_by_server.get(&sid) {
             for dbp in db_ports {
                 let matched = match_runtime_port(dbp, &live_ports);
-                let (ext_ip, ext_port) = matched.map_or((None, None), |lp| {
-                    (lp.external_ip.clone(), lp.external_port)
+                let (ext_ip, ext_port) = matched.map_or((None, dbp.allocated_port), |lp| {
+                    (lp.external_ip.clone(), dbp.allocated_port.or(lp.external_port))
                 });
                 if dbp.external_ip != ext_ip || dbp.external_port != ext_port {
                     let _ = sqlx::query(
@@ -160,6 +161,7 @@ struct DbPortRow {
     protocol: PortProtocol,
     external_ip: Option<String>,
     external_port: Option<i32>,
+    allocated_port: Option<i32>,
 }
 
 fn match_runtime_port<'a>(

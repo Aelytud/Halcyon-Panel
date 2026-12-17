@@ -45,6 +45,8 @@ pub struct K8sPodDriver {
     client: RwLock<Option<Client>>,
     default_namespace: String,
     dns: DnsConfig,
+    shared_load_balancer_ip: Option<String>,
+    use_external_dns_crds: bool,
 }
 
 /// Annotation the two external-dns instances filter on (`internal` / `public`).
@@ -66,13 +68,32 @@ impl K8sPodDriver {
             client: RwLock::new(None),
             default_namespace,
             dns: DnsConfig::default(),
+            shared_load_balancer_ip: None,
+            use_external_dns_crds: true,
         }
     }
 
     /// Publish server names (see `halcyon_core::dns`).
     #[must_use]
     pub fn with_dns(mut self, dns: DnsConfig) -> Self {
+        if dns.cloudflare.enabled || dns.unifi.enabled {
+            self.use_external_dns_crds = false;
+        }
         self.dns = dns;
+        self
+    }
+
+    /// Fallback shared `LoadBalancer` IP for servers without an explicit `load_balancer_internal_ip`.
+    #[must_use]
+    pub fn with_shared_lb_ip(mut self, ip: Option<String>) -> Self {
+        self.shared_load_balancer_ip = ip.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    /// Enable or disable writing `externaldns.k8s.io/v1alpha1` `DNSEndpoint` objects.
+    #[must_use]
+    pub fn with_external_dns_crds(mut self, enabled: bool) -> Self {
+        self.use_external_dns_crds = enabled;
         self
     }
 
@@ -282,22 +303,39 @@ pub fn build_pvc(server: &Server, template: &GameTemplate) -> PersistentVolumeCl
 }
 
 pub fn build_services(server: &Server, template: &GameTemplate) -> Vec<Service> {
+    build_services_with_lb(server, template, None)
+}
+
+pub fn build_services_with_lb(
+    server: &Server,
+    template: &GameTemplate,
+    fallback_lb_ip: Option<&str>,
+) -> Vec<Service> {
     let base_name = K8sPodDriver::resource_name(server);
     let selector = K8sPodDriver::selector_labels(server);
     let labels = K8sPodDriver::base_labels(server);
 
-    let ports_source: Vec<(String, i32, PortProtocol, PortExposure)> = if server.ports.is_empty() {
+    let ports_source: Vec<(String, i32, i32, PortProtocol, PortExposure)> = if server.ports.is_empty()
+    {
         template
             .spec
             .ports
             .iter()
-            .map(|p| (p.name.clone(), p.port, p.protocol, p.exposure))
+            .map(|p| (p.name.clone(), p.port, p.port, p.protocol, p.exposure))
             .collect()
     } else {
         server
             .ports
             .iter()
-            .map(|p| (p.name.clone(), p.port, p.protocol, p.exposure))
+            .map(|p| {
+                (
+                    p.name.clone(),
+                    p.effective_external_port(),
+                    p.port,
+                    p.protocol,
+                    p.exposure,
+                )
+            })
             .collect()
     };
 
@@ -306,11 +344,11 @@ pub fn build_services(server: &Server, template: &GameTemplate) -> Vec<Service> 
     let mut nodeport_ports = Vec::new();
     let mut internal_ports = Vec::new();
 
-    for (name, port, proto, exposure) in ports_source {
+    for (name, ext_port, target_port, proto, exposure) in ports_source {
         let sp = ServicePort {
             name: Some(name),
-            port,
-            target_port: Some(IntOrString::Int(port)),
+            port: ext_port,
+            target_port: Some(IntOrString::Int(target_port)),
             protocol: Some(proto.as_k8s_str().to_string()),
             ..Default::default()
         };
@@ -325,32 +363,60 @@ pub fn build_services(server: &Server, template: &GameTemplate) -> Vec<Service> 
         }
     }
 
-    let mut services = Vec::new();
+    let lb_ip = server
+        .load_balancer_internal_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_lb_ip.map(str::trim).filter(|s| !s.is_empty()));
     let mixed_lb = !lb_tcp_ports.is_empty() && !lb_udp_ports.is_empty();
-    if mixed_lb {
+    let sharing_key = server
+        .load_balancer_sharing_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || {
+                if lb_ip.is_some() {
+                    "halcyon-games".to_string()
+                } else {
+                    base_name.clone()
+                }
+            },
+            ToString::to_string,
+        );
+    let lb_annotations = if mixed_lb || lb_ip.is_some() {
         let mut annotations = BTreeMap::new();
-        annotations.insert(
-            "io.cilium/lb-ipam-sharing-key".to_string(),
-            base_name.clone(),
-        );
-        annotations.insert(
-            "metallb.universe.tf/allow-shared-ip".to_string(),
-            base_name.clone(),
-        );
+        annotations.insert("io.cilium/lb-ipam-sharing-key".to_string(), sharing_key.clone());
+        annotations.insert("metallb.universe.tf/allow-shared-ip".to_string(), sharing_key);
+        if let Some(ip) = lb_ip {
+            annotations.insert("lbipam.cilium.io/ips".to_string(), ip.to_string());
+        }
+        Some(annotations)
+    } else {
+        None
+    };
+    let lb_traffic_policy = if lb_ip.is_some() {
+        "Cluster".to_string()
+    } else {
+        "Local".to_string()
+    };
 
+    let mut services = Vec::new();
+    if mixed_lb {
         services.push(Service {
             metadata: ObjectMeta {
                 name: Some(format!("{base_name}-lb-tcp")),
                 namespace: Some(server.k8s_namespace.clone()),
                 labels: Some(labels.clone()),
-                annotations: Some(annotations.clone()),
+                annotations: lb_annotations.clone(),
                 ..Default::default()
             },
             spec: Some(ServiceSpec {
                 type_: Some("LoadBalancer".to_string()),
                 selector: Some(selector.clone()),
                 ports: Some(lb_tcp_ports),
-                external_traffic_policy: Some("Local".to_string()),
+                external_traffic_policy: Some(lb_traffic_policy.clone()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -360,14 +426,14 @@ pub fn build_services(server: &Server, template: &GameTemplate) -> Vec<Service> 
                 name: Some(format!("{base_name}-lb-udp")),
                 namespace: Some(server.k8s_namespace.clone()),
                 labels: Some(labels.clone()),
-                annotations: Some(annotations),
+                annotations: lb_annotations,
                 ..Default::default()
             },
             spec: Some(ServiceSpec {
                 type_: Some("LoadBalancer".to_string()),
                 selector: Some(selector.clone()),
                 ports: Some(lb_udp_ports),
-                external_traffic_policy: Some("Local".to_string()),
+                external_traffic_policy: Some(lb_traffic_policy),
                 ..Default::default()
             }),
             ..Default::default()
@@ -383,13 +449,14 @@ pub fn build_services(server: &Server, template: &GameTemplate) -> Vec<Service> 
                 name: Some(format!("{base_name}-lb")),
                 namespace: Some(server.k8s_namespace.clone()),
                 labels: Some(labels.clone()),
+                annotations: lb_annotations,
                 ..Default::default()
             },
             spec: Some(ServiceSpec {
                 type_: Some("LoadBalancer".to_string()),
                 selector: Some(selector.clone()),
                 ports: Some(ports),
-                external_traffic_policy: Some("Local".to_string()),
+                external_traffic_policy: Some(lb_traffic_policy),
                 ..Default::default()
             }),
             ..Default::default()
@@ -921,25 +988,31 @@ impl WorkloadDriver for K8sPodDriver {
         }
 
         let svcs: Api<Service> = Api::namespaced(client.clone(), &ns);
-        let mut desired_services = build_services(server, template);
-        let internal_name = halcyon_core::dns::plan(server, &self.dns)
-            .filter(|p| p.problem.is_none() && self.dns.internal)
-            .map(|p| p.hostname);
-        if let Some(hostname) = internal_name
-            && let Some(svc) = desired_services.iter_mut().find(|s| {
-                s.spec.as_ref().and_then(|sp| sp.type_.as_deref()) == Some("LoadBalancer")
-            })
-        {
-            let ann = svc.metadata.annotations.get_or_insert_with(BTreeMap::new);
-            ann.insert(
-                "external-dns.alpha.kubernetes.io/hostname".to_string(),
-                hostname,
-            );
-            ann.insert(
-                "external-dns.alpha.kubernetes.io/ttl".to_string(),
-                self.dns.ttl.to_string(),
-            );
-            ann.insert(DNS_SCOPE_ANNOTATION.to_string(), "internal".to_string());
+        let mut desired_services = build_services_with_lb(
+            server,
+            template,
+            self.shared_load_balancer_ip.as_deref(),
+        );
+        if self.use_external_dns_crds {
+            let internal_name = halcyon_core::dns::plan(server, &self.dns)
+                .filter(|p| p.problem.is_none() && self.dns.internal)
+                .map(|p| p.hostname);
+            if let Some(hostname) = internal_name
+                && let Some(svc) = desired_services.iter_mut().find(|s| {
+                    s.spec.as_ref().and_then(|sp| sp.type_.as_deref()) == Some("LoadBalancer")
+                })
+            {
+                let ann = svc.metadata.annotations.get_or_insert_with(BTreeMap::new);
+                ann.insert(
+                    "external-dns.alpha.kubernetes.io/hostname".to_string(),
+                    hostname,
+                );
+                ann.insert(
+                    "external-dns.alpha.kubernetes.io/ttl".to_string(),
+                    self.dns.ttl.to_string(),
+                );
+                ann.insert(DNS_SCOPE_ANNOTATION.to_string(), "internal".to_string());
+            }
         }
         let mut desired_names = Vec::with_capacity(desired_services.len());
         for svc in desired_services {
@@ -966,7 +1039,9 @@ impl WorkloadDriver for K8sPodDriver {
         let stss: Api<StatefulSet> = Api::namespaced(client, &ns);
         stss.patch(&sts_name, &apply, &Patch::Apply(&sts)).await?;
 
-        if let Ok(client) = self.try_client().await {
+        if self.use_external_dns_crds
+            && let Ok(client) = self.try_client().await
+        {
             self.sync_dns(&client, server).await;
         }
 
@@ -1214,6 +1289,8 @@ impl WorkloadDriver for K8sPodDriver {
                 client: RwLock::new(Some(client)),
                 default_namespace: self.default_namespace.clone(),
                 dns: self.dns.clone(),
+                shared_load_balancer_ip: self.shared_load_balancer_ip.clone(),
+                use_external_dns_crds: self.use_external_dns_crds,
             };
             let bg_server = server.clone();
             let bg_template = template.clone();
@@ -2309,7 +2386,8 @@ esac
         let pvc = serde_yaml_ng::to_string(&build_pvc(server, template))
             .map_err(|e| RuntimeError::InvalidState(e.to_string()))?;
         let mut docs = vec![pvc];
-        for svc in build_services(server, template) {
+        for svc in build_services_with_lb(server, template, self.shared_load_balancer_ip.as_deref())
+        {
             let s = serde_yaml_ng::to_string(&svc)
                 .map_err(|e| RuntimeError::InvalidState(e.to_string()))?;
             docs.push(s);
@@ -2609,6 +2687,8 @@ mod tests {
                     exposure: PortExposure::LoadBalancer,
                     external_ip: None,
                     external_port: None,
+                    load_balancer_id: None,
+                    allocated_port: None,
                 },
                 ServerPort {
                     id: Uuid::new_v4(),
@@ -2619,12 +2699,21 @@ mod tests {
                     exposure: PortExposure::LoadBalancer,
                     external_ip: None,
                     external_port: None,
+                    load_balancer_id: None,
+                    allocated_port: None,
                 },
             ],
             dns_name: None,
             dns_public: false,
             dns_srv_service: None,
             dns_srv_port: None,
+            load_balancer_id: None,
+            load_balancer_name: None,
+            load_balancer_internal_ip: None,
+            load_balancer_sharing_key: None,
+            dns_domain_id: None,
+            dns_fqdn: None,
+            quota_exempt: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -2876,5 +2965,43 @@ mod tests {
         assert_eq!(ports.len(), 2);
         assert_eq!(ports[0].external_port, Some(25565));
         assert_eq!(ports[1].external_port, Some(30123));
+    }
+
+    #[test]
+    fn shared_multi_lb_pins_ip_sharing_key_and_allocated_port() {
+        let (mut srv_a, tpl) = test_server(SchedulingMode::Preferred, None);
+        srv_a.load_balancer_internal_ip = Some("10.10.14.201".to_string());
+        srv_a.load_balancer_sharing_key = Some("halcyon-lb-primary".to_string());
+        srv_a.ports[0].allocated_port = Some(25510);
+        srv_a.ports[1].allocated_port = Some(25510);
+
+        let (mut srv_b, _) = test_server(SchedulingMode::Preferred, None);
+        srv_b.load_balancer_internal_ip = Some("10.10.14.202".to_string());
+        srv_b.load_balancer_sharing_key = Some("halcyon-lb-vps".to_string());
+        srv_b.ports[0].allocated_port = Some(25510);
+        srv_b.ports[1].allocated_port = Some(25510);
+
+        let svcs_a = build_services(&srv_a, &tpl);
+        let svcs_b = build_services(&srv_b, &tpl);
+
+        let ann_a = svcs_a[0].metadata.annotations.as_ref().unwrap();
+        assert_eq!(ann_a["lbipam.cilium.io/ips"], "10.10.14.201");
+        assert_eq!(ann_a["io.cilium/lb-ipam-sharing-key"], "halcyon-lb-primary");
+        assert_eq!(
+            svcs_a[0].spec.as_ref().unwrap().ports.as_ref().unwrap()[0].port,
+            25510
+        );
+        assert_eq!(
+            svcs_a[0].spec.as_ref().unwrap().ports.as_ref().unwrap()[0].target_port,
+            Some(IntOrString::Int(7777))
+        );
+        assert_eq!(
+            svcs_a[0].spec.as_ref().unwrap().external_traffic_policy.as_deref(),
+            Some("Cluster")
+        );
+
+        let ann_b = svcs_b[0].metadata.annotations.as_ref().unwrap();
+        assert_eq!(ann_b["lbipam.cilium.io/ips"], "10.10.14.202");
+        assert_eq!(ann_b["io.cilium/lb-ipam-sharing-key"], "halcyon-lb-vps");
     }
 }

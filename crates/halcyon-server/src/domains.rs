@@ -1,0 +1,610 @@
+use std::collections::HashMap;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
+use halcyon_core::dns::{is_valid_subdomain, is_valid_zone};
+use halcyon_core::{Actor, Config, OwnerType};
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::actor::CurrentUser;
+use crate::audit::record_audit;
+use crate::error::AppError;
+use crate::state::AppState;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsDomainPermission {
+    pub id: Uuid,
+    pub domain_id: Uuid,
+    pub principal_type: OwnerType,
+    pub principal_id: Uuid,
+    pub principal_name: String,
+    pub allow_apex: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct DnsDomain {
+    pub id: Uuid,
+    pub zone: String,
+    pub cloudflare_zone_id: Option<String>,
+    pub is_default: bool,
+    pub allow_apex: bool,
+    pub allow_all_users: bool,
+    pub public_enabled: bool,
+    pub internal_enabled: bool,
+    /// Computed for the signed-in caller.
+    pub can_use_apex: bool,
+    pub permissions: Vec<DnsDomainPermission>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct CreateDomainRequest {
+    pub zone: String,
+    pub cloudflare_zone_id: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub allow_apex: bool,
+    #[serde(default)]
+    pub allow_all_users: bool,
+    #[serde(default = "default_true")]
+    pub public_enabled: bool,
+    #[serde(default = "default_true")]
+    pub internal_enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDomainRequest {
+    pub cloudflare_zone_id: Option<String>,
+    pub is_default: Option<bool>,
+    pub allow_apex: Option<bool>,
+    pub allow_all_users: Option<bool>,
+    pub public_enabled: Option<bool>,
+    pub internal_enabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertDomainPermissionRequest {
+    pub principal_type: OwnerType,
+    pub principal_id: Uuid,
+    #[serde(default)]
+    pub allow_apex: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Seeds `dns.zone` from config on first boot when `dns_domains` is empty.
+pub async fn seed_default_domain(db: &PgPool, cfg: &Config) -> Result<(), sqlx::Error> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dns_domains")
+        .fetch_one(db)
+        .await?;
+    if count > 0 {
+        return Ok(());
+    }
+    let zone = cfg.dns.zone.trim().trim_end_matches('.').to_ascii_lowercase();
+    if is_valid_zone(&zone) {
+        sqlx::query(
+            r"
+            INSERT INTO dns_domains (zone, is_default, allow_apex, allow_all_users, public_enabled, internal_enabled)
+            VALUES ($1, TRUE, FALSE, TRUE, $2, $3)
+            ON CONFLICT (zone) DO NOTHING
+            ",
+        )
+        .bind(&zone)
+        .bind(cfg.dns.public.enabled || cfg.dns.cloudflare.enabled)
+        .bind(cfg.dns.internal || cfg.dns.unifi.enabled)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn load_all_domains(db: &PgPool, actor: Option<&Actor>) -> Result<Vec<DnsDomain>, AppError> {
+    let rows = sqlx::query("SELECT * FROM dns_domains ORDER BY is_default DESC, zone ASC")
+        .fetch_all(db)
+        .await?;
+
+    let perm_rows = sqlx::query(
+        r"
+        SELECT p.id, p.domain_id, p.principal_type, p.principal_id, p.allow_apex,
+               COALESCE(u.username, g.authentik_group_name, p.principal_id::text) AS principal_name
+        FROM dns_domain_permissions p
+        LEFT JOIN users u ON p.principal_type = 'user' AND u.id = p.principal_id
+        LEFT JOIN groups g ON p.principal_type = 'group' AND g.id = p.principal_id
+        ORDER BY p.principal_type, principal_name
+        ",
+    )
+    .fetch_all(db)
+    .await?;
+
+    let mut perms_map: HashMap<Uuid, Vec<DnsDomainPermission>> = HashMap::new();
+    for pr in perm_rows {
+        let ptype_str: String = pr.get("principal_type");
+        let Some(principal_type) = OwnerType::parse(&ptype_str) else {
+            continue;
+        };
+        let domain_id: Uuid = pr.get("domain_id");
+        perms_map.entry(domain_id).or_default().push(DnsDomainPermission {
+            id: pr.get("id"),
+            domain_id,
+            principal_type,
+            principal_id: pr.get("principal_id"),
+            principal_name: pr.get("principal_name"),
+            allow_apex: pr.get("allow_apex"),
+        });
+    }
+
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let id: Uuid = r.get("id");
+            let allow_apex: bool = r.get("allow_apex");
+            let allow_all_users: bool = r.get("allow_all_users");
+            let perms = perms_map.remove(&id).unwrap_or_default();
+            let can_use_apex = allow_apex
+                && actor.is_some_and(|a| {
+                    a.is_admin()
+                        || allow_all_users
+                        || perms.iter().any(|p| {
+                            p.allow_apex
+                                && match p.principal_type {
+                                    OwnerType::User => p.principal_id == a.user_id,
+                                    OwnerType::Group => a.group_ids.contains(&p.principal_id),
+                                }
+                        })
+                });
+            DnsDomain {
+                id,
+                zone: r.get("zone"),
+                cloudflare_zone_id: r.get("cloudflare_zone_id"),
+                is_default: r.get("is_default"),
+                allow_apex,
+                allow_all_users,
+                public_enabled: r.get("public_enabled"),
+                internal_enabled: r.get("internal_enabled"),
+                can_use_apex,
+                permissions: perms,
+                created_at: r.get("created_at"),
+                updated_at: r.get("updated_at"),
+            }
+        })
+        .collect())
+}
+
+pub async fn allowed_domains_for_actor(
+    db: &PgPool,
+    actor: &Actor,
+) -> Result<Vec<DnsDomain>, AppError> {
+    let all = load_all_domains(db, Some(actor)).await?;
+    if actor.is_admin() {
+        return Ok(all);
+    }
+    Ok(all
+        .into_iter()
+        .filter(|d| {
+            d.allow_all_users
+                || d.permissions.iter().any(|p| match p.principal_type {
+                    OwnerType::User => p.principal_id == actor.user_id,
+                    OwnerType::Group => actor.group_ids.contains(&p.principal_id),
+                })
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedDnsSelection {
+    pub domain: Option<DnsDomain>,
+    pub dns_name: Option<String>,
+    pub dns_fqdn: Option<String>,
+}
+
+/// Validates and resolves a domain + subdomain pair (or legacy `dns_name`) into an exact FQDN.
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_dns_selection(
+    db: &PgPool,
+    actor: &Actor,
+    requested_domain_id: Option<Uuid>,
+    requested_subdomain: Option<&str>,
+    legacy_dns_name: Option<&str>,
+    server_slug_or_name: &str,
+    default_on_create: bool,
+    except_server_id: Option<Uuid>,
+    legacy_zone: &str,
+) -> Result<ResolvedDnsSelection, AppError> {
+    let all = load_all_domains(db, Some(actor)).await?;
+    let permitted = allowed_domains_for_actor(db, actor).await?;
+
+    // Determine target domain if a domain_id was passed or we want the default domain.
+    let target_domain: Option<DnsDomain> = if let Some(did) = requested_domain_id {
+        let found = all
+            .iter()
+            .find(|d| d.id == did)
+            .cloned()
+            .ok_or_else(|| AppError::BadRequestField("dnsDomainId", "selected domain does not exist".to_string()))?;
+        if !actor.is_admin() && !permitted.iter().any(|p| p.id == did) {
+            return Err(AppError::Forbidden(format!(
+                "you do not have permission to use domain '{}'",
+                found.zone
+            )));
+        }
+        Some(found)
+    } else if requested_subdomain.is_some() || legacy_dns_name.is_some() || default_on_create {
+        permitted
+            .iter()
+            .find(|d| d.is_default)
+            .cloned()
+            .or_else(|| permitted.first().cloned())
+    } else {
+        None
+    };
+
+    // Subdomain string when caller provided an explicit field, or auto-default on create.
+    let raw_sub = requested_subdomain.or(legacy_dns_name);
+    let clean_sub: Option<String> = match (raw_sub, &target_domain, default_on_create) {
+        (Some(raw), Some(_), _) => Some(raw.trim().trim_end_matches('.').to_ascii_lowercase()),
+        (None, Some(_), true) => Some(halcyon_core::slugify(server_slug_or_name)),
+        (Some(raw), None, _) => {
+            let trimmed = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }
+        _ => None,
+    };
+
+    let Some(sub) = clean_sub else {
+        return Ok(ResolvedDnsSelection {
+            domain: None,
+            dns_name: None,
+            dns_fqdn: None,
+        });
+    };
+
+    if let Some(domain) = target_domain {
+        if sub.is_empty() {
+            if !domain.allow_apex {
+                return Err(AppError::BadRequestField(
+                    "dnsName",
+                    format!("root domain '{}' cannot be used without a subdomain", domain.zone),
+                ));
+            }
+            if !domain.can_use_apex {
+                return Err(AppError::Forbidden(format!(
+                    "you do not have permission to assign the root domain '{}'",
+                    domain.zone
+                )));
+            }
+        } else if !is_valid_subdomain(&sub) {
+            return Err(AppError::BadRequestField(
+                "dnsName",
+                "subdomain may only use a-z, 0-9, hyphens, and dots".to_string(),
+            ));
+        }
+
+        let fqdn = if sub.is_empty() {
+            domain.zone.clone()
+        } else {
+            format!("{sub}.{}", domain.zone)
+        };
+        let taken: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM servers WHERE dns_fqdn = $1 AND ($2::uuid IS NULL OR id <> $2)",
+        )
+        .bind(&fqdn)
+        .bind(except_server_id)
+        .fetch_optional(db)
+        .await?;
+        if taken.is_some() {
+            return Err(AppError::ConflictField(
+                "dnsName",
+                format!("{fqdn} is already used by another server"),
+            ));
+        }
+
+        return Ok(ResolvedDnsSelection {
+            domain: Some(domain),
+            dns_name: Some(sub),
+            dns_fqdn: Some(fqdn),
+        });
+    }
+
+    // Fallback to legacy single zone from halcyon.yaml when no dns_domains row exists.
+    if !halcyon_core::dns::is_valid_label(&sub) {
+        return Err(AppError::BadRequestField(
+            "dnsName",
+            "dnsName may only use a-z, 0-9 and dashes".to_string(),
+        ));
+    }
+    let clean_legacy_zone = legacy_zone.trim().trim_end_matches('.').to_ascii_lowercase();
+    let fqdn = if clean_legacy_zone.is_empty() {
+        sub.clone()
+    } else {
+        format!("{sub}.{clean_legacy_zone}")
+    };
+    let taken: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM servers WHERE (dns_fqdn = $1 OR dns_name = $2) AND ($3::uuid IS NULL OR id <> $3)",
+    )
+    .bind(&fqdn)
+    .bind(&sub)
+    .bind(except_server_id)
+    .fetch_optional(db)
+    .await?;
+    if taken.is_some() {
+        return Err(AppError::ConflictField(
+            "dnsName",
+            format!("{fqdn} is already used by another server"),
+        ));
+    }
+
+    Ok(ResolvedDnsSelection {
+        domain: None,
+        dns_name: Some(sub),
+        dns_fqdn: Some(fqdn),
+    })
+}
+
+pub async fn admin_list_domains(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<DnsDomain>>, AppError> {
+    if !principal.is_admin() {
+        return Err(AppError::Forbidden("admin access required".to_string()));
+    }
+    Ok(Json(load_all_domains(&state.db, Some(&principal)).await?))
+}
+
+pub async fn admin_create_domain(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Json(req): Json<CreateDomainRequest>,
+) -> Result<(StatusCode, Json<DnsDomain>), AppError> {
+    if !principal.is_admin() {
+        return Err(AppError::Forbidden("admin access required".to_string()));
+    }
+    let zone = req.zone.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !is_valid_zone(&zone) {
+        return Err(AppError::BadRequestField(
+            "zone",
+            "zone must be a valid domain like halcyon.andefy.com or lostattack.com".to_string(),
+        ));
+    }
+
+    let mut cf_zone_id = req
+        .cloudflare_zone_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if cf_zone_id.is_none() && state.dns_sync.cloudflare_configured() {
+        cf_zone_id = state
+            .dns_sync
+            .resolve_cloudflare_zone_id(&zone)
+            .await
+            .unwrap_or(None);
+    }
+
+    let mut tx = state.db.begin().await?;
+    if req.is_default {
+        sqlx::query("UPDATE dns_domains SET is_default = FALSE")
+            .execute(&mut *tx)
+            .await?;
+    }
+    let id: Uuid = sqlx::query_scalar(
+        r"
+        INSERT INTO dns_domains (
+            zone, cloudflare_zone_id, is_default, allow_apex, allow_all_users, public_enabled, internal_enabled
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id
+        ",
+    )
+    .bind(&zone)
+    .bind(&cf_zone_id)
+    .bind(req.is_default)
+    .bind(req.allow_apex)
+    .bind(req.allow_all_users)
+    .bind(req.public_enabled)
+    .bind(req.internal_enabled)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "domain.create",
+        "dns_domain",
+        Some(&id.to_string()),
+        serde_json::json!({ "zone": zone }),
+    )
+    .await;
+
+    let created = load_all_domains(&state.db, Some(&principal))
+        .await?
+        .into_iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| AppError::NotFound("domain not found".to_string()))?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+pub async fn admin_update_domain(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateDomainRequest>,
+) -> Result<Json<DnsDomain>, AppError> {
+    if !principal.is_admin() {
+        return Err(AppError::Forbidden("admin access required".to_string()));
+    }
+    let existing = load_all_domains(&state.db, Some(&principal))
+        .await?
+        .into_iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| AppError::NotFound("domain not found".to_string()))?;
+
+    let is_default = req.is_default.unwrap_or(existing.is_default);
+    let mut tx = state.db.begin().await?;
+    if is_default {
+        sqlx::query("UPDATE dns_domains SET is_default = FALSE WHERE id <> $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(
+        r"
+        UPDATE dns_domains
+        SET cloudflare_zone_id = COALESCE($2, cloudflare_zone_id),
+            is_default = $3,
+            allow_apex = $4,
+            allow_all_users = $5,
+            public_enabled = $6,
+            internal_enabled = $7,
+            updated_at = NOW()
+        WHERE id = $1
+        ",
+    )
+    .bind(id)
+    .bind(
+        req.cloudflare_zone_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    )
+    .bind(is_default)
+    .bind(req.allow_apex.unwrap_or(existing.allow_apex))
+    .bind(req.allow_all_users.unwrap_or(existing.allow_all_users))
+    .bind(req.public_enabled.unwrap_or(existing.public_enabled))
+    .bind(req.internal_enabled.unwrap_or(existing.internal_enabled))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let updated = load_all_domains(&state.db, Some(&principal))
+        .await?
+        .into_iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| AppError::NotFound("domain not found".to_string()))?;
+    Ok(Json(updated))
+}
+
+pub async fn admin_delete_domain(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !principal.is_admin() {
+        return Err(AppError::Forbidden("admin access required".to_string()));
+    }
+    let in_use: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM servers WHERE dns_domain_id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    if in_use > 0 {
+        return Err(AppError::Conflict(format!(
+            "cannot delete domain while {in_use} server(s) still use it"
+        )));
+    }
+    let res = sqlx::query("DELETE FROM dns_domains WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("domain not found".to_string()));
+    }
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+pub async fn admin_sync_cloudflare_domains(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<DnsDomain>>, AppError> {
+    if !principal.is_admin() {
+        return Err(AppError::Forbidden("admin access required".to_string()));
+    }
+    let zones = state
+        .dns_sync
+        .list_cloudflare_zones()
+        .await
+        .map_err(AppError::BadRequest)?;
+    for z in zones {
+        let zone_name = z.name.trim().trim_end_matches('.').to_ascii_lowercase();
+        if !is_valid_zone(&zone_name) {
+            continue;
+        }
+        sqlx::query(
+            r"
+            INSERT INTO dns_domains (zone, cloudflare_zone_id, allow_apex, allow_all_users, public_enabled, internal_enabled)
+            VALUES ($1, $2, TRUE, FALSE, TRUE, TRUE)
+            ON CONFLICT (zone) DO UPDATE
+            SET cloudflare_zone_id = EXCLUDED.cloudflare_zone_id, updated_at = NOW()
+            ",
+        )
+        .bind(&zone_name)
+        .bind(&z.id)
+        .execute(&state.db)
+        .await?;
+    }
+    Ok(Json(load_all_domains(&state.db, Some(&principal)).await?))
+}
+
+pub async fn admin_upsert_domain_permission(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpsertDomainPermissionRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !principal.is_admin() {
+        return Err(AppError::Forbidden("admin access required".to_string()));
+    }
+    let pid: Uuid = sqlx::query_scalar(
+        r"
+        INSERT INTO dns_domain_permissions (domain_id, principal_type, principal_id, allow_apex)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (domain_id, principal_type, principal_id) DO UPDATE
+        SET allow_apex = EXCLUDED.allow_apex
+        RETURNING id
+        ",
+    )
+    .bind(id)
+    .bind(req.principal_type.as_str())
+    .bind(req.principal_id)
+    .bind(req.allow_apex)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok(Json(serde_json::json!({ "id": pid, "saved": true })))
+}
+
+pub async fn admin_delete_domain_permission(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path((id, perm_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !principal.is_admin() {
+        return Err(AppError::Forbidden("admin access required".to_string()));
+    }
+    let res = sqlx::query("DELETE FROM dns_domain_permissions WHERE id = $1 AND domain_id = $2")
+        .bind(perm_id)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("domain permission not found".to_string()));
+    }
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}

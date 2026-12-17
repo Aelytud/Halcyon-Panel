@@ -85,6 +85,45 @@ pub fn openapi_document(public_url: Option<&str>) -> Value {
             "/api/v1/access": {
                 "get": { "tags": ["Access"], "operationId": "getAccess", "summary": "Get resolved Halcyon actor, roles, and permissions", "responses": { "200": { "description": "Access profile" } } }
             },
+            "/api/v1/quotas/me": {
+                "get": { "tags": ["Quotas"], "operationId": "getMyQuotas", "summary": "Get effective user and group resource quotas and live usage", "responses": { "200": { "description": "Quota summary" } } }
+            },
+            "/api/v1/load-balancers": {
+                "get": { "tags": ["Networking"], "operationId": "listLoadBalancers", "summary": "List LoadBalancer endpoints the caller may assign to servers", "responses": { "200": { "description": "Allowed LoadBalancers" } } }
+            },
+            "/api/v1/dns": {
+                "get": { "tags": ["DNS"], "operationId": "getDnsInfo", "summary": "List connected domains, default domain, and port range settings", "responses": { "200": { "description": "DNS capabilities and domains" } } }
+            },
+            "/api/v1/dns/check": {
+                "get": { "tags": ["DNS"], "operationId": "checkDnsName", "summary": "Validate subdomain/apex availability on a domain", "responses": { "200": { "description": "Availability check" } } }
+            },
+            "/api/v1/admin/networking": {
+                "get": { "tags": ["Admin"], "operationId": "getAdminNetworking", "summary": "Read global networking defaults", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Networking settings" } } },
+                "put": { "tags": ["Admin"], "operationId": "updateAdminNetworking", "summary": "Update global port range and IP hiding settings", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Updated networking settings" } } }
+            },
+            "/api/v1/admin/load-balancers": {
+                "get": { "tags": ["Admin"], "operationId": "listAdminLoadBalancers", "summary": "List all configured LoadBalancers", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "LoadBalancers" } } },
+                "post": { "tags": ["Admin"], "operationId": "createAdminLoadBalancer", "summary": "Create a new shared LoadBalancer endpoint", "x-required-permissions": ["admin.cluster"], "responses": { "201": { "description": "Created LoadBalancer" } } }
+            },
+            "/api/v1/admin/load-balancers/{id}": {
+                "patch": { "tags": ["Admin"], "operationId": "updateAdminLoadBalancer", "summary": "Update a LoadBalancer endpoint", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Updated LoadBalancer" } } },
+                "delete": { "tags": ["Admin"], "operationId": "deleteAdminLoadBalancer", "summary": "Delete an unused LoadBalancer endpoint", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Deleted" } } }
+            },
+            "/api/v1/admin/domains": {
+                "get": { "tags": ["Admin"], "operationId": "listAdminDomains", "summary": "List connected DNS domains", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Domains" } } },
+                "post": { "tags": ["Admin"], "operationId": "createAdminDomain", "summary": "Add a connected DNS domain", "x-required-permissions": ["admin.cluster"], "responses": { "201": { "description": "Created domain" } } }
+            },
+            "/api/v1/admin/domains/sync-cloudflare": {
+                "post": { "tags": ["Admin"], "operationId": "syncCloudflareDomains", "summary": "Discover active Cloudflare zones into Halcyon", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Updated domain list" } } }
+            },
+            "/api/v1/admin/domains/{id}": {
+                "patch": { "tags": ["Admin"], "operationId": "updateAdminDomain", "summary": "Update domain settings and default flags", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Updated domain" } } },
+                "delete": { "tags": ["Admin"], "operationId": "deleteAdminDomain", "summary": "Delete an unused domain", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Deleted" } } }
+            },
+            "/api/v1/admin/quotas": {
+                "get": { "tags": ["Admin"], "operationId": "listAdminQuotas", "summary": "List user and group resource quotas and live usage", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Quotas" } } },
+                "put": { "tags": ["Admin"], "operationId": "upsertAdminQuota", "summary": "Set CPU, memory, storage, and server count quotas", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Saved quota" } } }
+            },
             "/api/v1/tokens": {
                 "get": { "tags": ["Tokens"], "operationId": "listTokens", "summary": "List personal API tokens", "x-required-permissions": ["tokens.manage"], "responses": { "200": { "description": "Token list" } } },
                 "post": {

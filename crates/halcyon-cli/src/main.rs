@@ -101,6 +101,12 @@ async fn serve(source: Source) -> anyhow::Result<()> {
     if let Some(dir) = &cfg.templates.dir {
         seed_templates(&db, dir).await;
     }
+    if let Err(err) = halcyon_server::networking::seed_default_load_balancers(&db, &cfg).await {
+        tracing::warn!(error = %err, "failed to seed default load balancers");
+    }
+    if let Err(err) = halcyon_server::domains::seed_default_domain(&db, &cfg).await {
+        tracing::warn!(error = %err, "failed to seed default DNS domain");
+    }
 
     let rbac_store = Arc::new(PostgresRbacStore::new(db.clone()));
     let rbac = build_rbac_service(rbac_store, &cfg);
@@ -110,7 +116,9 @@ async fn serve(source: Source) -> anyhow::Result<()> {
 
     let mut drivers = DriverRegistry::new();
     drivers.register(Arc::new(
-        K8sPodDriver::new(cfg.kubernetes.namespace.clone()).with_dns(cfg.dns.clone()),
+        K8sPodDriver::new(cfg.kubernetes.namespace.clone())
+            .with_dns(cfg.dns.clone())
+            .with_shared_lb_ip(cfg.networking.shared_load_balancer_ip.clone()),
     ));
     drivers.register(Arc::new(KubeVirtDriver::new()));
     drivers.register(Arc::new(ProxmoxDriver::new()));

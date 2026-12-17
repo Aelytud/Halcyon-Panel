@@ -192,6 +192,92 @@ pub struct ServerPort {
     pub exposure: PortExposure,
     pub external_ip: Option<String>,
     pub external_port: Option<i32>,
+    #[serde(default)]
+    pub load_balancer_id: Option<Uuid>,
+    #[serde(default)]
+    pub allocated_port: Option<i32>,
+}
+
+impl ServerPort {
+    /// Permanent public/Service port players connect to (falling back to container port).
+    pub fn effective_external_port(&self) -> i32 {
+        self.allocated_port.or(self.external_port).unwrap_or(self.port)
+    }
+}
+
+/// Role presets for sharing a server with a user or group without building permission lists by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerRole {
+    Viewer,
+    Operator,
+    CoOwner,
+    #[default]
+    Custom,
+}
+
+impl ServerRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Operator => "operator",
+            Self::CoOwner => "co_owner",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "viewer" => Some(Self::Viewer),
+            "operator" | "admin" => Some(Self::Operator),
+            "co_owner" | "coowner" | "superuser" | "owner" => Some(Self::CoOwner),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+
+    /// Concrete permissions expanded for built-in role presets.
+    pub fn permissions(self) -> &'static [&'static str] {
+        match self {
+            Self::Viewer => &[
+                "server.view",
+                "server.console.read",
+                "server.files.read",
+            ],
+            Self::Operator => &[
+                "server.view",
+                "server.power",
+                "server.console.read",
+                "server.console.write",
+                "server.files.read",
+                "server.files.write",
+                "server.backups.manage",
+                "server.schedules.manage",
+                "server.config.edit",
+                "server.mods.manage",
+                "vm.vnc",
+                "vm.snapshot",
+            ],
+            Self::CoOwner => &[
+                "server.view",
+                "server.power",
+                "server.delete",
+                "server.console.read",
+                "server.console.write",
+                "server.files.read",
+                "server.files.write",
+                "server.backups.manage",
+                "server.schedules.manage",
+                "server.config.edit",
+                "server.mods.manage",
+                "server.access.manage",
+                "vm.vnc",
+                "vm.snapshot",
+                "tokens.manage",
+            ],
+            Self::Custom => &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +319,22 @@ pub struct Server {
     /// Port (by name) the SRV record points at.
     #[serde(default)]
     pub dns_srv_port: Option<String>,
+    /// Selected `LoadBalancer` endpoint ID when using multi-LB pools.
+    #[serde(default)]
+    pub load_balancer_id: Option<Uuid>,
+    #[serde(default)]
+    pub load_balancer_name: Option<String>,
+    /// Internal IP + sharing key passed to the Kubernetes driver (never serialized into player responses when internal IPs are hidden).
+    #[serde(default, skip_serializing)]
+    pub load_balancer_internal_ip: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub load_balancer_sharing_key: Option<String>,
+    #[serde(default)]
+    pub dns_domain_id: Option<Uuid>,
+    #[serde(default)]
+    pub dns_fqdn: Option<String>,
+    #[serde(default)]
+    pub quota_exempt: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

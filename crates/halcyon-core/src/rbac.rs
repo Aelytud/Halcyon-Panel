@@ -24,6 +24,7 @@ pub const ALL_PERMISSIONS: &[&str] = &[
     "server.schedules.manage",
     "server.config.edit",
     "server.mods.manage",
+    "server.access.manage",
     "vm.vnc",
     "vm.snapshot",
     "node.select",
@@ -122,6 +123,13 @@ pub const PERMISSIONS: &[PermissionDef] = &[
         access: AccessLevel::Write,
     },
     PermissionDef {
+        key: "server.access.manage",
+        domain: "Configuration & Ops",
+        label: "Manage server access",
+        description: "Invite co-owners, operators, and viewers onto shared servers.",
+        access: AccessLevel::Manage,
+    },
+    PermissionDef {
         key: "vm.vnc",
         domain: "Virtual Machines",
         label: "VNC console access",
@@ -196,6 +204,7 @@ pub const PERMISSIONS: &[PermissionDef] = &[
 pub const SERVER_GRANTABLE_PERMISSIONS: &[&str] = &[
     "server.view",
     "server.power",
+    "server.delete",
     "server.console.read",
     "server.console.write",
     "server.files.read",
@@ -204,6 +213,7 @@ pub const SERVER_GRANTABLE_PERMISSIONS: &[&str] = &[
     "server.schedules.manage",
     "server.config.edit",
     "server.mods.manage",
+    "server.access.manage",
     "vm.vnc",
     "vm.snapshot",
     PERM_TOKENS_MANAGE,
@@ -221,6 +231,7 @@ pub const DEFAULT_ACCESS_PERMISSIONS: &[&str] = &[
     "server.schedules.manage",
     "server.config.edit",
     "server.mods.manage",
+    "server.access.manage",
     "vm.vnc",
     "vm.snapshot",
     PERM_TOKENS_MANAGE,
@@ -289,6 +300,17 @@ pub fn is_server_owner(principal: &Actor, server: &Server) -> bool {
     }
 }
 
+/// Returns `true` if `principal` can manage sub-user/group permissions on `server`.
+pub fn can_manage_server_access(
+    principal: &Actor,
+    server: &Server,
+    extra_grants: &[ServerPermissionGrant],
+) -> bool {
+    principal.is_admin()
+        || is_server_owner(principal, server)
+        || can_access_server(principal, server, "server.access.manage", extra_grants)
+}
+
 /// Evaluates whether `principal` can perform `required_perm` on `server`.
 ///
 /// Rules:
@@ -333,7 +355,7 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::models::{ResourceLimits, RuntimeKind, SchedulingMode, ServerStatus};
+    use crate::models::{ResourceLimits, RuntimeKind, SchedulingMode, ServerRole, ServerStatus};
 
     fn sample_server(owner_type: OwnerType, owner_id: Uuid) -> Server {
         Server {
@@ -363,6 +385,13 @@ mod tests {
             dns_public: false,
             dns_srv_service: None,
             dns_srv_port: None,
+            load_balancer_id: None,
+            load_balancer_name: None,
+            load_balancer_internal_ip: None,
+            load_balancer_sharing_key: None,
+            dns_domain_id: None,
+            dns_fqdn: None,
+            quota_exempt: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -458,5 +487,37 @@ mod tests {
             "server.delete",
             &[wildcard_grant]
         ));
+    }
+
+    #[test]
+    fn server_roles_grant_expected_access() {
+        let uid = Uuid::new_v4();
+        let owner_uid = Uuid::new_v4();
+        let srv = sample_server(OwnerType::User, owner_uid);
+        let guest = principal_with(uid, vec![], vec![]);
+
+        let co_owner_grant = ServerPermissionGrant {
+            principal_type: OwnerType::User,
+            principal_id: uid,
+            permissions: ServerRole::CoOwner
+                .permissions()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        };
+        assert!(can_access_server(&guest, &srv, "server.delete", std::slice::from_ref(&co_owner_grant)));
+        assert!(can_manage_server_access(&guest, &srv, &[co_owner_grant]));
+
+        let viewer_grant = ServerPermissionGrant {
+            principal_type: OwnerType::User,
+            principal_id: uid,
+            permissions: ServerRole::Viewer
+                .permissions()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        };
+        assert!(can_access_server(&guest, &srv, "server.view", std::slice::from_ref(&viewer_grant)));
+        assert!(!can_access_server(&guest, &srv, "server.power", &[viewer_grant]));
     }
 }

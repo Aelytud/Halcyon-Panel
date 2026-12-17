@@ -72,9 +72,13 @@
       }
     },
     "dns": {
-      "description": "Server names published through external-dns. See `crate::dns`.",
+      "description": "Server names published through external-dns or Cloudflare/UniFi. See `crate::dns`.",
       "$ref": "#/$defs/DnsConfig",
       "default": {
+        "cloudflare": {
+          "api_token": null,
+          "enabled": false
+        },
         "enabled": false,
         "internal": true,
         "public": {
@@ -82,6 +86,13 @@
           "target": ""
         },
         "ttl": 300,
+        "unifi": {
+          "api_key": null,
+          "enabled": false,
+          "insecure_tls": true,
+          "site": "default",
+          "url": ""
+        },
         "zone": ""
       }
     },
@@ -96,6 +107,17 @@
       "$ref": "#/$defs/LimitsConfig",
       "default": {
         "server_creates_per_min": 20
+      }
+    },
+    "networking": {
+      "description": "Multi-Load-Balancer endpoints, fixed external port pool, and internal IP privacy.",
+      "$ref": "#/$defs/NetworkingConfig",
+      "default": {
+        "hide_internal_ips": true,
+        "load_balancers": [],
+        "port_range_end": 25999,
+        "port_range_start": 25500,
+        "shared_load_balancer_ip": null
       }
     },
     "rbac": {
@@ -222,6 +244,26 @@
       },
       "additionalProperties": false
     },
+    "CloudflareDnsConfig": {
+      "description": "Direct Cloudflare API v4 integration (auto-discovers zones and syncs A/CNAME/SRV records).",
+      "type": "object",
+      "properties": {
+        "api_token": {
+          "description": "Cloudflare API token (`Zone:Read`, `DNS:Edit`). Prefer env `HALCYON_DNS__CLOUDFLARE__API_TOKEN`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "enabled": {
+          "description": "Enable direct Cloudflare API v4 record management & zone discovery.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
     "DatabaseConfig": {
       "description": "`database:` section of applications with a database.",
       "type": "object",
@@ -288,13 +330,20 @@
       "description": "`dns:` in `halcyon.yaml`.",
       "type": "object",
       "properties": {
+        "cloudflare": {
+          "$ref": "#/$defs/CloudflareDnsConfig",
+          "default": {
+            "api_token": null,
+            "enabled": false
+          }
+        },
         "enabled": {
           "description": "Offer server names at all.",
           "type": "boolean",
           "default": false
         },
         "internal": {
-          "description": "Publish names inside the network (needs an external-dns with\n`--annotation-filter=halcyon.io/dns-scope in (internal)`).",
+          "description": "Publish names inside the network (via `UniFi` DNS or internal external-dns).",
           "type": "boolean",
           "default": true
         },
@@ -311,6 +360,16 @@
           "format": "uint32",
           "default": 300,
           "minimum": 0
+        },
+        "unifi": {
+          "$ref": "#/$defs/UnifiDnsConfig",
+          "default": {
+            "api_key": null,
+            "enabled": false,
+            "insecure_tls": true,
+            "site": "default",
+            "url": ""
+          }
         },
         "zone": {
           "description": "Zone the names live under, e.g. `play.example.com`.",
@@ -433,6 +492,54 @@
       },
       "additionalProperties": false
     },
+    "LoadBalancerSeedConfig": {
+      "description": "Optional `LoadBalancer` endpoint seeded on startup when the `load_balancers` table is empty.",
+      "type": "object",
+      "properties": {
+        "allow_all_users": {
+          "type": "boolean",
+          "default": true
+        },
+        "internal_ip": {
+          "type": "string",
+          "default": ""
+        },
+        "is_default": {
+          "type": "boolean",
+          "default": false
+        },
+        "name": {
+          "type": "string",
+          "default": "Primary"
+        },
+        "port_range_end": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 25999,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "port_range_start": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 25500,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "public_target": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "slug": {
+          "type": "string",
+          "default": "primary"
+        }
+      },
+      "additionalProperties": false
+    },
     "LocalConfig": {
       "description": "Built-in username/password accounts (argon2id), for setups without an identity provider or\nas break-glass access.",
       "type": "object",
@@ -517,6 +624,50 @@
           "const": "json"
         }
       ]
+    },
+    "NetworkingConfig": {
+      "description": "Networking defaults: shared `LoadBalancer` endpoints, fixed external port pool, and IP hiding.",
+      "type": "object",
+      "properties": {
+        "hide_internal_ips": {
+          "description": "Hide raw internal cluster/LoadBalancer IPs in player-facing join addresses.",
+          "type": "boolean",
+          "default": true
+        },
+        "load_balancers": {
+          "description": "Multiple `LoadBalancer` definitions seeded on first startup.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LoadBalancerSeedConfig"
+          }
+        },
+        "port_range_end": {
+          "description": "Inclusive end of the external port range allocated to exposed server ports.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 25999,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "port_range_start": {
+          "description": "Inclusive start of the external port range allocated to exposed server ports.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 25500,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "shared_load_balancer_ip": {
+          "description": "Convenience `LoadBalancer` IP used to seed a default `primary` LB when `load_balancers` is empty.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
     },
     "OidcConfig": {
       "description": "`OpenID` Connect (Authorization Code + PKCE), e.g. an Authentik OAuth2/OIDC provider.",
@@ -781,6 +932,41 @@
             "null"
           ],
           "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "UnifiDnsConfig": {
+      "description": "Direct `UniFi` Network Integration API v1 DNS policy sync for internal LAN records.",
+      "type": "object",
+      "properties": {
+        "api_key": {
+          "description": "`UniFi` Integration API key (`X-API-KEY`). Prefer env `HALCYON_DNS__UNIFI__API_KEY`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "enabled": {
+          "description": "Enable direct `UniFi` internal DNS record creation (`A_RECORD` and `SRV_RECORD`).",
+          "type": "boolean",
+          "default": false
+        },
+        "insecure_tls": {
+          "description": "Accept self-signed TLS certificates from the local `UniFi` controller.",
+          "type": "boolean",
+          "default": true
+        },
+        "site": {
+          "description": "`UniFi` site internal reference (`default` on most controllers).",
+          "type": "string",
+          "default": "default"
+        },
+        "url": {
+          "description": "`UniFi` gateway URL, e.g. `https://10.10.11.1`.",
+          "type": "string",
+          "default": ""
         }
       },
       "additionalProperties": false

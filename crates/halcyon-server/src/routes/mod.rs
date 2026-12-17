@@ -13,6 +13,7 @@ use halcyon_core::DEFAULT_BODY_LIMIT_BYTES;
 
 use crate::openapi;
 use crate::state::AppState;
+use crate::{domains, networking, quotas};
 
 /// Builds the API router (wrap it with `Auth::install` and serve it with `kronos_http::Server`).
 pub fn router(state: AppState) -> Router {
@@ -20,6 +21,60 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/openapi.json", get(openapi::get_openapi))
         .route("/api/v1/access", get(access::get_access))
+        .route("/api/v1/quotas/me", get(quotas::get_my_quotas))
+        .route(
+            "/api/v1/load-balancers",
+            get(networking::list_load_balancers),
+        )
+        .route(
+            "/api/v1/admin/networking",
+            get(networking::admin_get_networking).put(networking::admin_update_networking),
+        )
+        .route(
+            "/api/v1/admin/load-balancers",
+            get(networking::admin_list_load_balancers).post(networking::admin_create_load_balancer),
+        )
+        .route(
+            "/api/v1/admin/load-balancers/{id}",
+            patch(networking::admin_update_load_balancer)
+                .delete(networking::admin_delete_load_balancer),
+        )
+        .route(
+            "/api/v1/admin/load-balancers/{id}/permissions",
+            axum::routing::put(networking::admin_upsert_load_balancer_permission),
+        )
+        .route(
+            "/api/v1/admin/load-balancers/{id}/permissions/{perm_id}",
+            delete(networking::admin_delete_load_balancer_permission),
+        )
+        .route(
+            "/api/v1/admin/domains",
+            get(domains::admin_list_domains).post(domains::admin_create_domain),
+        )
+        .route(
+            "/api/v1/admin/domains/sync-cloudflare",
+            post(domains::admin_sync_cloudflare_domains),
+        )
+        .route(
+            "/api/v1/admin/domains/{id}",
+            patch(domains::admin_update_domain).delete(domains::admin_delete_domain),
+        )
+        .route(
+            "/api/v1/admin/domains/{id}/permissions",
+            axum::routing::put(domains::admin_upsert_domain_permission),
+        )
+        .route(
+            "/api/v1/admin/domains/{id}/permissions/{perm_id}",
+            delete(domains::admin_delete_domain_permission),
+        )
+        .route(
+            "/api/v1/admin/quotas",
+            get(quotas::admin_list_quotas).put(quotas::admin_upsert_quota),
+        )
+        .route(
+            "/api/v1/admin/quotas/{id}",
+            delete(quotas::admin_delete_quota),
+        )
         .route(
             "/api/v1/tokens",
             get(tokens::list_tokens).post(tokens::create_token),

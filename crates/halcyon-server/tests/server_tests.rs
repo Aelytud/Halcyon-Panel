@@ -89,6 +89,13 @@ async fn every_domain_route_requires_authentication() {
     let app = app(forward_auth_config()).await;
     for uri in [
         "/api/v1/access",
+        "/api/v1/quotas/me",
+        "/api/v1/load-balancers",
+        "/api/v1/dns",
+        "/api/v1/admin/networking",
+        "/api/v1/admin/load-balancers",
+        "/api/v1/admin/domains",
+        "/api/v1/admin/quotas",
         "/api/v1/nodes",
         "/api/v1/templates",
         "/api/v1/servers",

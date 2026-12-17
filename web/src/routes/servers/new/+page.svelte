@@ -16,6 +16,7 @@
     Segmented,
     Select,
     Steps,
+    Switch,
     Textarea,
     errorMessage,
     pushToast,
@@ -35,6 +36,8 @@
     type ClusterNode,
     type DnsInfo,
     type Group,
+    type LoadBalancer,
+    type MyQuotasResponse,
     type NodesResponse,
     type Server,
     type TemplateRecord,
@@ -61,9 +64,13 @@
   let loadError = $state<string | null>(null);
   let loaded = $state(false);
   let dnsInfo = $state<DnsInfo | null>(null);
+  let loadBalancers = $state<LoadBalancer[]>([]);
+  let myQuotas = $state<MyQuotasResponse | null>(null);
 
   $effect(() => {
     void api.get<DnsInfo>('/dns').then((d) => (dnsInfo = d.enabled ? d : null)).catch(() => (dnsInfo = null));
+    void api.get<LoadBalancer[]>('/load-balancers').then((lbs) => (loadBalancers = lbs)).catch(() => (loadBalancers = []));
+    void api.get<MyQuotasResponse>('/quotas/me').then((q) => (myQuotas = q)).catch(() => (myQuotas = null));
     void Promise.all([
       api.get<TemplateRecord[]>('/templates'),
       api.get<NodesResponse>('/nodes').catch(() => ({ nodes: [] as ClusterNode[] }) as NodesResponse),
@@ -176,9 +183,12 @@
   let storageClass = $state('');
   let image = $state('');
   let startNow = $state(true);
+  let dnsDomainId = $state('');
   let dnsName = $state('');
-  let dnsPublic = $state(false);
+  let dnsPublic = $state(true);
   let dnsValid = $state(true);
+  let loadBalancerId = $state('');
+  let quotaExempt = $state(false);
   let dnsTouched = false;
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
@@ -269,6 +279,20 @@
     }
   });
 
+  $effect(() => {
+    if (!loadBalancerId && loadBalancers.length) {
+      loadBalancerId = (loadBalancers.find((lb) => lb.isDefault) ?? loadBalancers[0])!.id;
+    }
+  });
+
+  const activeQuota = $derived.by(() => {
+    if (!myQuotas || isAdmin() || quotaExempt) return null;
+    if (ownerType === 'group') {
+      return myQuotas.groups.find((g) => g.principalId === ownerGroupId) ?? null;
+    }
+    return myQuotas.user;
+  });
+
   // The address follows the server name until you type your own.
   $effect(() => {
     const n = name.trim();
@@ -329,7 +353,16 @@
           memoryLimit: `${memLimitMi}Mi`
         },
         startImmediately: startNow,
-        ...(dnsInfo && dnsName.trim() ? { dnsName: dnsName.trim().toLowerCase(), dnsPublic } : {})
+        ...(loadBalancerId ? { loadBalancerId } : {}),
+        ...(dnsInfo
+          ? {
+              ...(dnsDomainId ? { dnsDomainId } : {}),
+              dnsSubdomain: dnsName.trim().toLowerCase(),
+              dnsName: dnsName.trim().toLowerCase(),
+              dnsPublic
+            }
+          : {}),
+        ...(isAdmin() && quotaExempt ? { quotaExempt: true } : {})
       });
       await goto(`/servers/new?created=${encodeURIComponent(created.id)}&start=${startNow ? 1 : 0}`, { replaceState: true });
     } catch (err) {
@@ -554,12 +587,22 @@
             />
             {#if dnsInfo && exposure === 'loadbalancer' && port}
               <div oninput={() => (dnsTouched = true)}>
-                <DnsNameField info={dnsInfo} bind:name={dnsName} bind:isPublic={dnsPublic} bind:valid={dnsValid} srv={srvGame} port={port.port} error={fieldErrors.dnsName} />
+                <DnsNameField info={dnsInfo} bind:domainId={dnsDomainId} bind:name={dnsName} bind:isPublic={dnsPublic} bind:valid={dnsValid} srv={srvGame} port={port.port} error={fieldErrors.dnsName} />
               </div>
             {:else}
               <p class="nw-preview">
-                Players join at <strong class="u-mono">{port ? `<address>:${port.port}` : 'an internal address'}</strong>; it runs as <strong class="u-mono">halcyon-games/{name.trim() || '…'}</strong>.
+                Host name defaults to <strong class="u-mono">{name.trim() || 'server'}</strong> under your cluster domain (no internal IPs exposed).
               </p>
+            {/if}
+            {#if loadBalancers.length > 1 && exposure === 'loadbalancer'}
+              <Select
+                bind:value={loadBalancerId}
+                label="Load balancer / route"
+                options={loadBalancers.map((lb) => ({
+                  value: lb.id,
+                  label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ports ${lb.portRangeStart}–${lb.portRangeEnd}`
+                }))}
+              />
             {/if}
             <div class="nw-2">
               <Select value={ownerType} label="Owner" options={[{ value: 'user', label: 'A person' }, { value: 'group', label: 'A group' }]} onchange={(v) => { ownerTouched = true; ownerType = v === 'group' ? 'group' : 'user'; }} />
@@ -569,6 +612,21 @@
                 <Select bind:value={ownerGroupId} label="Group" onchange={() => (ownerTouched = true)} options={groups.map((g) => ({ value: g.id, label: g.displayName }))} />
               {/if}
             </div>
+            {#if activeQuota && !activeQuota.quotaDisabled}
+              <Callout tone="info" word="Contingent">
+                CPU running: <strong>{(activeQuota.usage.cpuMillicores / 1000).toFixed(1)}</strong>{activeQuota.cpuMillicores != null ? ` / ${(activeQuota.cpuMillicores / 1000).toFixed(1)} cores` : ' (unlimited)'}
+                · Memory running: <strong>{(activeQuota.usage.memoryMib / 1024).toFixed(1)}</strong>{activeQuota.memoryMib != null ? ` / ${(activeQuota.memoryMib / 1024).toFixed(1)} GiB` : ' (unlimited)'}
+                · Storage: <strong>{activeQuota.usage.storageGi}</strong>{activeQuota.storageGi != null ? ` / ${activeQuota.storageGi} GiB` : ' (unlimited)'}
+              </Callout>
+            {/if}
+            {#if isAdmin()}
+              <Switch
+                label="Event / quota-exempt server"
+                description="Exclude this server from the owner's contingent and lock CPU, memory, and storage specs for non-admins."
+                checked={quotaExempt}
+                onchange={(v) => (quotaExempt = v)}
+              />
+            {/if}
           </section>
 
           <section class="nw-sec">
@@ -603,7 +661,9 @@
               {/if}
               <Select bind:value={preferredNode} label="Node" disabled={!canSelectNode} options={[{ value: '', label: 'Any node' }, ...nodes.map((n) => ({ value: n.name, label: `${n.name}${n.ready ? '' : ' (not ready)'}` }))]} />
               <Select value={schedulingMode} label="Rule" disabled={!canSelectNode} options={[{ value: 'preferred', label: 'Prefer this node' }, { value: 'pinned', label: 'Only this node' }]} onchange={(v) => (schedulingMode = v === 'pinned' ? 'pinned' : 'preferred')} />
-              <Select value={exposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer IP' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }]} onchange={(v) => (exposure = v as typeof exposure)} />
+              {#if isAdmin()}
+                <Select value={exposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }]} onchange={(v) => (exposure = v as typeof exposure)} />
+              {/if}
               <Input bind:value={storageClass} label="Storage class" placeholder="Cluster default" mono />
             </div>
           </details>

@@ -7,8 +7,12 @@
 
 pub mod actor;
 pub mod audit;
+pub mod dns_sync;
+pub mod domains;
 pub mod error;
+pub mod networking;
 pub mod openapi;
+pub mod quotas;
 pub mod rbac_store;
 pub mod reconciler;
 pub mod routes;

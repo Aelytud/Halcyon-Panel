@@ -9,8 +9,8 @@ use futures::StreamExt;
 use halcyon_core::{
     Actor, FileEntry, GameTemplate, Group, OwnerType, PortExposure, PortProtocol, PowerAction,
     ResourceLimits, RuntimeKind, SERVER_GRANTABLE_PERMISSIONS, SchedulingMode, Server, ServerDns,
-    ServerPermissionGrant, ServerPort, ServerStatus, can_access_server, is_server_owner, slugify,
-    validate_resource_limits,
+    ServerPermissionGrant, ServerPort, ServerRole, ServerStatus, can_access_server,
+    can_manage_server_access, is_server_owner, slugify, validate_resource_limits,
 };
 use halcyon_runtime::{LogStart, RuntimeError};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,12 @@ use uuid::Uuid;
 
 use crate::actor::CurrentUser;
 use crate::audit::record_audit;
+use crate::domains::{DnsDomain, allowed_domains_for_actor, resolve_dns_selection};
 use crate::error::AppError;
+use crate::networking::{
+    allocate_port_in_tx, load_networking_settings, resolve_load_balancer_choice,
+};
+use crate::quotas::{check_create_quota, check_resize_quota, check_start_quota};
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -45,10 +50,19 @@ pub struct CreateServerRequest {
     pub resource_limits: Option<ResourceLimits>,
     #[serde(default)]
     pub start_immediately: bool,
-    /// Name under the DNS zone; empty or missing = no name.
+    /// `LoadBalancer` endpoint ID when multiple LBs are configured.
+    pub load_balancer_id: Option<Uuid>,
+    /// Selected domain ID from `GET /api/v1/dns`.
+    pub dns_domain_id: Option<Uuid>,
+    /// Relative subdomain (or `""` for apex when allowed).
+    pub dns_subdomain: Option<String>,
+    /// Legacy alias for `dnsSubdomain`.
     pub dns_name: Option<String>,
     #[serde(default)]
     pub dns_public: bool,
+    /// Admin-only: exclude server from owner's contingent & lock resource edits for non-admins.
+    #[serde(default)]
+    pub quota_exempt: bool,
 }
 
 #[derive(Deserialize)]
@@ -63,9 +77,13 @@ pub struct UpdateServerRequest {
     pub image: Option<String>,
     pub env_vars: Option<HashMap<String, String>>,
     pub resource_limits: Option<ResourceLimits>,
-    /// New name; an empty string removes it.
+    pub load_balancer_id: Option<Uuid>,
+    pub dns_domain_id: Option<Uuid>,
+    pub dns_subdomain: Option<String>,
+    /// New name; an empty string removes it or selects apex depending on `dnsDomainId`.
     pub dns_name: Option<String>,
     pub dns_public: Option<bool>,
+    pub quota_exempt: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -133,21 +151,167 @@ pub struct ServerResponse {
     pub can_manage_access: bool,
 }
 
+#[derive(Clone, Default)]
+pub struct DnsRenderContext {
+    pub public_target: Option<String>,
+    pub domain_public: bool,
+    pub domain_internal: bool,
+}
+
+fn srv_record_name(server: &Server, fqdn: Option<&str>) -> Option<String> {
+    let fqdn = fqdn?;
+    let srv_port = server
+        .dns_srv_port
+        .as_deref()
+        .and_then(|name| server.ports.iter().find(|p| p.name == name))
+        .or_else(|| {
+            server
+                .ports
+                .iter()
+                .find(|p| p.exposure == PortExposure::LoadBalancer)
+        })?;
+    let svc = server.dns_srv_service.as_deref()?;
+    Some(format!(
+        "_{svc}._{}.{fqdn}",
+        srv_port.protocol.as_k8s_str().to_ascii_lowercase()
+    ))
+}
+
+fn build_dns_plan(
+    state: &AppState,
+    server: &Server,
+    ctx: &DnsRenderContext,
+) -> Option<ServerDns> {
+    let fqdn = server
+        .dns_fqdn
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            let zone = state.config.dns.zone.trim().trim_end_matches('.');
+            let label = server.dns_name.as_deref().filter(|s| !s.is_empty())?;
+            if zone.is_empty() {
+                None
+            } else {
+                Some(format!("{label}.{zone}"))
+            }
+        })?;
+
+    let pub_target = ctx
+        .public_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| Some(state.config.dns.public.target.trim()).filter(|s| !s.is_empty()));
+    let pub_enabled =
+        ctx.domain_public && (state.config.dns.public.enabled || state.dns_sync.cloudflare_configured());
+    let int_enabled =
+        ctx.domain_internal && (state.config.dns.internal || state.dns_sync.unifi_configured());
+
+    Some(halcyon_core::plan_with_targets(
+        server,
+        &fqdn,
+        state.config.dns.ttl,
+        int_enabled,
+        server.load_balancer_internal_ip.as_deref(),
+        pub_enabled,
+        pub_target,
+    ))
+}
+
+pub async fn sync_dns_for_server(
+    state: &AppState,
+    server: &Server,
+    old_fqdn: Option<&str>,
+    old_srv_name: Option<&str>,
+) -> Option<String> {
+    let (cf_zone_id, domain_pub, domain_int) = if let Some(did) = server.dns_domain_id {
+        sqlx::query(
+            "SELECT cloudflare_zone_id, public_enabled, internal_enabled FROM dns_domains WHERE id = $1",
+        )
+        .bind(did)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .map_or((None, true, true), |r| {
+            (
+                r.get::<Option<String>, _>("cloudflare_zone_id"),
+                r.get::<bool, _>("public_enabled"),
+                r.get::<bool, _>("internal_enabled"),
+            )
+        })
+    } else {
+        (None, true, true)
+    };
+
+    let lb_pub_target = if let Some(lb_id) = server.load_balancer_id {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT public_target FROM load_balancers WHERE id = $1",
+        )
+        .bind(lb_id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+    } else {
+        None
+    };
+
+    let ctx = DnsRenderContext {
+        public_target: lb_pub_target,
+        domain_public: domain_pub,
+        domain_internal: domain_int,
+    };
+    let plan = build_dns_plan(state, server, &ctx);
+    let warnings = state
+        .dns_sync
+        .sync_server(
+            old_fqdn,
+            old_srv_name,
+            plan.as_ref(),
+            cf_zone_id.as_deref(),
+            domain_pub,
+            domain_int,
+        )
+        .await;
+    if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("; "))
+    }
+}
+
 impl ServerResponse {
-    pub fn new(
+    pub fn with_ctx(
         state: &AppState,
-        server: Server,
+        mut server: Server,
         cluster_warning: Option<String>,
         principal: &Actor,
         grants: &[ServerPermissionGrant],
+        ctx: &DnsRenderContext,
     ) -> Self {
-        let dns = halcyon_core::dns::plan(&server, &state.config.dns);
+        let mut dns = build_dns_plan(state, &server, ctx);
+        let hide_ips = state.config.networking.hide_internal_ips && !principal.is_admin();
+        if hide_ips {
+            for p in &mut server.ports {
+                p.external_ip = None;
+            }
+            if let Some(ref mut d) = dns {
+                for r in &mut d.records {
+                    if r.scope == halcyon_core::DnsScope::Internal && r.kind != "SRV" {
+                        r.value = Some("hidden".to_string());
+                    }
+                }
+            }
+        }
         let my_permissions = SERVER_EFFECTIVE_PERMISSIONS
             .iter()
             .filter(|perm| can_access_server(principal, &server, perm, grants))
             .map(|perm| (*perm).to_string())
             .collect();
-        let can_manage_access = principal.is_admin() || is_server_owner(principal, &server);
+        let can_manage_access = can_manage_server_access(principal, &server, grants);
         Self {
             server,
             cluster_warning,
@@ -156,101 +320,134 @@ impl ServerResponse {
             can_manage_access,
         }
     }
-}
 
-/// Checks a requested name: valid label, names enabled, not taken by another server.
-async fn validate_dns_name(
-    state: &AppState,
-    raw: Option<&str>,
-    except: Option<Uuid>,
-) -> Result<Option<String>, AppError> {
-    let Some(name) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    if !state.config.dns.enabled {
-        return Err(AppError::BadRequestField(
-            "dnsName",
-            "server names are not enabled on this panel".to_string(),
-        ));
+    pub fn new(
+        state: &AppState,
+        server: Server,
+        cluster_warning: Option<String>,
+        principal: &Actor,
+        grants: &[ServerPermissionGrant],
+    ) -> Self {
+        Self::with_ctx(
+            state,
+            server,
+            cluster_warning,
+            principal,
+            grants,
+            &DnsRenderContext {
+                public_target: None,
+                domain_public: true,
+                domain_internal: true,
+            },
+        )
     }
-    let name = name.to_ascii_lowercase();
-    if !halcyon_core::dns::is_valid_label(&name) {
-        return Err(AppError::BadRequestField(
-            "dnsName",
-            "dnsName may only use a-z, 0-9 and dashes (not at the start or end), up to 63 characters"
-                .to_string(),
-        ));
-    }
-    let taken: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM servers WHERE dns_name = $1 AND ($2::uuid IS NULL OR id <> $2)",
-    )
-    .bind(&name)
-    .bind(except)
-    .fetch_optional(&state.db)
-    .await?;
-    if taken.is_some() {
-        return Err(AppError::ConflictField(
-            "dnsName",
-            format!("{name} is already used by another server"),
-        ));
-    }
-    Ok(Some(name))
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct DnsInfo {
     pub enabled: bool,
     pub zone: String,
     pub internal: bool,
     pub public: bool,
+    pub domains: Vec<DnsDomain>,
+    pub default_domain_id: Option<Uuid>,
+    pub port_range_start: i32,
+    pub port_range_end: i32,
+    pub hide_internal_ips: bool,
+    pub cloudflare_enabled: bool,
+    pub unifi_enabled: bool,
 }
 
-/// `GET /api/v1/dns`: what the create form may offer.
+/// `GET /api/v1/dns`: permitted domains, defaults, and port range for server setup.
 pub async fn dns_info(
-    CurrentUser(_principal): CurrentUser,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
-) -> Json<DnsInfo> {
-    let c = &state.config.dns;
-    Json(DnsInfo {
-        enabled: c.enabled && !c.zone.trim().is_empty(),
-        zone: c.zone.trim().trim_end_matches('.').to_string(),
-        internal: c.internal,
-        public: c.public.enabled && !c.public.target.trim().is_empty(),
-    })
+) -> Result<Json<DnsInfo>, AppError> {
+    let domains = allowed_domains_for_actor(&state.db, &principal).await?;
+    let default_domain_id = domains
+        .iter()
+        .find(|d| d.is_default)
+        .or_else(|| domains.first())
+        .map(|d| d.id);
+    let default_zone = domains
+        .iter()
+        .find(|d| Some(d.id) == default_domain_id)
+        .map_or_else(
+            || state.config.dns.zone.trim().trim_end_matches('.').to_string(),
+            |d| d.zone.clone(),
+        );
+    let net = load_networking_settings(&state.db, &state).await?;
+    let enabled = !domains.is_empty()
+        || (state.config.dns.enabled && !state.config.dns.zone.trim().is_empty());
+    Ok(Json(DnsInfo {
+        enabled,
+        zone: default_zone,
+        internal: state.config.dns.internal || net.unifi_enabled,
+        public: state.config.dns.public.enabled || net.cloudflare_enabled,
+        domains,
+        default_domain_id,
+        port_range_start: net.port_range_start,
+        port_range_end: net.port_range_end,
+        hide_internal_ips: net.hide_internal_ips,
+        cloudflare_enabled: net.cloudflare_enabled,
+        unifi_enabled: net.unifi_enabled,
+    }))
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DnsNameQuery {
-    pub name: String,
+    pub domain_id: Option<Uuid>,
+    pub subdomain: Option<String>,
+    pub name: Option<String>,
     pub except: Option<Uuid>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DnsNameCheck {
     pub available: bool,
+    pub fqdn: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-/// `GET /api/v1/dns/check?name=survival`: live feedback while typing.
+/// `GET /api/v1/dns/check?domainId=...&subdomain=...`: live feedback while typing.
 pub async fn dns_check(
-    CurrentUser(_principal): CurrentUser,
+    CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Query(q): Query<DnsNameQuery>,
 ) -> Result<Json<DnsNameCheck>, AppError> {
-    match validate_dns_name(&state, Some(&q.name), q.except).await {
-        Ok(_) => Ok(Json(DnsNameCheck {
+    let sub = q.subdomain.as_deref().or(q.name.as_deref()).unwrap_or("");
+    match resolve_dns_selection(
+        &state.db,
+        &principal,
+        q.domain_id,
+        Some(sub),
+        None,
+        sub,
+        false,
+        q.except,
+        &state.config.dns.zone,
+    )
+    .await
+    {
+        Ok(res) => Ok(Json(DnsNameCheck {
             available: true,
+            fqdn: res.dns_fqdn,
             reason: None,
         })),
         Err(
             AppError::BadRequest(m)
+            | AppError::Forbidden(m)
             | AppError::Conflict(m)
             | AppError::BadRequestField(_, m)
             | AppError::ConflictField(_, m),
         ) => Ok(Json(DnsNameCheck {
             available: false,
+            fqdn: None,
             reason: Some(m),
         })),
         Err(e) => Err(e),
@@ -323,7 +520,7 @@ pub async fn load_server_ports(
     server_id: Uuid,
 ) -> Result<Vec<ServerPort>, AppError> {
     let rows = sqlx::query(
-        "SELECT id, server_id, name, port, protocol, exposure, external_ip, external_port FROM server_ports WHERE server_id = $1 ORDER BY port, protocol",
+        "SELECT id, server_id, name, port, protocol, exposure, external_ip, external_port, load_balancer_id, allocated_port FROM server_ports WHERE server_id = $1 ORDER BY port, protocol",
     )
     .bind(server_id)
     .fetch_all(db)
@@ -335,6 +532,8 @@ pub async fn load_server_ports(
 fn row_to_port(r: &sqlx::postgres::PgRow) -> ServerPort {
     let proto_str: String = r.get("protocol");
     let exp_str: String = r.get("exposure");
+    let allocated_port: Option<i32> = r.try_get("allocated_port").ok().flatten();
+    let external_port: Option<i32> = r.try_get("external_port").ok().flatten();
     ServerPort {
         id: r.get("id"),
         server_id: r.get("server_id"),
@@ -343,7 +542,9 @@ fn row_to_port(r: &sqlx::postgres::PgRow) -> ServerPort {
         protocol: PortProtocol::parse(&proto_str).unwrap_or(PortProtocol::Tcp),
         exposure: PortExposure::parse(&exp_str).unwrap_or(PortExposure::LoadBalancer),
         external_ip: r.get("external_ip"),
-        external_port: r.get("external_port"),
+        external_port: allocated_port.or(external_port),
+        load_balancer_id: r.try_get("load_balancer_id").ok().flatten(),
+        allocated_port,
     }
 }
 
@@ -371,16 +572,27 @@ pub fn status_to_str(s: ServerStatus) -> &'static str {
     }
 }
 
-pub async fn load_server_record(db: &sqlx::PgPool, server_id: Uuid) -> Result<Server, AppError> {
+async fn load_server_with_ctx(
+    db: &sqlx::PgPool,
+    server_id: Uuid,
+) -> Result<(Server, DnsRenderContext), AppError> {
     let row = sqlx::query(
         r"
         SELECT s.*,
                t.slug AS template_slug,
-               COALESCE(u.username, g.authentik_group_name) AS owner_name
+               COALESCE(u.username, g.authentik_group_name) AS owner_name,
+               lb.name AS lb_name,
+               lb.internal_ip AS lb_internal_ip,
+               lb.public_target AS lb_public_target,
+               ('halcyon-lb-' || lb.slug) AS lb_sharing_key,
+               dd.public_enabled AS domain_public_enabled,
+               dd.internal_enabled AS domain_internal_enabled
         FROM servers s
         INNER JOIN templates t ON t.id = s.template_id
         LEFT JOIN users u ON u.id = s.owner_user_id
         LEFT JOIN groups g ON g.id = s.owner_group_id
+        LEFT JOIN load_balancers lb ON lb.id = s.load_balancer_id
+        LEFT JOIN dns_domains dd ON dd.id = s.dns_domain_id
         WHERE s.id = $1
         ",
     )
@@ -390,10 +602,17 @@ pub async fn load_server_record(db: &sqlx::PgPool, server_id: Uuid) -> Result<Se
     .ok_or_else(|| AppError::NotFound("server not found".to_string()))?;
 
     let ports = load_server_ports(db, server_id).await?;
-    Ok(row_to_server_with_ports(&row, ports))
+    Ok(row_to_server_with_ctx(&row, ports))
 }
 
-fn row_to_server_with_ports(row: &sqlx::postgres::PgRow, ports: Vec<ServerPort>) -> Server {
+pub async fn load_server_record(db: &sqlx::PgPool, server_id: Uuid) -> Result<Server, AppError> {
+    Ok(load_server_with_ctx(db, server_id).await?.0)
+}
+
+fn row_to_server_with_ctx(
+    row: &sqlx::postgres::PgRow,
+    ports: Vec<ServerPort>,
+) -> (Server, DnsRenderContext) {
     let id: Uuid = row.get("id");
     let runtime_str: String = row.get("runtime");
     let owner_type_str: String = row.get("owner_type");
@@ -405,7 +624,7 @@ fn row_to_server_with_ports(row: &sqlx::postgres::PgRow, ports: Vec<ServerPort>)
     let env_vars: HashMap<String, String> = serde_json::from_value(env_val).unwrap_or_default();
     let resource_limits: ResourceLimits = serde_json::from_value(limits_val).unwrap_or_default();
 
-    Server {
+    let server = Server {
         id,
         name: row.get("name"),
         slug: row.get("slug"),
@@ -432,9 +651,22 @@ fn row_to_server_with_ports(row: &sqlx::postgres::PgRow, ports: Vec<ServerPort>)
         dns_public: row.try_get("dns_public").unwrap_or(false),
         dns_srv_service: row.try_get("dns_srv_service").ok().flatten(),
         dns_srv_port: row.try_get("dns_srv_port").ok().flatten(),
+        load_balancer_id: row.try_get("load_balancer_id").ok().flatten(),
+        load_balancer_name: row.try_get("lb_name").ok().flatten(),
+        load_balancer_internal_ip: row.try_get("lb_internal_ip").ok().flatten(),
+        load_balancer_sharing_key: row.try_get("lb_sharing_key").ok().flatten(),
+        dns_domain_id: row.try_get("dns_domain_id").ok().flatten(),
+        dns_fqdn: row.try_get("dns_fqdn").ok().flatten(),
+        quota_exempt: row.try_get("quota_exempt").unwrap_or(false),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
-    }
+    };
+    let ctx = DnsRenderContext {
+        public_target: row.try_get("lb_public_target").ok().flatten(),
+        domain_public: row.try_get("domain_public_enabled").unwrap_or(true),
+        domain_internal: row.try_get("domain_internal_enabled").unwrap_or(true),
+    };
+    (server, ctx)
 }
 
 pub async fn enrich_live_status(state: &AppState, server: &mut Server) -> Option<String> {
@@ -458,10 +690,10 @@ pub async fn enrich_live_status(state: &AppState, server: &mut Server) -> Option
                     })
                 {
                     sp.external_ip = lp.external_ip.clone();
-                    sp.external_port = lp.external_port;
+                    sp.external_port = sp.allocated_port.or(lp.external_port);
                 } else {
                     sp.external_ip = None;
-                    sp.external_port = None;
+                    sp.external_port = sp.allocated_port;
                 }
             }
             let _ = sqlx::query(
@@ -507,11 +739,19 @@ pub async fn list_servers(
         r"
         SELECT s.*,
                t.slug AS template_slug,
-               COALESCE(u.username, g.authentik_group_name) AS owner_name
+               COALESCE(u.username, g.authentik_group_name) AS owner_name,
+               lb.name AS lb_name,
+               lb.internal_ip AS lb_internal_ip,
+               lb.public_target AS lb_public_target,
+               ('halcyon-lb-' || lb.slug) AS lb_sharing_key,
+               dd.public_enabled AS domain_public_enabled,
+               dd.internal_enabled AS domain_internal_enabled
         FROM servers s
         INNER JOIN templates t ON t.id = s.template_id
         LEFT JOIN users u ON u.id = s.owner_user_id
         LEFT JOIN groups g ON g.id = s.owner_group_id
+        LEFT JOIN load_balancers lb ON lb.id = s.load_balancer_id
+        LEFT JOIN dns_domains dd ON dd.id = s.dns_domain_id
         ORDER BY s.created_at DESC
         ",
     )
@@ -525,7 +765,7 @@ pub async fn list_servers(
     let server_ids: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
 
     let port_rows = sqlx::query(
-        "SELECT id, server_id, name, port, protocol, exposure, external_ip, external_port FROM server_ports WHERE server_id = ANY($1) ORDER BY port, protocol",
+        "SELECT id, server_id, name, port, protocol, exposure, external_ip, external_port, load_balancer_id, allocated_port FROM server_ports WHERE server_id = ANY($1) ORDER BY port, protocol",
     )
     .bind(&server_ids)
     .fetch_all(&state.db)
@@ -554,17 +794,17 @@ pub async fn list_servers(
     for r in rows {
         let sid: Uuid = r.get("id");
         let ports = ports_map.remove(&sid).unwrap_or_default();
-        let srv = row_to_server_with_ports(&r, ports);
+        let (srv, ctx) = row_to_server_with_ctx(&r, ports);
         let grants = grants_map.get(&sid).map_or_default(|g| rows_to_grants(g));
         if can_access_server(&principal, &srv, "server.view", &grants) {
-            visible.push((srv, grants));
+            visible.push((srv, grants, ctx));
         }
     }
 
     Ok(Json(
         visible
             .into_iter()
-            .map(|(s, g)| ServerResponse::new(&state, s, None, &principal, &g))
+            .map(|(s, g, ctx)| ServerResponse::with_ctx(&state, s, None, &principal, &g, &ctx))
             .collect(),
     ))
 }
@@ -574,18 +814,19 @@ pub async fn get_server(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ServerResponse>, AppError> {
-    let mut server = load_server_record(&state.db, id).await?;
+    let (mut server, ctx) = load_server_with_ctx(&state.db, id).await?;
     let grants = load_server_grants(&state.db, server.id).await?;
     if !can_access_server(&principal, &server, "server.view", &grants) {
         return Err(AppError::Forbidden("cannot view this server".to_string()));
     }
     let cluster_warning = enrich_live_status(&state, &mut server).await;
-    Ok(Json(ServerResponse::new(
+    Ok(Json(ServerResponse::with_ctx(
         &state,
         server,
         cluster_warning,
         &principal,
         &grants,
+        &ctx,
     )))
 }
 
@@ -698,6 +939,35 @@ pub async fn create_server(
     let merged_env = tpl.validate_env_vars(&req.env_vars, principal.is_admin())?;
     let image = validate_image_choice(&tpl, req.image.as_deref(), principal.is_admin())?;
 
+    if req.quota_exempt && !principal.is_admin() {
+        return Err(AppError::Forbidden(
+            "only administrators can create quota-exempt event servers".to_string(),
+        ));
+    }
+    let owner_id = owner_user_id
+        .or(owner_group_id)
+        .ok_or_else(|| AppError::Internal("missing owner id".to_string()))?;
+    check_create_quota(
+        &state.db,
+        &principal,
+        req.owner_type,
+        owner_id,
+        &limits,
+        storage_size_gi,
+        req.start_immediately,
+        req.quota_exempt,
+    )
+    .await?;
+
+    let chosen_lb =
+        resolve_load_balancer_choice(&state.db, &principal, req.load_balancer_id).await?;
+    let net_settings = load_networking_settings(&state.db, &state).await?;
+    let (range_start, range_end) = chosen_lb
+        .as_ref()
+        .map_or((net_settings.port_range_start, net_settings.port_range_end), |lb| {
+            (lb.port_range_start, lb.port_range_end)
+        });
+
     let base_slug = slugify(&req.name);
     let unique_suffix = &Uuid::new_v4().to_string()[..8];
     let slug = format!("{base_slug}-{unique_suffix}");
@@ -724,8 +994,25 @@ pub async fn create_server(
                 .to_string()
         });
 
-    let dns_name = validate_dns_name(&state, req.dns_name.as_deref(), None).await?;
+    let dns_sel = resolve_dns_selection(
+        &state.db,
+        &principal,
+        req.dns_domain_id,
+        req.dns_subdomain.as_deref(),
+        req.dns_name.as_deref(),
+        &base_slug,
+        true,
+        None,
+        &state.config.dns.zone,
+    )
+    .await?;
     let dns_srv = tpl.spec.dns.srv.clone();
+    let dns_public = dns_sel.dns_fqdn.is_some()
+        && (req.dns_public
+            || (req.dns_domain_id.is_none()
+                && req.dns_subdomain.is_none()
+                && req.dns_name.is_none()
+                && dns_sel.domain.as_ref().is_some_and(|d| d.public_enabled)));
 
     let initial_status = if req.start_immediately {
         ServerStatus::Starting
@@ -740,10 +1027,11 @@ pub async fn create_server(
             name, slug, template_id, runtime, owner_type, owner_user_id, owner_group_id,
             preferred_node, scheduling_mode, k8s_namespace, storage_class, storage_size_gi,
             env_vars, resource_limits, status, image,
-            dns_name, dns_public, dns_srv_service, dns_srv_port
+            dns_name, dns_public, dns_srv_service, dns_srv_port,
+            load_balancer_id, dns_domain_id, dns_fqdn, quota_exempt
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                $17, $18, $19, $20)
+                $17, $18, $19, $20, $21, $22, $23, $24)
         RETURNING id
         ",
     )
@@ -768,14 +1056,19 @@ pub async fn create_server(
     .bind(sqlx::types::Json(&limits))
     .bind(status_to_str(initial_status))
     .bind(&image)
-    .bind(&dns_name)
-    .bind(dns_name.is_some() && req.dns_public)
+    .bind(&dns_sel.dns_name)
+    .bind(dns_public)
     .bind(dns_srv.as_ref().map(|s| s.service.clone()))
     .bind(dns_srv.as_ref().map(|s| s.port.clone()))
+    .bind(chosen_lb.as_ref().map(|lb| lb.id))
+    .bind(dns_sel.domain.as_ref().map(|d| d.id))
+    .bind(&dns_sel.dns_fqdn)
+    .bind(req.quota_exempt)
     .fetch_one(&mut *tx)
     .await?;
 
     let server_id: Uuid = row.get("id");
+    let lb_id = chosen_lb.as_ref().map(|lb| lb.id);
 
     for port in &tpl.spec.ports {
         let exposure = if port.exposure == PortExposure::Internal {
@@ -783,10 +1076,26 @@ pub async fn create_server(
         } else {
             req.port_exposure.unwrap_or(port.exposure)
         };
+        let allocated_port = if exposure == PortExposure::Internal {
+            None
+        } else {
+            Some(
+                allocate_port_in_tx(
+                    &mut tx,
+                    lb_id,
+                    port.protocol,
+                    port.port,
+                    range_start,
+                    range_end,
+                    None,
+                )
+                .await?,
+            )
+        };
         sqlx::query(
             r"
-            INSERT INTO server_ports (server_id, name, port, protocol, exposure)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO server_ports (server_id, name, port, protocol, exposure, load_balancer_id, allocated_port, external_port)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
             ",
         )
         .bind(server_id)
@@ -794,12 +1103,14 @@ pub async fn create_server(
         .bind(port.port)
         .bind(port.protocol.as_k8s_str())
         .bind(exposure.as_str())
+        .bind(lb_id)
+        .bind(allocated_port)
         .execute(&mut *tx)
         .await?;
     }
     tx.commit().await?;
 
-    let mut server = load_server_record(&state.db, server_id).await?;
+    let (mut server, ctx) = load_server_with_ctx(&state.db, server_id).await?;
     let mut cluster_warning = None;
     match driver.ensure_server(&server, &tpl).await {
         Ok(()) => {
@@ -817,6 +1128,13 @@ pub async fn create_server(
         }
     }
 
+    if let Some(dns_warn) = sync_dns_for_server(&state, &server, None, None).await {
+        cluster_warning = Some(match cluster_warning {
+            Some(prev) => format!("{prev}; {dns_warn}"),
+            None => dns_warn,
+        });
+    }
+
     record_audit(
         &state.db,
         Some(principal.user_id),
@@ -829,12 +1147,13 @@ pub async fn create_server(
 
     Ok((
         StatusCode::CREATED,
-        Json(ServerResponse::new(
+        Json(ServerResponse::with_ctx(
             &state,
             server,
             cluster_warning,
             &principal,
             &[],
+            &ctx,
         )),
     ))
 }
@@ -855,9 +1174,20 @@ pub async fn update_server(
 
     let ownership_requested =
         req.owner_type.is_some() || req.owner_user_id.is_some() || req.owner_group_id.is_some();
-    if ownership_requested && !principal.is_admin() && !is_server_owner(&principal, &existing) {
+    if ownership_requested && !can_manage_server_access(&principal, &existing, &grants) {
         return Err(AppError::Forbidden(
-            "only the server owner or an admin can transfer ownership".to_string(),
+            "only the server owner, co-owner, or an admin can transfer ownership".to_string(),
+        ));
+    }
+
+    if req.quota_exempt.is_some_and(|qe| qe != existing.quota_exempt) && !principal.is_admin() {
+        return Err(AppError::Forbidden(
+            "only administrators can change quota exemption".to_string(),
+        ));
+    }
+    if existing.quota_exempt && !principal.is_admin() && req.resource_limits.is_some() {
+        return Err(AppError::Forbidden(
+            "specs on admin quota-exempt event servers are locked".to_string(),
         ));
     }
 
@@ -908,6 +1238,24 @@ pub async fn update_server(
         }
         None => existing.resource_limits.clone(),
     };
+    let quota_exempt = req.quota_exempt.unwrap_or(existing.quota_exempt);
+    let currently_running = matches!(
+        existing.status,
+        ServerStatus::Running | ServerStatus::Starting | ServerStatus::Degraded
+    );
+    check_resize_quota(
+        &state.db,
+        &principal,
+        existing.owner_type,
+        existing.owner_user_id,
+        existing.owner_group_id,
+        existing.id,
+        &resource_limits,
+        existing.storage_size_gi,
+        quota_exempt,
+        currently_running,
+    )
+    .await?;
 
     let image = match req.image {
         Some(ref img) if img.trim().is_empty() => None,
@@ -947,11 +1295,82 @@ pub async fn update_server(
         ),
     };
 
-    let dns_name = match req.dns_name.as_deref() {
-        Some(raw) => validate_dns_name(&state, Some(raw), Some(id)).await?,
-        None => existing.dns_name.clone(),
+    let old_fqdn = existing.dns_fqdn.clone().or_else(|| {
+        existing.dns_name.as_deref().and_then(|n| {
+            let z = state.config.dns.zone.trim().trim_end_matches('.');
+            (!z.is_empty()).then(|| format!("{n}.{z}"))
+        })
+    });
+    let old_srv_name = srv_record_name(&existing, old_fqdn.as_deref());
+
+    let (dns_domain_id, dns_name, dns_fqdn) =
+        if req.dns_domain_id.is_some() || req.dns_subdomain.is_some() || req.dns_name.is_some() {
+            let domain_to_use = req.dns_domain_id.or(existing.dns_domain_id);
+            let sub_raw = req.dns_subdomain.as_deref().or(req.dns_name.as_deref());
+            // When caller explicitly sends empty dns_name WITHOUT a dns_domain_id/subdomain, allow removing DNS;
+            // if dns_domain_id is set and sub_raw is "", check apex.
+            if req.dns_domain_id.is_none()
+                && req.dns_subdomain.is_none()
+                && req.dns_name.as_deref().is_some_and(|s| s.trim().is_empty())
+            {
+                (None, None, None)
+            } else {
+                let res = resolve_dns_selection(
+                    &state.db,
+                    &principal,
+                    domain_to_use,
+                    sub_raw,
+                    None,
+                    &existing.slug,
+                    false,
+                    Some(id),
+                    &state.config.dns.zone,
+                )
+                .await?;
+                (res.domain.map(|d| d.id), res.dns_name, res.dns_fqdn)
+            }
+        } else {
+            (existing.dns_domain_id, existing.dns_name.clone(), existing.dns_fqdn.clone())
+        };
+    let dns_public = dns_fqdn.is_some() && req.dns_public.unwrap_or(existing.dns_public);
+
+    let next_lb = if let Some(new_lb_id) = req.load_balancer_id
+        && Some(new_lb_id) != existing.load_balancer_id
+    {
+        resolve_load_balancer_choice(&state.db, &principal, Some(new_lb_id)).await?
+    } else {
+        None
     };
-    let dns_public = dns_name.is_some() && req.dns_public.unwrap_or(existing.dns_public);
+
+    let mut tx = state.db.begin().await?;
+    let next_lb_id = next_lb.as_ref().map(|lb| lb.id).or(existing.load_balancer_id);
+
+    if let Some(ref lb) = next_lb {
+        for sp in &existing.ports {
+            if sp.exposure == PortExposure::Internal {
+                continue;
+            }
+            let preferred = sp.effective_external_port();
+            let allocated = allocate_port_in_tx(
+                &mut tx,
+                Some(lb.id),
+                sp.protocol,
+                preferred,
+                lb.port_range_start,
+                lb.port_range_end,
+                None,
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE server_ports SET load_balancer_id = $2, allocated_port = $3, external_port = $3 WHERE id = $1",
+            )
+            .bind(sp.id)
+            .bind(lb.id)
+            .bind(allocated)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
 
     sqlx::query(
         r"
@@ -967,6 +1386,10 @@ pub async fn update_server(
             image = $10,
             dns_name = $11,
             dns_public = $12,
+            load_balancer_id = $13,
+            dns_domain_id = $14,
+            dns_fqdn = $15,
+            quota_exempt = $16,
             updated_at = NOW()
         WHERE id = $1
         ",
@@ -983,10 +1406,15 @@ pub async fn update_server(
     .bind(&image)
     .bind(&dns_name)
     .bind(dns_public)
-    .execute(&state.db)
+    .bind(next_lb_id)
+    .bind(dns_domain_id)
+    .bind(&dns_fqdn)
+    .bind(quota_exempt)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
-    let mut server = load_server_record(&state.db, id).await?;
+    let (mut server, ctx) = load_server_with_ctx(&state.db, id).await?;
     let mut cluster_warning = None;
     if let Ok(driver) = state.drivers.get(server.runtime) {
         match driver.ensure_server(&server, &tpl).await {
@@ -1000,6 +1428,20 @@ pub async fn update_server(
         }
     }
 
+    if let Some(dns_warn) = sync_dns_for_server(
+        &state,
+        &server,
+        old_fqdn.as_deref(),
+        old_srv_name.as_deref(),
+    )
+    .await
+    {
+        cluster_warning = Some(match cluster_warning {
+            Some(prev) => format!("{prev}; {dns_warn}"),
+            None => dns_warn,
+        });
+    }
+
     record_audit(
         &state.db,
         Some(principal.user_id),
@@ -1010,12 +1452,13 @@ pub async fn update_server(
     )
     .await;
 
-    Ok(Json(ServerResponse::new(
+    Ok(Json(ServerResponse::with_ctx(
         &state,
         server,
         cluster_warning,
         &principal,
         &grants,
+        &ctx,
     )))
 }
 
@@ -1032,6 +1475,27 @@ pub async fn delete_server(
         ));
     }
 
+    let old_fqdn = server.dns_fqdn.clone().or_else(|| {
+        server.dns_name.as_deref().and_then(|n| {
+            let z = state.config.dns.zone.trim().trim_end_matches('.');
+            (!z.is_empty()).then(|| format!("{n}.{z}"))
+        })
+    });
+    let old_srv_name = srv_record_name(&server, old_fqdn.as_deref());
+    let cf_zone_id = if let Some(did) = server.dns_domain_id {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT cloudflare_zone_id FROM dns_domains WHERE id = $1",
+        )
+        .bind(did)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+    } else {
+        None
+    };
+
     if let Ok(driver) = state.drivers.get(server.runtime) {
         match driver.delete_server(&server).await {
             Ok(()) | Err(RuntimeError::ClusterUnavailable(_) | RuntimeError::NotImplemented(_)) => {
@@ -1044,6 +1508,18 @@ pub async fn delete_server(
         .bind(id)
         .execute(&state.db)
         .await?;
+
+    let _ = state
+        .dns_sync
+        .sync_server(
+            old_fqdn.as_deref(),
+            old_srv_name.as_deref(),
+            None,
+            cf_zone_id.as_deref(),
+            true,
+            true,
+        )
+        .await;
 
     record_audit(
         &state.db,
@@ -1064,13 +1540,33 @@ pub async fn power_server(
     Path(id): Path<Uuid>,
     Json(req): Json<PowerRequest>,
 ) -> Result<Json<ServerResponse>, AppError> {
-    let mut server = load_server_record(&state.db, id).await?;
+    let (mut server, ctx) = load_server_with_ctx(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.power", &grants) {
         return Err(AppError::Forbidden(
             "missing permission server.power".to_string(),
         ));
     }
+
+    if matches!(req.action, PowerAction::Start | PowerAction::Restart) {
+        let already_running = matches!(
+            server.status,
+            ServerStatus::Running | ServerStatus::Starting | ServerStatus::Degraded
+        );
+        check_start_quota(
+            &state.db,
+            &principal,
+            server.owner_type,
+            server.owner_user_id,
+            server.owner_group_id,
+            server.id,
+            &server.resource_limits,
+            server.quota_exempt,
+            already_running,
+        )
+        .await?;
+    }
+
     let (_, tpl) = load_template_by_id_or_slug(&state.db, Some(server.template_id), None).await?;
     let driver = state.drivers.get(server.runtime)?;
 
@@ -1110,12 +1606,13 @@ pub async fn power_server(
     )
     .await;
 
-    Ok(Json(ServerResponse::new(
+    Ok(Json(ServerResponse::with_ctx(
         &state,
         server,
         cluster_warning,
         &principal,
         &grants,
+        &ctx,
     )))
 }
 
@@ -1407,6 +1904,7 @@ pub struct ServerGrantRecord {
     pub principal_type: OwnerType,
     pub principal_id: Uuid,
     pub principal_name: String,
+    pub role: ServerRole,
     pub permissions: Vec<String>,
 }
 
@@ -1415,6 +1913,8 @@ pub struct ServerGrantRecord {
 pub struct UpsertServerGrantRequest {
     pub principal_type: OwnerType,
     pub principal_id: Uuid,
+    pub role: Option<ServerRole>,
+    #[serde(default)]
     pub permissions: Vec<String>,
 }
 
@@ -1430,7 +1930,7 @@ pub async fn list_server_permissions(
     }
     let rows = sqlx::query(
         r"
-        SELECT sp.id, sp.principal_type, sp.principal_id, sp.permissions,
+        SELECT sp.id, sp.principal_type, sp.principal_id, sp.role, sp.permissions,
                COALESCE(u.username, g.authentik_group_name, sp.principal_id::text) AS principal_name
         FROM server_permissions sp
         LEFT JOIN users u ON sp.principal_type = 'user' AND u.id = sp.principal_id
@@ -1449,6 +1949,8 @@ pub async fn list_server_permissions(
         let Some(principal_type) = OwnerType::parse(&ptype_str) else {
             continue;
         };
+        let role_str: String = r.try_get("role").unwrap_or_else(|_| "custom".to_string());
+        let role = ServerRole::parse(&role_str).unwrap_or(ServerRole::Custom);
         let perms_val: serde_json::Value = r.get("permissions");
         let permissions: Vec<String> = serde_json::from_value(perms_val).unwrap_or_default();
         out.push(ServerGrantRecord {
@@ -1456,6 +1958,7 @@ pub async fn list_server_permissions(
             principal_type,
             principal_id: r.get("principal_id"),
             principal_name: r.get("principal_name"),
+            role,
             permissions,
         });
     }
@@ -1469,21 +1972,36 @@ pub async fn upsert_server_permission(
     Json(req): Json<UpsertServerGrantRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let server = load_server_record(&state.db, id).await?;
-    if !principal.is_admin() && !is_server_owner(&principal, &server) {
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_manage_server_access(&principal, &server, &grants) {
         return Err(AppError::Forbidden(
-            "only the server owner or an admin can manage server permissions".to_string(),
+            "only the server owner, co-owner, or an admin can manage server permissions".to_string(),
         ));
     }
 
+    let role = req.role.unwrap_or(ServerRole::Custom);
+    let candidate_perms: Vec<String> = if role == ServerRole::Custom {
+        req.permissions
+    } else {
+        role.permissions().iter().map(ToString::to_string).collect()
+    };
+
+    let caller_is_co_owner = !principal.is_admin()
+        && !is_server_owner(&principal, &server)
+        && can_access_server(&principal, &server, "server.access.manage", &grants);
+
     let mut clean_perms = BTreeSet::new();
-    for p in &req.permissions {
+    for p in &candidate_perms {
         let perm = p.trim();
         if !SERVER_GRANTABLE_PERMISSIONS.contains(&perm) {
             return Err(AppError::BadRequest(format!(
                 "permission '{perm}' is not grantable at server scope"
             )));
         }
-        if !principal.is_admin() && !principal.permissions.contains(perm) {
+        if !(principal.is_admin()
+            || principal.permissions.contains(perm)
+            || caller_is_co_owner && can_access_server(&principal, &server, perm, &grants))
+        {
             return Err(AppError::Forbidden(format!(
                 "cannot grant permission '{perm}' that you do not hold"
             )));
@@ -1505,16 +2023,18 @@ pub async fn upsert_server_permission(
         serde_json::to_value(&perms_vec).map_err(|e| AppError::BadRequest(e.to_string()))?;
     let row = sqlx::query(
         r"
-        INSERT INTO server_permissions (server_id, principal_type, principal_id, permissions)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO server_permissions (server_id, principal_type, principal_id, role, permissions)
+        VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (server_id, principal_type, principal_id) DO UPDATE
-        SET permissions = EXCLUDED.permissions
+        SET role = EXCLUDED.role,
+            permissions = EXCLUDED.permissions
         RETURNING id
         ",
     )
     .bind(id)
     .bind(ptype)
     .bind(req.principal_id)
+    .bind(role.as_str())
     .bind(perms_json)
     .fetch_one(&state.db)
     .await?;
@@ -1530,6 +2050,7 @@ pub async fn upsert_server_permission(
             "grantId": grant_id,
             "principalType": ptype,
             "principalId": req.principal_id,
+            "role": role.as_str(),
             "permissions": perms_vec,
         }),
     )
@@ -1544,9 +2065,11 @@ pub async fn delete_server_permission(
     Path((id, grant_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let server = load_server_record(&state.db, id).await?;
-    if !principal.is_admin() && !is_server_owner(&principal, &server) {
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_manage_server_access(&principal, &server, &grants) {
         return Err(AppError::Forbidden(
-            "only the server owner or an admin can delete server permissions".to_string(),
+            "only the server owner, co-owner, or an admin can delete server permissions"
+                .to_string(),
         ));
     }
     let res = sqlx::query("DELETE FROM server_permissions WHERE id = $1 AND server_id = $2")
@@ -1594,9 +2117,10 @@ pub async fn list_share_targets(
     Path(id): Path<Uuid>,
 ) -> Result<Json<ShareTargetsResponse>, AppError> {
     let server = load_server_record(&state.db, id).await?;
-    if !principal.is_admin() && !is_server_owner(&principal, &server) {
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_manage_server_access(&principal, &server, &grants) {
         return Err(AppError::Forbidden(
-            "only the server owner or an admin can share this server".to_string(),
+            "only the server owner, co-owner, or an admin can share this server".to_string(),
         ));
     }
 

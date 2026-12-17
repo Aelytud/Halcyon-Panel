@@ -68,6 +68,39 @@
     return s?.name ?? p.serverSlug ?? p.name;
   }
 
+  function nodeServers(n: ClusterNode): {
+    running: number;
+    total: number;
+    runningPods: NodeWorkload[];
+    stoppedServers: Server[];
+  } {
+    const runningPods = split(n).games;
+    const runningIds = new Set<string>();
+    for (const p of runningPods) {
+      if (p.serverId) runningIds.add(p.serverId);
+    }
+    for (const s of servers) {
+      if (
+        s.activeNode === n.name &&
+        (s.status === 'running' || s.status === 'starting' || s.status === 'degraded')
+      ) {
+        runningIds.add(s.id);
+      }
+    }
+    const allOnNode = servers.filter(
+      (s) =>
+        runningIds.has(s.id) ||
+        s.activeNode === n.name ||
+        (!s.activeNode && s.preferredNode === n.name)
+    );
+    const stoppedServers = allOnNode
+      .filter((s) => !runningIds.has(s.id))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const running = runningIds.size;
+    const total = Math.max(allOnNode.length, runningIds.size);
+    return { running, total, runningPods, stoppedServers };
+  }
+
   interface Seg {
     key: string;
     label: string;
@@ -225,7 +258,7 @@
             <span role="columnheader">Up for</span>
           </div>
           {#each nodes as n (n.name)}
-            {@const { games } = split(n)}
+            {@const ns = nodeServers(n)}
             {@const warn = flags(n)}
             <button
               type="button"
@@ -246,7 +279,9 @@
                 <span role="cell">{@render bar(n, 'cpu')}</span>
                 <span role="cell">{@render bar(n, 'mem')}</span>
                 <span role="cell" class="nd-num">{n.workloads?.length ?? 'N/A'}{#if n.podsAllocatable}{" "}<small>/ {n.podsAllocatable}</small>{/if}</span>
-                <span role="cell" class="nd-num">{hasBreakdown ? games.length : ''}</span>
+                <span role="cell" class="nd-num" title={`${ns.running} started · ${ns.total} on this node`}>
+                  {#if ns.total > 0}{ns.running} <small>/ {ns.total}</small>{:else}0{/if}
+                </span>
                 <span role="cell" class="nd-up">
                   {n.readySince ? since(n.readySince) : ''}
                   {#each warn as w (w)}<span class="nd-flag">{w}</span>{/each}
@@ -269,6 +304,7 @@
 
   {#if selected}
     {@const { games, other } = split(selected)}
+    {@const selectedNs = nodeServers(selected)}
     {@const c = totals(selected, 'cpu')}
     {@const m = totals(selected, 'mem')}
     {@const podCount = selected.workloads?.length ?? 0}
@@ -314,17 +350,24 @@
 
       <div class="u-section">
         <h2 class="u-section-title">Game servers here</h2>
-        {#if games.length === 0}
-          <p class="nd-none">No Halcyon servers are running here.</p>
+        {#if selectedNs.runningPods.length === 0 && selectedNs.stoppedServers.length === 0}
+          <p class="nd-none">No Halcyon servers are placed or running on this node.</p>
         {:else}
           <ul class="nd-list">
-            {#each games as p (p.name)}
+            {#each selectedNs.runningPods as p (p.name)}
               <li>
                 <a href={p.serverId ? `/servers/${p.serverId}` : undefined} class="nd-li-name">{serverLabel(p)}</a>
                 <span class="nd-li-meta">
-                  {#if p.phase !== 'Running'}<span class="nd-bad">{p.phase}</span>{:else if p.startedAt}up {since(p.startedAt)}{/if}{#if p.restarts} · {p.restarts} {p.restarts === 1 ? 'restart' : 'restarts'}{/if}
+                  {#if p.phase !== 'Running'}<span class="nd-bad">{p.phase}</span>{:else if p.startedAt}up {since(p.startedAt)}{:else}running{/if}{#if p.restarts} · {p.restarts} {p.restarts === 1 ? 'restart' : 'restarts'}{/if}
                 </span>
                 <span class="nd-li-res">{coresOf(p.cpuRequestMilli)} · {bytesOf(p.memoryRequestBytes)}</span>
+              </li>
+            {/each}
+            {#each selectedNs.stoppedServers as s (s.id)}
+              <li>
+                <a href={`/servers/${s.id}`} class="nd-li-name is-muted">{s.name}</a>
+                <span class="nd-li-meta">Stopped</span>
+                <span class="nd-li-res">{formatCores(s.resourceLimits.cpuLimit)} · {formatMemory(s.resourceLimits.memoryLimit)}</span>
               </li>
             {/each}
           </ul>
@@ -394,7 +437,7 @@
   .nd-legend i[data-kind='use'] { width: 2px; height: 10px; border-radius: 1px; background: var(--ink); }
 
   .nd-rows { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; }
-  .nd-row { display: grid; grid-template-columns: minmax(190px, 1.2fr) minmax(170px, 1fr) minmax(170px, 1fr) 76px 64px minmax(110px, 0.8fr); align-items: center; gap: 20px; padding: 12px 18px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; }
+  .nd-row { display: grid; grid-template-columns: minmax(190px, 1.2fr) minmax(170px, 1fr) minmax(170px, 1fr) 76px 96px minmax(110px, 0.8fr); align-items: center; gap: 20px; padding: 12px 18px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; }
   .nd-row-head { padding-block: 9px; border-top: 0; font-size: 13px; font-weight: 550; color: var(--ink); background: var(--bg-000); box-shadow: inset 0 -1px 0 var(--line-strong); }
   button.nd-row { cursor: pointer; transition: background-color 120ms ease; }
   button.nd-row:hover, button.nd-row[aria-selected='true'] { background: var(--bg-200); }

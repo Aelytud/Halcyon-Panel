@@ -15,7 +15,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{PortExposure, Server};
+use crate::models::{PortExposure, Server, ServerPort};
 
 /// `dns:` in `halcyon.yaml`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -27,10 +27,11 @@ pub struct DnsConfig {
     pub zone: String,
     /// TTL in seconds for every record.
     pub ttl: u32,
-    /// Publish names inside the network (needs an external-dns with
-    /// `--annotation-filter=halcyon.io/dns-scope in (internal)`).
+    /// Publish names inside the network (via `UniFi` DNS or internal external-dns).
     pub internal: bool,
     pub public: PublicDnsConfig,
+    pub cloudflare: CloudflareDnsConfig,
+    pub unifi: UnifiDnsConfig,
 }
 
 impl Default for DnsConfig {
@@ -41,6 +42,46 @@ impl Default for DnsConfig {
             ttl: 300,
             internal: true,
             public: PublicDnsConfig::default(),
+            cloudflare: CloudflareDnsConfig::default(),
+            unifi: UnifiDnsConfig::default(),
+        }
+    }
+}
+
+/// Direct Cloudflare API v4 integration (auto-discovers zones and syncs A/CNAME/SRV records).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloudflareDnsConfig {
+    /// Enable direct Cloudflare API v4 record management & zone discovery.
+    pub enabled: bool,
+    /// Cloudflare API token (`Zone:Read`, `DNS:Edit`). Prefer env `HALCYON_DNS__CLOUDFLARE__API_TOKEN`.
+    pub api_token: Option<String>,
+}
+
+/// Direct `UniFi` Network Integration API v1 DNS policy sync for internal LAN records.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UnifiDnsConfig {
+    /// Enable direct `UniFi` internal DNS record creation (`A_RECORD` and `SRV_RECORD`).
+    pub enabled: bool,
+    /// `UniFi` gateway URL, e.g. `https://10.10.11.1`.
+    pub url: String,
+    /// `UniFi` site internal reference (`default` on most controllers).
+    pub site: String,
+    /// `UniFi` Integration API key (`X-API-KEY`). Prefer env `HALCYON_DNS__UNIFI__API_KEY`.
+    pub api_key: Option<String>,
+    /// Accept self-signed TLS certificates from the local `UniFi` controller.
+    pub insecure_tls: bool,
+}
+
+impl Default for UnifiDnsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            site: "default".to_string(),
+            api_key: None,
+            insecure_tls: true,
         }
     }
 }
@@ -111,18 +152,37 @@ pub fn is_valid_label(s: &str) -> bool {
         && !s.ends_with('-')
 }
 
+/// Validates a DNS zone such as `halcyon.andefy.com` or `lostattack.com` (at least two labels).
+pub fn is_valid_zone(s: &str) -> bool {
+    let z = s.trim().trim_end_matches('.');
+    !z.is_empty() && z.len() <= 253 && z.contains('.') && z.split('.').all(is_valid_label)
+}
+
+/// Validates a relative subdomain under a zone: empty `""` (apex) or dot-separated labels like `mc` or `eu.mc`.
+pub fn is_valid_subdomain(s: &str) -> bool {
+    let clean = s.trim().trim_end_matches('.');
+    if clean.is_empty() {
+        return true;
+    }
+    clean.len() <= 200 && clean.split('.').all(is_valid_label)
+}
+
 fn is_ip(s: &str) -> bool {
     s.parse::<std::net::IpAddr>().is_ok()
 }
 
-/// The records for one server, or `None` when it has no name (or names are off).
-pub fn plan(server: &Server, cfg: &DnsConfig) -> Option<ServerDns> {
-    if !cfg.enabled || cfg.zone.trim().is_empty() {
-        return None;
-    }
-    let label = server.dns_name.as_deref()?;
-    let zone = cfg.zone.trim().trim_end_matches('.');
-    let hostname = format!("{label}.{zone}");
+/// Computes the DNS plan for an explicit FQDN, internal IP, and public target,
+/// using each port's permanent `allocated_port` when present.
+pub fn plan_with_targets(
+    server: &Server,
+    fqdn: &str,
+    ttl: u32,
+    internal_enabled: bool,
+    internal_target: Option<&str>,
+    public_enabled: bool,
+    public_target: Option<&str>,
+) -> ServerDns {
+    let hostname = fqdn.trim().trim_end_matches('.').to_ascii_lowercase();
 
     let srv_port = server
         .dns_srv_port
@@ -134,37 +194,54 @@ pub fn plan(server: &Server, cfg: &DnsConfig) -> Option<ServerDns> {
             .iter()
             .find(|p| p.exposure == PortExposure::LoadBalancer)
     });
-    let lb_ip = game_port.and_then(|p| p.external_ip.clone());
+    let lb_ip = internal_target
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            server
+                .load_balancer_internal_ip
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+        .or_else(|| game_port.and_then(|p| p.external_ip.clone()));
 
     let mut problem = None;
     if game_port.is_none_or(|p| p.exposure != PortExposure::LoadBalancer) {
         problem = Some(
-            "The game port is not exposed through a LoadBalancer, so there is no address to point the name at."
+            "The game port is not exposed through a LoadBalancer, so there is no endpoint to point the name at."
                 .to_string(),
         );
     }
 
+    let ext_port = game_port.map(ServerPort::effective_external_port);
     let srv = server
         .dns_srv_service
         .as_deref()
         .zip(game_port)
-        .map(|(svc, p)| {
+        .zip(ext_port)
+        .map(|((svc, p), port)| {
             (
                 format!(
                     "_{svc}._{}.{hostname}",
                     p.protocol.as_k8s_str().to_ascii_lowercase()
                 ),
-                format!("0 5 {} {hostname}.", p.port),
+                format!("0 5 {port} {hostname}."),
             )
         });
 
     let mut records = Vec::new();
     let mut scopes = Vec::new();
-    if cfg.internal {
-        scopes.push((DnsScope::Internal, lb_ip.clone()));
+    if internal_enabled {
+        scopes.push((DnsScope::Internal, lb_ip));
     }
-    if cfg.public.enabled && server.dns_public && !cfg.public.target.trim().is_empty() {
-        scopes.push((DnsScope::Public, Some(cfg.public.target.trim().to_string())));
+    if let Some(pub_t) = public_target.map(str::trim).filter(|s| !s.is_empty())
+        && public_enabled
+        && server.dns_public
+    {
+        scopes.push((DnsScope::Public, Some(pub_t.to_string())));
     }
     for (scope, target) in scopes {
         let kind = match &target {
@@ -176,7 +253,7 @@ pub fn plan(server: &Server, cfg: &DnsConfig) -> Option<ServerDns> {
             kind: kind.to_string(),
             name: hostname.clone(),
             value: target,
-            ttl: cfg.ttl,
+            ttl,
         });
         if let Some((name, value)) = &srv {
             records.push(DnsRecord {
@@ -184,22 +261,46 @@ pub fn plan(server: &Server, cfg: &DnsConfig) -> Option<ServerDns> {
                 kind: "SRV".to_string(),
                 name: name.clone(),
                 value: Some(value.clone()),
-                ttl: cfg.ttl,
+                ttl,
             });
         }
     }
 
-    let address = match (srv.is_some(), game_port) {
-        (false, Some(p)) => format!("{hostname}:{}", p.port),
+    let address = match (srv.is_some(), ext_port) {
+        (false, Some(p)) => format!("{hostname}:{p}"),
         _ => hostname.clone(),
     };
 
-    Some(ServerDns {
+    ServerDns {
         hostname,
         address,
         records,
         problem,
-    })
+    }
+}
+
+/// Legacy single-zone planner (prefers `server.dns_fqdn` when set).
+pub fn plan(server: &Server, cfg: &DnsConfig) -> Option<ServerDns> {
+    let fqdn = if let Some(f) = server.dns_fqdn.as_deref().filter(|s| !s.is_empty()) {
+        f.to_string()
+    } else {
+        if !cfg.enabled || cfg.zone.trim().is_empty() {
+            return None;
+        }
+        let label = server.dns_name.as_deref()?;
+        let zone = cfg.zone.trim().trim_end_matches('.');
+        format!("{label}.{zone}")
+    };
+
+    Some(plan_with_targets(
+        server,
+        &fqdn,
+        cfg.ttl,
+        cfg.internal,
+        None,
+        cfg.public.enabled,
+        Some(cfg.public.target.trim()),
+    ))
 }
 
 #[cfg(test)]

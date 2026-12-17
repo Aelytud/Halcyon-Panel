@@ -20,6 +20,7 @@
     KeyValueEditor,
     NumberInput,
     Card,
+    Segmented,
     Select,
     Sparkline,
     Status,
@@ -61,8 +62,10 @@
     type ScheduleRecord,
     type FileEntry,
     type Group,
+    type LoadBalancer,
     type Server,
     type ServerPort,
+    type ServerRole,
     type ServerStats,
     type TemplateRecord,
     type UserSummary
@@ -74,8 +77,28 @@
     principalType: 'user' | 'group';
     principalId: string;
     principalName: string;
+    role?: ServerRole;
     permissions: string[];
   }
+
+  const ROLE_OPTIONS: { value: ServerRole; label: string }[] = [
+    { value: 'viewer', label: 'Viewer' },
+    { value: 'operator', label: 'Admin' },
+    { value: 'co_owner', label: 'Co-Owner' },
+    { value: 'custom', label: 'Custom' }
+  ];
+  const ROLE_LABELS: Record<ServerRole, string> = {
+    viewer: 'Viewer (read-only)',
+    operator: 'Admin (operator)',
+    co_owner: 'Co-Owner (superuser)',
+    custom: 'Custom'
+  };
+  const ROLE_DESCRIPTIONS: Record<ServerRole, string> = {
+    viewer: 'Read-only access: view status, live console logs, and browse files.',
+    operator: 'Day-to-day server administration: power, console commands, files, backups, schedules, mods, and settings.',
+    co_owner: 'Full server superuser: all operator controls plus deleting the server and managing user/group access.',
+    custom: 'Choose individual permissions manually below.'
+  };
 
   const GRANT_GROUPS: { title: string; perms: { key: string; label: string }[] }[] = [
     { title: 'Server', perms: [{ key: 'server.view', label: 'See the server' }, { key: 'server.power', label: 'Start, stop and restart' }] },
@@ -132,8 +155,10 @@
   let memHistory = $state<number[]>([]);
 
   let dnsInfo = $state<DnsInfo | null>(null);
+  let loadBalancers = $state<LoadBalancer[]>([]);
   $effect(() => {
     void api.get<DnsInfo>('/dns').then((d) => (dnsInfo = d.enabled ? d : null)).catch(() => (dnsInfo = null));
+    void api.get<LoadBalancer[]>('/load-balancers').then((lbs) => (loadBalancers = lbs)).catch(() => (loadBalancers = []));
   });
 
   $effect(() => {
@@ -637,7 +662,8 @@
   let grantDrawer = $state(false);
   let grantType = $state<'user' | 'group'>('user');
   let grantTarget = $state('');
-  let grantPerms = $state<string[]>(['server.view', 'server.console.read']);
+  let grantRole = $state<ServerRole>('viewer');
+  let grantPerms = $state<string[]>(['server.view', 'server.console.read', 'server.files.read']);
   let savingGrant = $state(false);
 
   async function loadGrants(): Promise<void> {
@@ -670,9 +696,10 @@
   function editGrant(g: Grant | null): void {
     grantType = g?.principalType ?? 'user';
     grantTarget = g?.principalId ?? '';
+    grantRole = g?.role ?? 'viewer';
     grantPerms = g
       ? [...g.permissions]
-      : ['server.view', 'server.console.read'].filter((p) => isAdmin() || hasPerm(p));
+      : ['server.view', 'server.console.read', 'server.files.read'].filter((p) => isAdmin() || hasPerm(p));
     grantDrawer = true;
   }
 
@@ -680,7 +707,12 @@
     if (!grantTarget) return;
     savingGrant = true;
     try {
-      await api.post(`/servers/${serverId}/permissions`, { principalType: grantType, principalId: grantTarget, permissions: grantPerms });
+      await api.post(`/servers/${serverId}/permissions`, {
+        principalType: grantType,
+        principalId: grantTarget,
+        role: grantRole,
+        permissions: grantRole === 'custom' ? grantPerms : []
+      });
       await loadGrants();
       grantDrawer = false;
       pushToast({ title: 'Access saved', tone: 'success' });
@@ -699,7 +731,15 @@
 
   const grantColumns: TableColumn<Grant>[] = [
     { key: 'principalName', label: 'User or group', render: principalCell },
-    { key: 'permissions', label: 'Can', text: (g) => (g.permissions.length === ALL_PERMS.length ? 'Everything' : ALL_PERMS.filter((p) => g.permissions.includes(p.key)).map((p) => p.label.toLowerCase()).join(', ')) }
+    {
+      key: 'role',
+      label: 'Role',
+      text: (g) => {
+        const r = g.role ?? 'custom';
+        if (r !== 'custom') return ROLE_LABELS[r];
+        return ALL_PERMS.filter((p) => g.permissions.includes(p.key)).map((p) => p.label.toLowerCase()).join(', ') || 'Custom';
+      }
+    }
   ];
 
   const portColumns: TableColumn<ServerPort>[] = [
@@ -707,7 +747,7 @@
     { key: 'port', label: 'Container port', mono: true, num: true },
     { key: 'protocol', label: 'Protocol', mono: true },
     { key: 'exposure', label: 'Exposure' },
-    { key: 'endpoint', label: 'Public address', render: endpointCell }
+    { key: 'endpoint', label: 'External port', render: endpointCell }
   ];
 
   // --- Backups ---------------------------------------------------------------------------
@@ -914,18 +954,48 @@
   let portOpen = $state(false);
   let portName = $state('rcon');
   let portNum = $state(25575);
+  let portExternal = $state<number | undefined>(undefined);
   let portProto = $state<'TCP' | 'UDP'>('TCP');
   let portExposure = $state<'loadbalancer' | 'nodeport' | 'hostport' | 'internal'>('loadbalancer');
   let savingPort = $state(false);
+  let savingLb = $state(false);
   let deletePort = $state<ServerPort | null>(null);
+
+  const serverLb = $derived(
+    loadBalancers.find((lb) => lb.id === server?.loadBalancerId)
+      ?? loadBalancers.find((lb) => lb.isDefault)
+      ?? loadBalancers[0]
+      ?? null
+  );
+
+  async function changeLoadBalancer(nextLbId: string): Promise<void> {
+    if (!server || !nextLbId || nextLbId === server.loadBalancerId) return;
+    savingLb = true;
+    try {
+      server = await api.patch<Server>(`/servers/${serverId}`, { loadBalancerId: nextLbId });
+      pushToast({ title: 'Load balancer updated', description: 'Fixed ports and DNS records updated.', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Could not change load balancer', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      savingLb = false;
+    }
+  }
 
   async function addPort(): Promise<void> {
     savingPort = true;
     try {
-      const p = await api.post<ServerPort>(`/servers/${serverId}/ports`, { name: portName.trim() || 'port', port: Number(portNum), protocol: portProto, exposure: portExposure });
+      const ext = portExposure === 'internal' || !portExternal ? undefined : Number(portExternal);
+      const p = await api.post<ServerPort>(`/servers/${serverId}/ports`, {
+        name: portName.trim() || 'port',
+        port: Number(portNum),
+        protocol: portProto,
+        exposure: portExposure,
+        ...(ext ? { externalPort: ext } : {})
+      });
       if (server) server = { ...server, ports: [...server.ports, p] };
       portOpen = false;
-      pushToast({ title: `Port ${p.port}/${p.protocol} added`, tone: 'success' });
+      portExternal = undefined;
+      pushToast({ title: `Port ${p.allocatedPort ?? p.port}/${p.protocol} added`, tone: 'success' });
     } catch (err) {
       pushToast({ title: 'Could not add the port', description: errorMessage(err), tone: 'danger' });
     } finally {
@@ -1103,6 +1173,16 @@
     }
   }
 
+  async function toggleQuotaExempt(next: boolean): Promise<void> {
+    if (!server || !isAdmin()) return;
+    try {
+      server = await api.patch<Server>(`/servers/${serverId}`, { quotaExempt: next });
+      pushToast({ title: next ? 'Marked quota-exempt event server' : 'Quota exemption removed', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Could not update quota exemption', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
   const nodeOptions = $derived([{ value: '', label: 'Any node (scheduler decides)' }, ...nodes.map((n) => ({ value: n.name, label: `${n.name}${n.ready ? '' : ' (not ready)'}` }))]);
 </script>
 
@@ -1114,7 +1194,14 @@
 {/snippet}
 
 {#snippet endpointCell(p: ServerPort)}
-  {#if p.externalIp}<CopyValue value={`${p.externalIp}:${p.externalPort || p.port}`} />{:else}<span class="u-muted">{p.exposure === 'internal' ? 'Cluster only' : 'Waiting for an address'}</span>{/if}
+  {@const extPort = p.allocatedPort ?? p.externalPort ?? p.port}
+  {#if p.exposure === 'internal'}
+    <span class="u-muted">Cluster only</span>
+  {:else if server?.dns?.hostname}
+    <CopyValue value={`${server.dns.hostname}:${extPort}`} />
+  {:else}
+    <span class="u-mono">{extPort}</span>
+  {/if}
 {/snippet}
 
 {#snippet backupState(b: BackupRecord)}
@@ -1383,8 +1470,26 @@
       </div>
     {:else if tab === 'network' && server}
       {#if dnsInfo}<ServerAddress {server} info={dnsInfo} canEdit={canEditConfig} onsaved={(s) => (server = s)} />{/if}
+      {#if loadBalancers.length > 0}
+        <Card title="Load balancer route" description={serverLb ? `Fixed port pool ${serverLb.portRangeStart}–${serverLb.portRangeEnd}${serverLb.publicTarget ? ` · Public target ${serverLb.publicTarget}` : ''}` : 'Select which LoadBalancer endpoint routes traffic to this server.'}>
+          {#if loadBalancers.length > 1}
+            <Select
+              label="Assigned load balancer"
+              value={server.loadBalancerId ?? serverLb?.id ?? ''}
+              disabled={!canEditConfig || savingLb}
+              options={loadBalancers.map((lb) => ({
+                value: lb.id,
+                label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ${lb.portRangeStart}–${lb.portRangeEnd}`
+              }))}
+              onchange={(v) => void changeLoadBalancer(v)}
+            />
+          {:else if serverLb}
+            <p class="u-muted" style="margin: 0">{serverLb.name}{serverLb.publicTarget ? ` (${serverLb.publicTarget})` : ''} · Fixed port pool {serverLb.portRangeStart}–{serverLb.portRangeEnd}</p>
+          {/if}
+        </Card>
+      {/if}
       <div class="sd-users-head">
-        <p class="u-muted">The ports players and tools connect to. The first public one is the join address.</p>
+        <p class="u-muted">Permanent port allocations routed via the server's load balancer (never dynamic across restarts).</p>
         {#if canEditConfig}<Button size="sm" variant="primary" icon="plus" onclick={() => (portOpen = true)}>Add port</Button>{/if}
       </div>
       <Table columns={portColumns} rows={server.ports} rowKey={(p) => p.id}>
@@ -1395,15 +1500,18 @@
       </Table>
     {:else if tab === 'users'}
       <div class="sd-users-head">
-        <p class="u-muted">{server?.ownerName ? `The owner (${server.ownerName})` : 'The owner'} can do everything. Give other people only what they need.</p>
+        <p class="u-muted">{server?.ownerName ? `The owner (${server.ownerName})` : 'The owner'} has full control. Assign Viewer (read-only), Admin (operator), or Co-Owner (full superuser) to others.</p>
         {#if canShare}<Button size="sm" variant="primary" icon="plus" onclick={() => editGrant(null)}>Add user or group</Button>{/if}
       </div>
       <Table columns={grantColumns} rows={grants} rowKey={(g) => g.id}>
         {#snippet rowActions(g)}
-          {#if canShare}<Button size="sm" variant="ghost" onclick={() => void revoke(g)}>Remove</Button>{/if}
+          {#if canShare}
+            <Button size="sm" variant="ghost" onclick={() => editGrant(g)}>Edit</Button>
+            <Button size="sm" variant="ghost" onclick={() => void revoke(g)}>Remove</Button>
+          {/if}
         {/snippet}
         {#snippet empty()}
-          <EmptyState title="Only the owner has access" description="Add a friend or an Authentik group to share this server." />
+          <EmptyState title="Only the owner has access" description="Add a friend or an Authentik group with Viewer, Admin, or Co-Owner access." />
         {/snippet}
       </Table>
     {:else if tab === 'activity'}
@@ -1425,14 +1533,29 @@
           </form>
         </Card>
         <Card title="Resources" description="What the server may use. Kubernetes reserves part of it on a node; a bigger server needs a node with that much free.">
+          {#if server.quotaExempt}
+            <Callout tone="info" word="Event server (quota-exempt)">
+              This server does not count against the owner's contingent.{isAdmin() ? '' : ' Resource specs are locked by an administrator.'}
+            </Callout>
+          {/if}
           <form class="sd-res" onsubmit={saveResources}>
-            <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono />
-            <Input bind:value={resMem} label="Memory (GiB)" type="number" step="0.5" min="0.25" mono />
-            <Button type="submit" loading={savingRes} disabled={!canEditConfig}>Save</Button>
+            <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
+            <Input bind:value={resMem} label="Memory (GiB)" type="number" step="0.5" min="0.25" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
+            <Button type="submit" loading={savingRes} disabled={!canEditConfig || (server.quotaExempt && !isAdmin())}>Save</Button>
           </form>
           <p class="sd-res-note">
             Reserves {coresOf(need.cpu)} and {bytesOf(need.mem)} on its node{#if roomiest}; the roomiest node has {coresOf(roomiest.cpu)} and {bytesOf(roomiest.mem)} free{/if}.
           </p>
+          {#if isAdmin()}
+            <div style="margin-top: var(--space-3)">
+              <Switch
+                label="Exclude from owner's contingent (event mode)"
+                description="Locks CPU and memory edits for non-admins and does not count toward quotas."
+                checked={Boolean(server.quotaExempt)}
+                onchange={(v) => void toggleQuotaExempt(v)}
+              />
+            </div>
+          {/if}
         </Card>
         <Card title="Details">
           <KeyValue
@@ -1529,12 +1652,25 @@
   <div class="sd-grant">
     <div class="sd-grid-2">
       <Input bind:value={portName} label="Name" mono />
-      <NumberInput bind:value={portNum} label="Port" min={1} max={65535} />
+      <NumberInput bind:value={portNum} label="Container port" min={1} max={65535} />
     </div>
     <div class="sd-grid-2">
       <Select value={portProto} label="Protocol" options={[{ value: 'TCP', label: 'TCP' }, { value: 'UDP', label: 'UDP' }]} onchange={(v) => (portProto = v === 'UDP' ? 'UDP' : 'TCP')} />
-      <Select value={portExposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer IP' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }, { value: 'internal', label: 'Inside the cluster only' }]} onchange={(v) => (portExposure = v as typeof portExposure)} />
+      {#if isAdmin()}
+        <Select value={portExposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }, { value: 'internal', label: 'Inside the cluster only' }]} onchange={(v) => (portExposure = v as typeof portExposure)} />
+      {:else}
+        <Select value={portExposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Public domain / LB' }, { value: 'internal', label: 'Inside the cluster only' }]} onchange={(v) => (portExposure = v === 'internal' ? 'internal' : 'loadbalancer')} />
+      {/if}
     </div>
+    {#if portExposure !== 'internal'}
+      <NumberInput
+        bind:value={portExternal}
+        label="External port (optional)"
+        min={serverLb?.portRangeStart ?? dnsInfo?.portRangeStart ?? 1024}
+        max={serverLb?.portRangeEnd ?? dnsInfo?.portRangeEnd ?? 65535}
+        hint={`Leave empty to auto-allocate from ${serverLb?.portRangeStart ?? dnsInfo?.portRangeStart ?? 25500}–${serverLb?.portRangeEnd ?? dnsInfo?.portRangeEnd ?? 25999}`}
+      />
+    {/if}
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (portOpen = false)}>Cancel</Button>
@@ -1542,7 +1678,7 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={grantDrawer} title="Server access" description="What this person or group may do on this server." width="460px" onclose={() => (grantDrawer = false)}>
+<Drawer open={grantDrawer} title="Server access" description="Give a friend or group read-only, admin, co-owner, or custom access." width="500px" onclose={() => (grantDrawer = false)}>
   <div class="sd-grant">
     <Select
       label="Give access to"
@@ -1562,23 +1698,30 @@
       placeholder="Choose…"
       options={grantType === 'user' ? users.map((u) => ({ value: u.id, label: u.displayName ?? u.username })) : groups.map((g) => ({ value: g.id, label: g.authentikGroupName }))}
     />
-    {#each GRANT_GROUPS as group (group.title)}
-      <fieldset class="sd-perm">
-        <legend>{group.title}</legend>
-        {#each group.perms as p (p.key)}
-          <Checkbox
-            label={p.label}
-            disabled={!isAdmin() && !hasPerm(p.key)}
-            checked={grantPerms.includes(p.key)}
-            onchange={(on) => (grantPerms = on ? [...grantPerms, p.key] : grantPerms.filter((x) => x !== p.key))}
-          />
-        {/each}
-      </fieldset>
-    {/each}
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <span style="font-size: 13px; font-weight: 500">Role</span>
+      <Segmented bind:value={grantRole} block items={ROLE_OPTIONS} />
+      <p class="u-muted" style="margin: 2px 0 0; font-size: 13px">{ROLE_DESCRIPTIONS[grantRole]}</p>
+    </div>
+    {#if grantRole === 'custom'}
+      {#each GRANT_GROUPS as group (group.title)}
+        <fieldset class="sd-perm">
+          <legend>{group.title}</legend>
+          {#each group.perms as p (p.key)}
+            <Checkbox
+              label={p.label}
+              disabled={!isAdmin() && !hasPerm(p.key)}
+              checked={grantPerms.includes(p.key)}
+              onchange={(on) => (grantPerms = on ? [...grantPerms, p.key] : grantPerms.filter((x) => x !== p.key))}
+            />
+          {/each}
+        </fieldset>
+      {/each}
+    {/if}
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (grantDrawer = false)}>Cancel</Button>
-    <Button variant="primary" disabled={!grantTarget || grantPerms.length === 0} loading={savingGrant} onclick={() => void saveGrant()}>Save access</Button>
+    <Button variant="primary" disabled={!grantTarget || (grantRole === 'custom' && grantPerms.length === 0)} loading={savingGrant} onclick={() => void saveGrant()}>Save access</Button>
   {/snippet}
 </Drawer>
 

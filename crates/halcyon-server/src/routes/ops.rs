@@ -31,6 +31,7 @@ pub struct AddPortRequest {
     pub protocol: PortProtocol,
     #[serde(default)]
     pub exposure: PortExposure,
+    pub external_port: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -210,10 +211,36 @@ pub async fn add_server_port(
         ));
     }
 
+    let mut tx = state.db.begin().await?;
+    let allocated_port = if req.exposure == PortExposure::Internal {
+        None
+    } else {
+        let (start, end) = if let Some(lb_id) = server.load_balancer_id
+            && let Some(lb) = crate::networking::load_load_balancer_internal(&state.db, lb_id).await?
+        {
+            (lb.port_range_start, lb.port_range_end)
+        } else {
+            let net = crate::networking::load_networking_settings(&state.db, &state).await?;
+            (net.port_range_start, net.port_range_end)
+        };
+        Some(
+            crate::networking::allocate_port_in_tx(
+                &mut tx,
+                server.load_balancer_id,
+                req.protocol,
+                req.port,
+                start,
+                end,
+                req.external_port,
+            )
+            .await?,
+        )
+    };
+
     let row = match sqlx::query(
         r"
-        INSERT INTO server_ports (server_id, name, port, protocol, exposure)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO server_ports (server_id, name, port, protocol, exposure, load_balancer_id, allocated_port, external_port)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
         RETURNING id
         ",
     )
@@ -222,7 +249,9 @@ pub async fn add_server_port(
     .bind(req.port)
     .bind(req.protocol.as_k8s_str())
     .bind(req.exposure.as_str())
-    .fetch_one(&state.db)
+    .bind(server.load_balancer_id)
+    .bind(allocated_port)
+    .fetch_one(&mut *tx)
     .await
     {
         Ok(r) => r,
@@ -237,6 +266,7 @@ pub async fn add_server_port(
     };
 
     let port_id: Uuid = row.get("id");
+    tx.commit().await?;
     let (_, tpl) = load_template_by_id_or_slug(&state.db, Some(server.template_id), None).await?;
     server.ports = load_server_ports(&state.db, id).await?;
     if let Ok(driver) = state.drivers.get(server.runtime) {
@@ -251,6 +281,7 @@ pub async fn add_server_port(
             }
         }
     }
+    let _ = crate::routes::servers::sync_dns_for_server(&state, &server, None, None).await;
 
     let created = load_server_ports(&state.db, id)
         .await?
