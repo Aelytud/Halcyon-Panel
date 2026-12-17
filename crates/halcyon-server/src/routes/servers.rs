@@ -582,7 +582,7 @@ async fn load_server_with_ctx(
 ) -> Result<(Server, DnsRenderContext), AppError> {
     let row = sqlx::query(
         r"
-        SELECT s.*,
+        SELECT s.*, (SELECT revision FROM server_banners WHERE server_id=s.id) AS banner_revision,
                t.slug AS template_slug,
                COALESCE(u.username, g.authentik_group_name) AS owner_name,
                lb.name AS lb_name,
@@ -647,6 +647,7 @@ fn row_to_server_with_ctx(
         env_vars,
         resource_limits,
         status: status_from_str(&status_str),
+        banner_revision: row.get("banner_revision"),
         status_message: row.try_get("status_message").ok().flatten(),
         image: row.try_get("image").ok().flatten(),
         active_node: row.try_get("active_node").ok().flatten(),
@@ -741,7 +742,7 @@ pub async fn list_servers(
 ) -> Result<Json<Vec<ServerResponse>>, AppError> {
     let rows = sqlx::query(
         r"
-        SELECT s.*,
+        SELECT s.*, (SELECT revision FROM server_banners WHERE server_id=s.id) AS banner_revision,
                t.slug AS template_slug,
                COALESCE(u.username, g.authentik_group_name) AS owner_name,
                lb.name AS lb_name,
@@ -811,6 +812,83 @@ pub async fn list_servers(
             .map(|(s, g, ctx)| ServerResponse::with_ctx(&state, s, None, &principal, &g, &ctx))
             .collect(),
     ))
+}
+
+pub async fn get_banner(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<impl axum::response::IntoResponse, AppError> {
+    let server = load_server_record(&state.db, id).await?;
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_access_server(&principal, &server, "server.view", &grants) {
+        return Err(AppError::Forbidden("cannot view this server".into()));
+    }
+    let bytes: Vec<u8> = sqlx::query_scalar("SELECT image FROM server_banners WHERE server_id=$1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("No banner set".into()))?;
+    Ok((
+        [
+            ("content-type", "image/webp"),
+            ("cache-control", "private, no-store"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        bytes,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct BannerUpload {
+    image: String,
+}
+
+pub async fn put_banner(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<BannerUpload>,
+) -> Result<Json<Option<Uuid>>, AppError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let server = load_server_record(&state.db, id).await?;
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_access_server(&principal, &server, "server.config.edit", &grants) {
+        return Err(AppError::Forbidden(
+            "missing permission server.config.edit".into(),
+        ));
+    }
+    if req.image.is_empty() {
+        sqlx::query("DELETE FROM server_banners WHERE server_id=$1")
+            .bind(id)
+            .execute(&state.db)
+            .await?;
+        return Ok(Json(None));
+    }
+    let data = STANDARD
+        .decode(req.image)
+        .map_err(|_| AppError::BadRequest("Invalid image encoding".into()))?;
+    if data.len() > 655_360
+        || data.len() < 20
+        || !data.starts_with(b"RIFF")
+        || &data[8..12] != b"WEBP"
+        || !matches!(&data[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+    {
+        return Err(AppError::BadRequest(
+            "Expected a WebP banner up to 640 KiB".into(),
+        ));
+    }
+    let rev = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO server_banners (server_id,revision,image) VALUES ($1,$2,$3)
+        ON CONFLICT(server_id) DO UPDATE SET revision=EXCLUDED.revision,image=EXCLUDED.image",
+    )
+    .bind(id)
+    .bind(rev)
+    .bind(data)
+    .execute(&state.db)
+    .await?;
+    Ok(Json(Some(rev)))
 }
 
 pub async fn get_server(

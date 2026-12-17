@@ -119,6 +119,7 @@ export interface ResourceLimits {
 }
 
 export interface Server {
+  bannerRevision?: string | null;
   id: string;
   name: string;
   slug: string;

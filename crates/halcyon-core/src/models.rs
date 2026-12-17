@@ -301,6 +301,8 @@ pub struct Server {
     pub status: ServerStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_message: Option<String>,
+    #[serde(default)]
+    pub banner_revision: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     pub active_node: Option<String>,

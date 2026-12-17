@@ -214,6 +214,7 @@ function emit(s: MockServer, text: string[]): void {
 
 const SERVER_PERMS = ['server.view', 'server.create', 'server.delete', 'server.power', 'server.console.read', 'server.console.write', 'server.files.read', 'server.files.write', 'server.backups.manage', 'server.schedules.manage', 'server.config.edit', 'server.mods.manage'];
 
+const banners = new Map<string, { image: string; revision: string }>();
 function toDto(s: MockServer) {
   const t = tpl(s.templateSlug);
   const ports = (t.spec.spec.ports ?? []).map((p: any, n: number) => ({
@@ -255,6 +256,7 @@ function toDto(s: MockServer) {
       : null,
     createdAt: iso(12 * DAY),
     updatedAt: iso(HOUR),
+    bannerRevision: banners.get(s.id)?.revision ?? null,
     myPermissions: SERVER_PERMS,
     canManageAccess: true
   };
@@ -422,6 +424,14 @@ r.post('/api/v1/servers/:id/power', ({ params, body }) => {
   return toDto(s);
 });
 r.post('/api/v1/servers/:id/reinstall', ({ params }) => toDto(find(params.id!)));
+r.put('/api/v1/servers/:id/banner', ({ params, body }) => {
+  const id = find(params.id!).id;
+  if (!body.image) { banners.delete(id); return null; }
+  const revision = String(Date.now());
+  banners.set(id, { image: body.image, revision });
+  return revision;
+});
+r.get('/api/v1/servers/:id/banner', ({ params }) => Buffer.from(banners.get(params.id!)?.image ?? '', 'base64'));
 r.get('/api/v1/servers/:id/stats', ({ params }) => {
   const s = find(params.id!);
   if (s.status !== 'running') return { available: false, message: 'Server is not running', restartCount: 0 };

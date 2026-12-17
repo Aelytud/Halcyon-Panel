@@ -196,8 +196,9 @@
     return [
       { label: 'Open console', onSelect: () => void goto(`/servers/${srv.id}`) },
       { label: 'Files', onSelect: () => void goto(`/servers/${srv.id}?tab=files`) },
+      { label: 'Server banner', onSelect: () => void goto(`/servers/${srv.id}?tab=settings`) },
       { label: 'Change banner on this device', onSelect: () => chooseBanner(srv.id) },
-      { label: 'Reset banner', disabled: !banners[srv.id], onSelect: () => {
+      { label: 'Reset banner on this device', disabled: !readPreference(bannerKey(srv.id)), onSelect: () => {
         try { localStorage.removeItem(bannerKey(srv.id)); }
         catch (err) {
           pushToast({ title: 'Could not reset banner', description: errorMessage(err), tone: 'danger' });
@@ -250,6 +251,9 @@
 
   const bannerKey = (id: string) => 'halcyon:banner:' + id;
   let banners = $state<Record<string, string>>({});
+  function artwork(s: Server) {
+    return banners[s.id] || (s.bannerRevision ? '/api/v1/servers/' + s.id + '/banner?v=' + s.bannerRevision : undefined);
+  }
   const serverIds = $derived(JSON.stringify(servers.map(s => s.id).sort()));
   $effect(() => {
     const saved: Record<string, string> = {};
@@ -328,8 +332,8 @@
         {#key featured.id}
           {@const fg = gameOf(featured.templateSlug)}
           <div class="hl-hero-art" in:fade={{ duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300 }}>
-            {#if banners[featured.id]}
-              <img class="ga" src={banners[featured.id]} alt="" />
+            {#if artwork(featured)}
+              <img class="ga" src={artwork(featured)} alt="" />
             {:else}
               <GameArt name={fg.name} scene={fg.scene} art={fg.art} steam={fg.steam} seed={featured.id} dim={featured.status === 'stopped'} large />
             {/if}
@@ -436,8 +440,8 @@
           {@const addr = primaryAddress(srv)}
           <li class="hl-card" data-key-scope data-s={srv.status}>
             <a class="hl-cover" href={`/servers/${srv.id}`} aria-label={`Open ${srv.name}`}>
-              {#if banners[srv.id]}
-                <img class="ga" src={banners[srv.id]} alt="" />
+              {#if artwork(srv)}
+                <img class="ga" src={artwork(srv)} alt="" />
               {:else}
                 <GameArt name={g.name} scene={g.scene} art={g.art} steam={g.steam} seed={srv.id} dim={srv.status === 'stopped'} />
               {/if}

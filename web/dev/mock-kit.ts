@@ -72,6 +72,7 @@ export class MockRouter {
 
 function send(res: ServerResponse, status: number, body: unknown): void {
   res.statusCode = status;
+  if (Buffer.isBuffer(body)) { res.setHeader('Content-Type', 'image/webp'); res.end(body); return; }
   res.setHeader('Content-Type', status >= 400 ? 'application/problem+json' : 'application/json');
   res.end(JSON.stringify(body));
 }

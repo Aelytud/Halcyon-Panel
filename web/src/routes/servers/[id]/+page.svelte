@@ -118,6 +118,41 @@
 
   const serverId = $derived(String(page.params.id ?? ''));
   let server = $state<Server | null>(null);
+  let bannerPicker = $state<HTMLInputElement>();
+  let savingBanner = $state(false);
+
+  async function saveBanner(file: File | null) {
+    if (!canEditConfig || savingBanner) return;
+    const id = serverId;
+    savingBanner = true;
+    try {
+      let image = '';
+      if (file) {
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 12 * 1024 * 1024)
+          throw new Error('Choose a PNG, JPEG or WebP file under 12 MB.');
+        const bitmap = await createImageBitmap(file);
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 1920 / bitmap.width, 1080 / bitmap.height);
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+        for (const quality of [0.88, 0.75, 0.55, 0.36]) {
+          const data = canvas.toDataURL('image/webp', quality);
+          if (!data.startsWith('data:image/webp;base64,')) throw new Error('WebP export is unavailable in this browser.');
+          image = data.split(',')[1]!;
+          if (image.length <= 873812) break;
+        }
+        if (image.length > 873812) throw new Error('Please choose a smaller image.');
+      }
+      const revision = await api.put<string | null>('/servers/' + id + '/banner', { image });
+      if (server?.id === id) server.bannerRevision = revision;
+      try { localStorage.removeItem('halcyon:banner:' + id); } catch { /* Storage disabled */ }
+      pushToast({ title: file ? 'Server banner saved' : 'Default banner restored', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Could not update banner', description: errorMessage(err), tone: 'danger' });
+    } finally { savingBanner = false; }
+  }
   let template = $state<TemplateRecord | null>(null);
   const nodes = $derived(getNodes());
   let error = $state<string | null>(null);
@@ -1532,6 +1567,25 @@
             <Button type="submit" disabled={!canEditConfig || !rename.trim() || rename.trim() === server.name}>Save</Button>
           </form>
         </Card>
+        <Card title="Server banner" description="Shown on Home for everyone who can view this server. A personal banner takes priority on that device.">
+          {#if server.bannerRevision}
+            <img class="sd-banner" src={'/api/v1/servers/' + server.id + '/banner?v=' + server.bannerRevision} alt="Current server banner" />
+          {/if}
+          {#if canEditConfig}
+            <input hidden type="file" bind:this={bannerPicker} accept="image/jpeg,image/png,image/webp" onchange={(e) => {
+              const file = e.currentTarget.files?.[0];
+              e.currentTarget.value = '';
+              if (file) void saveBanner(file);
+            }} />
+            <div class="sd-inline">
+              <Button loading={savingBanner} onclick={() => bannerPicker?.click()}>Upload banner</Button>
+              <Button variant="ghost" disabled={savingBanner || !server.bannerRevision} onclick={() => void saveBanner(null)}>Restore default</Button>
+              <span class="u-muted">PNG, JPEG or WebP up to 12 MB</span>
+            </div>
+          {:else if !server.bannerRevision}
+            <span class="u-muted">Default game artwork</span>
+          {/if}
+        </Card>
         <Card title="Resources" description="What the server may use. Kubernetes reserves part of it on a node; a bigger server needs a node with that much free.">
           {#if server.quotaExempt}
             <Callout tone="info" word="Event server (quota-exempt)">
@@ -1798,6 +1852,7 @@
 />
 
 <style>
+  .sd-banner { display: block; width: 100%; height: clamp(140px, 20vw, 280px); object-fit: cover; border-radius: var(--radius-md); margin-bottom: 14px; }
   .sd-head { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-6) var(--space-6) 0; }
   .sd-crumbs { display: flex; gap: var(--space-2); font-size: 13px; color: var(--ink-muted); }
   .sd-crumbs a { color: inherit; text-decoration: none; }

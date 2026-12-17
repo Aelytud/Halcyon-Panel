@@ -106,6 +106,10 @@ pub fn router(state: AppState) -> Router {
                 .patch(servers::update_server)
                 .delete(servers::delete_server),
         )
+        .route(
+            "/api/v1/servers/{id}/banner",
+            get(servers::get_banner).put(servers::put_banner),
+        )
         .route("/api/v1/servers/{id}/power", post(servers::power_server))
         .route(
             "/api/v1/servers/{id}/reinstall",
