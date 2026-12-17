@@ -6,11 +6,16 @@
     Callout,
     Checkbox,
     CodeBlock,
+    CodeEditor,
     ConfirmDialog,
-    Dialog,
+    Drawer,
+    FileDrop,
     Icon,
     Inspector,
+    KeyValue,
     PageHeader,
+    PageLayout,
+    Section,
     Segmented,
     Table,
     errorMessage,
@@ -119,9 +124,8 @@
     }
   }
 
-  function handleEggFileUpload(ev: Event): void {
-    const input = ev.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
+  function handleEggFiles(files: File[]): void {
+    const file = files[0];
     if (!file) return;
     void file.text().then((txt) => {
       eggJsonInput = txt;
@@ -160,10 +164,50 @@
   <Badge tone={templateColor(r.slug)}>{r.category}</Badge>
 {/snippet}
 
-<div style="display: flex; flex: 1; min-width: 0; min-height: 0">
-  <div class="u-main-col">
+{#snippet tplInspector()}
+  {#if selected}
+    <Inspector title={selected.name} subtitle={`${selected.slug} · ${selected.source}`} widthKey="halcyon-templates">
+      {#snippet actions()}
+        {#if canCreateServer}
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="play"
+            onclick={() => void goto(`/servers/new?template=${encodeURIComponent(selected.slug)}`)}
+          >
+            Deploy
+          </Button>
+        {/if}
+        {#if canManageTemplates}
+          <Button size="sm" variant="danger" onclick={() => (deleteTarget = selected)}>Delete</Button>
+        {/if}
+      {/snippet}
+
+      <Section title="Default Image & Storage">
+        <KeyValue
+          items={[
+            { label: 'Runtime', value: selected.spec.spec.runtime, mono: true },
+            { label: 'Image', value: selected.spec.spec.image.default, mono: true },
+            {
+              label: 'Storage',
+              value: `${selected.spec.spec.storage.sizeGi} GiB · ${selected.spec.spec.storage.storageClass || 'Cluster default'}`,
+              mono: true
+            }
+          ]}
+        />
+      </Section>
+
+      <Section title="YAML Spec">
+        <CodeBlock code={selected.yamlSpec} label="YAML" />
+      </Section>
+    </Inspector>
+  {/if}
+{/snippet}
+
+<PageLayout variant="split" inspector={selected ? tplInspector : undefined}>
+  {#snippet header()}
     <PageHeader
-      breadcrumbs={[{ label: 'Workloads' }]}
+      breadcrumbs={[{ label: 'Game Servers' }]}
       title="Templates & eggs"
       description="Declarative Halcyon YAML definitions and converted Pterodactyl eggs."
       meta={[{ value: templates.length, label: 'templates' }]}
@@ -187,179 +231,152 @@
         {/if}
       {/snippet}
     </PageHeader>
+  {/snippet}
 
-    <div class="u-main-body">
-      {#if error}
-        <Callout tone="danger" word="Error">{error}</Callout>
-      {/if}
-
-      {#if viewMode === 'grid'}
-        <div class="h-tpl-grid">
-          {#each templates as tpl (tpl.id)}
-            {@const c = templateColor(tpl.slug)}
-            {@const ic = templateIcon(tpl.slug, tpl.spec.spec.runtime)}
-            {@const isSel = selected?.id === tpl.id}
-            <article
-              class={['h-tpl-card', isSel && 'is-selected'].filter(Boolean).join(' ')}
-              style:--tpl-c={`var(--${c})`}
-            >
-              <button type="button" class="h-tpl-main" onclick={() => (selectedId = tpl.id)}>
-                <div class="h-tpl-head">
-                  <span style="display: inline-flex; align-items: center; gap: 8px; min-width: 0">
-                    <span class="h-tpl-ico" aria-hidden="true">
-                      <Icon name={ic as IconName} size={18} />
-                    </span>
-                    <span class="h-tpl-title">{tpl.name}</span>
-                  </span>
-                  <span class="h-tpl-meta-line u-mono">{tpl.category} · {tpl.spec.spec.runtime}</span>
-                </div>
-                <div class="h-tpl-desc">{tpl.spec.metadata.description || tpl.spec.spec.image.default}</div>
-              </button>
-              <div class="h-tpl-foot">
-                <span class="u-muted h-tpl-res" title="Default limits: CPU, memory and disk">
-                  {formatCores(tpl.spec.spec.resources.limits.cpu)} · {formatMemory(tpl.spec.spec.resources.limits.memory).replace('.0 ', ' ')} · {tpl.spec.spec.storage.sizeGi} GiB disk
-                </span>
-                {#if canCreateServer}
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon="play"
-                    onclick={() => void goto(`/servers/new?template=${encodeURIComponent(tpl.slug)}`)}
-                  >
-                    Deploy
-                  </Button>
-                {/if}
-              </div>
-            </article>
-          {/each}
-        </div>
-      {:else}
-        <Table
-          {columns}
-          rows={templates as TemplateRow[]}
-          selected={selected?.id ?? null}
-          onrowclick={(row) => {
-            selectedId = row.id;
-          }}
-        />
-      {/if}
-    </div>
-
-    <Dialog
-      open={showEggModal}
-      title="Import Pterodactyl Egg (.json)"
-      description="Upload or paste a Pterodactyl Egg v1/v2 JSON export. Halcyon converts Docker images, install scripts, startup commands, variables, and config files into a native YAML template."
-      maxWidth="640px"
-      onclose={() => (showEggModal = false)}
-    >
-      <div style="display: flex; flex-direction: column; gap: 12px">
-        <label class="u-drop">
-          <input type="file" accept=".json,application/json" onchange={handleEggFileUpload} />
-          <Icon name="plus" />
-          <span class="u-drop-strong">Drop Pterodactyl egg JSON or browse</span>
-          <span class="u-drop-hint">Parsed on the backend into halcyon.io/v1alpha1 YAML</span>
-        </label>
-
-        <label class="u-field">
-          <span class="u-field-label">Egg JSON</span>
-          <textarea
-            bind:value={eggJsonInput}
-            class="a-editor-area"
-            style="min-height: 200px"
-            placeholder={'{ "name": "..." }'}
-          ></textarea>
-        </label>
-
-        <Checkbox bind:checked={eggOverwrite} label="Overwrite existing template with the same ID" />
-
-        {#if eggError}
-          <Callout tone="danger" word="Import failed">{eggError}</Callout>
-        {/if}
-      </div>
-
-      {#snippet footer()}
-        <Button variant="ghost" onclick={() => (showEggModal = false)}>Cancel</Button>
-        <Button
-          variant="primary"
-          loading={importing}
-          disabled={!eggJsonInput.trim()}
-          onclick={importEgg}
-        >
-          Import egg
-        </Button>
-      {/snippet}
-    </Dialog>
-
-    <Dialog
-      open={showYamlModal}
-      title="Add Halcyon YAML Template"
-      description="Paste an halcyon.io/v1alpha1 GameTemplate YAML document."
-      maxWidth="640px"
-      onclose={() => (showYamlModal = false)}
-    >
-      <div style="display: flex; flex-direction: column; gap: 12px">
-        <textarea bind:value={yamlInput} class="a-editor-area" style="min-height: 260px"></textarea>
-        {#if yamlError}
-          <Callout tone="danger" word="Invalid YAML">{yamlError}</Callout>
-        {/if}
-      </div>
-
-      {#snippet footer()}
-        <Button variant="ghost" onclick={() => (showYamlModal = false)}>Cancel</Button>
-        <Button variant="primary" disabled={!yamlInput.trim()} onclick={createFromYaml}>
-          Save template
-        </Button>
-      {/snippet}
-    </Dialog>
-  </div>
-
-  {#if selected}
-    <Inspector title={selected.name} subtitle={`${selected.slug} · ${selected.source}`} widthKey="halcyon-templates">
-      {#snippet actions()}
-        {#if canCreateServer}
-          <Button
-            size="sm"
-            variant="secondary"
-            icon="play"
-            onclick={() => void goto(`/servers/new?template=${encodeURIComponent(selected.slug)}`)}
-          >
-            Deploy
-          </Button>
-        {/if}
-        {#if canManageTemplates}
-          <Button size="sm" variant="danger" onclick={() => (deleteTarget = selected)}>Delete</Button>
-        {/if}
-      {/snippet}
-
-      <div class="u-section">
-        <h2 class="u-section-title">Default Image &amp; Storage</h2>
-        <dl class="u-kv">
-          <dt>Runtime</dt>
-          <dd class="is-mono">{selected.spec.spec.runtime}</dd>
-          <dt>Image</dt>
-          <dd class="is-mono">{selected.spec.spec.image.default}</dd>
-          <dt>Storage</dt>
-          <dd class="is-mono">
-            {selected.spec.spec.storage.sizeGi} GiB · {selected.spec.spec.storage.storageClass || 'Cluster default'}
-          </dd>
-        </dl>
-      </div>
-
-      <div class="u-section">
-        <h2 class="u-section-title">YAML Spec</h2>
-        <CodeBlock code={selected.yamlSpec} label="YAML" />
-      </div>
-    </Inspector>
+  {#if error}
+    <Callout tone="danger" word="Error">{error}</Callout>
   {/if}
 
-  <ConfirmDialog
-    open={Boolean(deleteTarget)}
-    title={`Delete template ${deleteTarget?.name || ''}?`}
-    description="Fails if existing servers reference this template."
-    confirmLabel="Delete"
-    tone="danger"
-    loading={deleting}
-    onclose={() => (deleteTarget = null)}
-    onconfirm={confirmDeleteTemplate}
-  />
-</div>
+  {#if viewMode === 'grid'}
+    <div class="h-tpl-grid">
+      {#each templates as tpl (tpl.id)}
+        {@const c = templateColor(tpl.slug)}
+        {@const ic = templateIcon(tpl.slug, tpl.spec.spec.runtime)}
+        {@const isSel = selected?.id === tpl.id}
+        <article
+          class={['h-tpl-card', isSel && 'is-selected'].filter(Boolean).join(' ')}
+          style:--tpl-c={`var(--${c})`}
+        >
+          <button type="button" class="h-tpl-main" onclick={() => (selectedId = tpl.id)}>
+            <div class="h-tpl-head">
+              <span class="h-tpl-ident">
+                <span class="h-tpl-ico" aria-hidden="true">
+                  <Icon name={ic as IconName} size={18} />
+                </span>
+                <span class="h-tpl-title">{tpl.name}</span>
+              </span>
+              <span class="h-tpl-meta-line u-mono">{tpl.category} · {tpl.spec.spec.runtime}</span>
+            </div>
+            <div class="h-tpl-desc">{tpl.spec.metadata.description || tpl.spec.spec.image.default}</div>
+          </button>
+          <div class="h-tpl-foot">
+            <span class="u-muted h-tpl-res" title="Default limits: CPU, memory and disk">
+              {formatCores(tpl.spec.spec.resources.limits.cpu)} · {formatMemory(tpl.spec.spec.resources.limits.memory).replace('.0 ', ' ')} · {tpl.spec.spec.storage.sizeGi} GiB disk
+            </span>
+            {#if canCreateServer}
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="play"
+                onclick={() => void goto(`/servers/new?template=${encodeURIComponent(tpl.slug)}`)}
+              >
+                Deploy
+              </Button>
+            {/if}
+          </div>
+        </article>
+      {/each}
+    </div>
+  {:else}
+    <Table
+      {columns}
+      rows={templates as TemplateRow[]}
+      selected={selected?.id ?? null}
+      onrowclick={(row) => {
+        selectedId = row.id;
+      }}
+    />
+  {/if}
+</PageLayout>
+
+<Drawer
+  open={showEggModal}
+  size="lg"
+  title="Import Pterodactyl Egg (.json)"
+  description="Upload or paste a Pterodactyl Egg v1/v2 JSON export. Halcyon converts Docker images, install scripts, startup commands, variables, and config files into a native YAML template."
+  onclose={() => (showEggModal = false)}
+>
+  <div class="h-drawer-stack">
+    <FileDrop
+      label="Egg JSON file"
+      title="Drop Pterodactyl egg JSON or"
+      hint="Parsed on the backend into halcyon.io/v1alpha1 YAML"
+      accept=".json,application/json"
+      multiple={false}
+      onfiles={handleEggFiles}
+    />
+
+    <CodeEditor
+      bind:value={eggJsonInput}
+      label="Egg JSON"
+      language="json"
+      height="240px"
+    />
+
+    <Checkbox bind:checked={eggOverwrite} label="Overwrite existing template with the same ID" />
+
+    {#if eggError}
+      <Callout tone="danger" word="Import failed">{eggError}</Callout>
+    {/if}
+  </div>
+
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (showEggModal = false)}>Cancel</Button>
+    <Button
+      variant="primary"
+      loading={importing}
+      disabled={!eggJsonInput.trim()}
+      onclick={importEgg}
+    >
+      Import egg
+    </Button>
+  {/snippet}
+</Drawer>
+
+<Drawer
+  open={showYamlModal}
+  size="lg"
+  title="Add Halcyon YAML Template"
+  description="Paste an halcyon.io/v1alpha1 GameTemplate YAML document."
+  onclose={() => (showYamlModal = false)}
+>
+  <div class="h-drawer-stack">
+    <CodeEditor bind:value={yamlInput} label="GameTemplate YAML" language="yaml" height="320px" />
+    {#if yamlError}
+      <Callout tone="danger" word="Invalid YAML">{yamlError}</Callout>
+    {/if}
+  </div>
+
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (showYamlModal = false)}>Cancel</Button>
+    <Button variant="primary" disabled={!yamlInput.trim()} onclick={createFromYaml}>
+      Save template
+    </Button>
+  {/snippet}
+</Drawer>
+
+<ConfirmDialog
+  open={Boolean(deleteTarget)}
+  title={`Delete template ${deleteTarget?.name || ''}?`}
+  description="Fails if existing servers reference this template."
+  confirmLabel="Delete"
+  tone="danger"
+  loading={deleting}
+  onclose={() => (deleteTarget = null)}
+  onconfirm={confirmDeleteTemplate}
+/>
+
+<style>
+  .h-tpl-ident {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .h-drawer-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+</style>

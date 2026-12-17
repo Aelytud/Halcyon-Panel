@@ -175,7 +175,7 @@
 <style>
   .dn { display: flex; flex-direction: column; gap: var(--space-2); }
   .dn-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: var(--space-3); }
-  .dn-say { display: flex; align-items: center; gap: 8px; min-height: 20px; margin: 0; font-size: 13px; line-height: 20px; color: var(--ink-muted); }
+  .dn-say { display: flex; align-items: center; gap: var(--space-2); min-height: 20px; margin: 0; font-size: 13px; line-height: 20px; color: var(--ink-muted); }
   .dn-say strong { color: var(--ink); font-weight: 500; }
   .dn-dot { display: grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 50%; }
   .dn-dot.is-ok { background: var(--success); color: var(--bg-000); animation: dn-pop 260ms cubic-bezier(0.34, 1.6, 0.64, 1) both; }

@@ -136,6 +136,8 @@
       getAlertServerCount() > 0
   );
 
+  const canViewSettings = $derived(isAdmin() || hasAnyPerm('quota.manage', 'network.manage'));
+
   const navGroups = $derived.by<NavGroupDef[]>(() => {
     const gameItems: NavItemDef[] = [
       {
@@ -148,15 +150,6 @@
         shortcut: 'g s'
       }
     ];
-    if (hasPerm('server.create')) {
-      gameItems.push({
-        label: 'Create server',
-        icon: 'plus',
-        href: '/servers/new',
-        active: currentPath === '/servers/new',
-        shortcut: 'g n'
-      });
-    }
     if (hasAnyPerm('server.view', 'server.create', 'template.manage', 'egg.import')) {
       gameItems.push({
         label: 'Templates & eggs',
@@ -176,17 +169,10 @@
         shortcut: 'g c'
       }
     ];
-    if (isAdmin() || hasPerm('tokens.manage')) {
-      infraItems.push({
-        label: 'API tokens',
-        icon: 'key',
-        href: '/tokens',
-        active: currentPath.startsWith('/tokens'),
-        shortcut: 'g k'
-      });
-    }
+
+    const systemItems: NavItemDef[] = [];
     if (canViewAccess()) {
-      infraItems.push({
+      systemItems.push({
         label: 'Access & Groups',
         icon: 'shield',
         href: '/access',
@@ -194,10 +180,29 @@
         shortcut: 'g a'
       });
     }
+    if (isAdmin() || hasPerm('tokens.manage')) {
+      systemItems.push({
+        label: 'API tokens',
+        icon: 'key',
+        href: '/tokens',
+        active: currentPath.startsWith('/tokens'),
+        shortcut: 'g k'
+      });
+    }
+    if (canViewSettings) {
+      systemItems.push({
+        label: 'Settings',
+        icon: 'settings',
+        href: '/settings',
+        active: currentPath.startsWith('/settings'),
+        shortcut: 'g e'
+      });
+    }
 
     return [
       { title: 'Game Servers', items: gameItems },
-      { title: 'Cluster & Access', items: infraItems }
+      { title: 'Infrastructure', items: infraItems },
+      ...(systemItems.length > 0 ? [{ title: 'System', items: systemItems }] : [])
     ];
   });
 
@@ -244,32 +249,30 @@
       for (const id of ids) dismissedIds.add(id);
     }}
     appName="Halcyon"
-    brandLinks={[
-      { label: 'New server', icon: 'plus', href: '/servers/new' },
-      { label: 'Templates', icon: 'box', href: '/templates' },
-      { label: 'Nodes', icon: 'server', href: '/nodes' },
-      { label: 'API tokens', icon: 'key', href: '/tokens' }
-    ]}
+    brandLinks={[]}
     showRail={false}
     {navGroups}
     {commandGroups}
     principal={getShellPrincipal()}
     accessHref={canViewAccess() ? '/access' : undefined}
+    settingsHref={canViewSettings ? '/settings' : undefined}
     onSignOut={() => void session.logout()}
   >
     {#snippet logo()}<img src="/logo.svg" alt="" width="32" height="32" />{/snippet}
 
     {#if session.user && isAccessLoaded() && !hasAnyAccess}
-      <div style="padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4)">
-        <Callout tone="warning" word="No permissions assigned">
-          Signed in as <strong>{session.user.displayName ?? session.user.username}</strong> with groups
-          <code>{(session.user.groups ?? []).join(', ') || '(none)'}</code>.
-          Matching <code>grp-halcyon-*</code> Authentik groups are auto-discovered and start empty until an administrator grants permissions on the Access page.
-        </Callout>
-        <EmptyState
-          title="Waiting for server permissions"
-          description="Ask a Halcyon administrator to configure permissions for your group or share a server with you."
-        />
+      <div class="u-main-col">
+        <div class="u-main-body">
+          <Callout tone="warning" word="No permissions assigned">
+            Signed in as <strong>{session.user.displayName ?? session.user.username}</strong> with groups
+            <code>{(session.user.groups ?? []).join(', ') || '(none)'}</code>.
+            Matching <code>grp-halcyon-*</code> Authentik groups are auto-discovered and start empty until an administrator grants permissions on the Access page.
+          </Callout>
+          <EmptyState
+            title="Waiting for server permissions"
+            description="Ask a Halcyon administrator to configure permissions for your group or share a server with you."
+          />
+        </div>
       </div>
     {:else}
       {@render children()}

@@ -1,22 +1,22 @@
 <script lang="ts">
-  import { ApiTokenManager, PageHeader } from '@aelytud/kronos-ui';
+  import { ApiTokenManager, PageHeader, PageLayout } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { session } from '$lib/state/session.svelte.js';
 </script>
 
-<div class="u-main-col">
-  <PageHeader
-    breadcrumbs={[{ label: 'Cluster & Access' }]}
-    title="API tokens"
-    description="Create scoped, expiring Bearer tokens for scripts, automation, and AI integrations."
-  />
-
-  <div class="u-main-body">
-    <ApiTokenManager
-      {api}
-      userPermissions={session.user?.permissions ?? []}
-      isAdmin={session.isAdmin}
-      samplePath="/api/v1/servers"
+<PageLayout>
+  {#snippet header()}
+    <PageHeader
+      breadcrumbs={[{ label: 'System' }]}
+      title="API tokens"
+      description="Create scoped, expiring Bearer tokens for scripts, automation, and AI integrations."
     />
-  </div>
-</div>
+  {/snippet}
+
+  <ApiTokenManager
+    {api}
+    userPermissions={session.user?.permissions ?? []}
+    isAdmin={session.isAdmin}
+    samplePath="/api/v1/servers"
+  />
+</PageLayout>

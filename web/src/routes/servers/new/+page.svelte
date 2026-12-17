@@ -8,11 +8,13 @@
     Callout,
     Checkbox,
     CopyValue,
+    FileDrop,
     ListSkeleton,
     Icon,
     Input,
     KeyValue,
     KeyValueEditor,
+    SectionDisclosure,
     Segmented,
     Select,
     Steps,
@@ -138,8 +140,8 @@
     void goto(`/servers/new?template=${encodeURIComponent(t.slug)}`);
   }
 
-  async function readEggFile(ev: Event): Promise<void> {
-    const file = (ev.currentTarget as HTMLInputElement).files?.[0];
+  async function readEggFiles(files: File[]): Promise<void> {
+    const file = files[0];
     if (file) eggJson = await file.text();
   }
 
@@ -539,11 +541,13 @@
           </footer>
         {:else}
           <p class="nw-help">In Pterodactyl or Pelican, open the egg and choose <em>Export</em>. Drop the JSON file here, or paste its contents.</p>
-          <label class="nw-file">
-            <input type="file" accept=".json,application/json" onchange={readEggFile} />
-            <Icon name="upload" size={16} />
-            <span>Choose egg file</span>
-          </label>
+          <FileDrop
+            title="Drop Pterodactyl egg JSON or"
+            hint="Pterodactyl or Pelican .json export"
+            accept=".json,application/json"
+            multiple={false}
+            onfiles={(files) => void readEggFiles(files)}
+          />
           <Textarea bind:value={eggJson} label="Egg JSON" rows={8} placeholder={'{ "name": "Paper", "docker_images": { … } }'} />
           <Checkbox bind:checked={eggOverwrite} label="Overwrite existing template with the same ID" />
           {#if eggError}<Callout tone="danger" word="Not imported">{eggError}</Callout>{/if}
@@ -640,9 +644,12 @@
           </section>
 
           {#if variables.length || lockedVariables.length}
-            <details class="nw-more">
-              <summary><Icon name="chevron-right" size={14} /> Game settings <span class="u-muted">(advanced) · {variables.length + lockedVariables.length} variables</span></summary>
-              <div class="nw-more-body" style="display: flex; flex-direction: column; gap: var(--space-4)">
+            <SectionDisclosure
+              title="Game settings"
+              description="Advanced"
+              summary={[`${variables.length + lockedVariables.length} variables`]}
+            >
+              <div class="nw-more-body">
                 {#if variables.length}
                   <KeyValueEditor bind:rows={variables} keyLabel="Variable" valueLabel="Value" editableKeys={isAdmin()} />
                 {/if}
@@ -650,12 +657,11 @@
                   <KeyValue items={lockedVariables} />
                 {/if}
               </div>
-            </details>
+            </SectionDisclosure>
           {/if}
 
-          <details class="nw-more">
-            <summary><Icon name="chevron-right" size={14} /> Placement and network <span class="u-muted">(advanced)</span></summary>
-            <div class="nw-more-body nw-2">
+          <SectionDisclosure title="Placement and network" description="Advanced">
+            <div class="nw-2">
               {#if imageOptions.length > 1}
                 <Select bind:value={image} label="Image" options={imageOptions} />
               {/if}
@@ -666,7 +672,7 @@
               {/if}
               <Input bind:value={storageClass} label="Storage class" placeholder="Cluster default" mono />
             </div>
-          </details>
+          </SectionDisclosure>
 
           {#if submitError}<Callout tone="danger" word="Not created">{submitError}</Callout>{/if}
 
@@ -686,21 +692,20 @@
           <p class="u-flow-lede">{done ? 'You can leave this page; the server keeps running.' : failed ? 'Open the server to read its console and fix the cause.' : 'This takes a few seconds. You can leave the page; setup carries on.'}</p>
         </header>
 
-        <ol class="nw-steps" style:--progress={stages.length > 1 ? Math.min(1, current / (stages.length - 1)) : 0}>
-          {#each stages as st, i (st.label)}
-            {@const state = failed && i === current ? 'fail' : i < current ? 'done' : i === current && !done ? 'run' : 'wait'}
-            <li class="nw-step is-{state}">
-              <span class="nw-step-glyph" aria-hidden="true">
-                {#key state}
-                  <span class="nw-glyph-in">{#if state === 'done'}<Icon name="check" size={12} />{:else if state === 'fail'}<Icon name="x" size={12} />{:else if state === 'run'}<span class="nw-spin"></span>{/if}</span>
-                {/key}
-              </span>
-              <span class="nw-step-label">{st.label}</span>
-              {#if st.detail && state !== 'wait'}<span class="nw-step-detail u-mono">{st.detail}</span>{/if}
-              <span class="nw-step-time u-mono">{state === 'done' || state === 'run' ? stamp(i) : ''}</span>
-            </li>
-          {/each}
-        </ol>
+        <Steps
+          vertical
+          {current}
+          running={!done && !failed}
+          {failed}
+          items={stages.map((st, i) => {
+            const active = i < current || (i === current && !done);
+            return {
+              label: st.label,
+              hint: active ? stamp(i) : undefined,
+              detail: active ? st.detail : undefined
+            };
+          })}
+        />
 
         {#if failed}
           <Callout tone={server?.status === 'degraded' ? 'warning' : 'danger'} word={server?.status === 'degraded' ? 'Degraded' : 'Failed'}>{server?.statusMessage ?? server?.clusterWarning ?? 'The server failed to start.'}</Callout>
@@ -730,10 +735,10 @@
 
   .nw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   /* Edition: a field like "Game" above it, one radio row per edition. */
-  .nw-field { display: flex; flex-direction: column; gap: 6px; }
+  .nw-field { display: flex; flex-direction: column; gap: var(--space-1); }
   .nw-field-label { font-size: 13px; font-weight: 500; color: var(--ink); }
   .nw-editions { display: flex; flex-direction: column; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; }
-  .nw-edition { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
+  .nw-edition { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
   .nw-edition + .nw-edition { box-shadow: inset 0 1px 0 var(--line); }
   .nw-edition:hover { background: var(--bg-200); }
   .nw-edition-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -741,7 +746,7 @@
   .nw-edition-text span { font-size: 13px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nw-edition.is-on .nw-radio { box-shadow: inset 0 0 0 5px var(--ink); }
   .nw-edition:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-  .nw-opt { position: relative; display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: 8px 12px 8px 8px; border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: box-shadow 120ms ease, background-color 120ms ease; }
+  .nw-opt { position: relative; display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2); border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: box-shadow 120ms ease, background-color 120ms ease; }
   .nw-opt:hover { background: var(--bg-200); }
   .nw-opt.is-on { box-shadow: inset 0 0 0 2px var(--ink); }
   .nw-opt:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -750,43 +755,21 @@
   .nw-opt-text span { font-size: 12px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nw-radio { width: 16px; height: 16px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-strong); }
   .nw-opt.is-on .nw-radio { box-shadow: inset 0 0 0 5px var(--ink); }
-  .nw-tag { padding: 1px 6px; border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 11px; color: var(--ink-muted); }
+  .nw-tag { padding: 1px var(--space-1); border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 11px; color: var(--ink-muted); }
   .nw-cover { display: block; width: 56px; height: 40px; flex: none; border-radius: 6px; overflow: hidden; }
   .nw-cover.is-big { width: 88px; height: 56px; border-radius: 8px; }
-
-  .nw-file { position: relative; display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; height: 32px; padding: 0 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--control-border); font-size: 13px; cursor: pointer; }
-  .nw-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-  .nw-file:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 
   .nw-picked { display: flex; align-items: center; gap: var(--space-3); }
   .nw-picked div { display: flex; flex-direction: column; min-width: 0; }
   .nw-picked span { font-size: 13px; color: var(--ink-muted); }
   .nw-sec { display: flex; flex-direction: column; gap: var(--space-3); }
   .nw-sec h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .nw-preview { margin: -4px 0 0; font-size: 13px; color: var(--ink-muted); }
+  .nw-preview { margin: calc(var(--space-1) * -1) 0 0; font-size: 13px; color: var(--ink-muted); }
   .nw-preview strong { font-weight: 500; color: var(--ink); font-size: 12px; }
   .nw-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
   .nw-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-3); }
-  .nw-more { border-top: 1px solid var(--line); padding-top: var(--space-3); }
-  .nw-more summary { display: flex; align-items: center; gap: 8px; width: fit-content; font-size: 14px; font-weight: 500; cursor: pointer; list-style: none; border-radius: var(--radius-sm); }
-  .nw-more summary::-webkit-details-marker { display: none; }
-  .nw-more summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .nw-more summary :global(.u-icon) { transition: transform 150ms ease; color: var(--ink-muted); }
-  .nw-more[open] summary :global(.u-icon) { transform: rotate(90deg); }
-  .nw-more summary span { font-weight: 400; font-size: 13px; }
-  .nw-more-body { padding-top: var(--space-4); }
+  .nw-more-body { display: flex; flex-direction: column; gap: var(--space-4); }
 
-  .nw-steps { list-style: none; margin: 0; padding: var(--space-2) 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .nw-step { display: grid; grid-template-columns: 20px auto 1fr auto; align-items: center; gap: var(--space-3); padding: 10px 16px; font-size: 14px; }
-  .nw-step.is-wait { color: var(--ink-subtle); }
-  .nw-step-glyph { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .nw-step.is-done .nw-step-glyph { background: var(--ink); box-shadow: none; color: var(--bg-100); }
-  .nw-step.is-fail .nw-step-glyph { background: var(--danger); box-shadow: none; color: var(--bg-100); }
-  .nw-step-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-muted); }
-  .nw-step-time { font-size: 12px; color: var(--ink-muted); }
-  .nw-spin { width: 12px; height: 12px; border: 1.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: nw-spin 700ms linear infinite; }
-  @keyframes nw-spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .nw-spin { animation-duration: 2s; } }
   .nw-addr { display: flex; align-items: center; gap: var(--space-2); font-size: 13px; color: var(--ink-muted); }
 
   /* Motion: short and light. */
@@ -797,26 +780,15 @@
   .nw-radio { transition: box-shadow 220ms cubic-bezier(0.34, 1.6, 0.64, 1); }
   @keyframes nw-rise { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: none; } }
 
-  .nw-steps { position: relative; isolation: isolate; overflow: hidden; }
-  .nw-steps::before, .nw-steps::after { content: ''; position: absolute; left: 25px; top: 28px; bottom: 28px; width: 2px; border-radius: 1px; background: var(--line-strong); }
-  .nw-steps::after { bottom: auto; height: calc((100% - 56px) * var(--progress, 0)); background: var(--ink); transition: height 500ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-  .nw-step { position: relative; z-index: 1; transition: color 200ms ease; }
-  .nw-step-glyph { background: var(--bg-000); transition: background-color 200ms ease, box-shadow 200ms ease; }
-  .nw-glyph-in { display: grid; place-items: center; animation: nw-pop 280ms cubic-bezier(0.34, 1.6, 0.64, 1) both; }
-  @keyframes nw-pop { from { opacity: 0; scale: 0.4; } to { opacity: 1; scale: 1; } }
-  .nw-step.is-run { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 5%, transparent), transparent) 0 0 / 200% 100% no-repeat; animation: nw-shimmer 1.6s ease-in-out infinite; }
-  @keyframes nw-shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
-  .nw-step-detail, .nw-step-time { animation: nw-fade 200ms ease both; }
-  @keyframes nw-fade { from { opacity: 0; } to { opacity: 1; } }
-
-  .nw-done { position: relative; display: grid; place-items: center; width: 44px; height: 44px; margin: 0 auto 8px; border-radius: 50%; background: var(--success); color: var(--bg-000); animation: nw-pop 360ms cubic-bezier(0.34, 1.6, 0.64, 1) both; }
+  .nw-done { position: relative; display: grid; place-items: center; width: 44px; height: 44px; margin: 0 auto var(--space-2); border-radius: 50%; background: var(--success); color: var(--bg-000); animation: nw-pop 360ms cubic-bezier(0.34, 1.6, 0.64, 1) both; }
   .nw-done-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 2px var(--success); animation: nw-ring 700ms 120ms ease-out both; }
+  @keyframes nw-pop { from { opacity: 0; scale: 0.4; } to { opacity: 1; scale: 1; } }
   @keyframes nw-ring { from { opacity: 0.8; scale: 1; } to { opacity: 0; scale: 1.9; } }
   .nw-addr { animation: nw-rise 260ms 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
   @media (prefers-reduced-motion: reduce) {
-    .nw-opt, .u-flow-card, .nw-glyph-in, .nw-step.is-run, .nw-done, .nw-done-ring, .nw-addr, .nw-step-detail, .nw-step-time { animation: none; }
-    .nw-steps::after, .nw-opt .nw-cover { transition: none; }
+    .nw-opt, .u-flow-card, .nw-done, .nw-done-ring, .nw-addr { animation: none; }
+    .nw-opt .nw-cover { transition: none; }
   }
 
   @media (max-width: 720px) {

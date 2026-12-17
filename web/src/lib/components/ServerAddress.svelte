@@ -122,7 +122,7 @@
 </section>
 
 <style>
-  .sa { display: flex; flex-direction: column; gap: var(--space-4); padding: 20px; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
+  .sa { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
   .sa-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
   .sa-lead { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
   .sa-lead h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--ink-muted); }
@@ -136,9 +136,9 @@
   .sa-scope-head strong { font-weight: 500; }
   .sa-scope-head span { color: var(--ink-muted); }
   .sa-recs { display: flex; flex-direction: column; margin: 0; }
-  .sa-rec { display: flex; justify-content: space-between; gap: var(--space-3); padding: 6px 0; font-size: 13px; line-height: 20px; border-top: 1px solid var(--line); }
+  .sa-rec { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; font-size: 13px; line-height: 20px; border-top: 1px solid var(--line); }
   .sa-rec dt { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-  .sa-kind { font-family: var(--font-mono); font-size: 11px; padding: 1px 6px; border-radius: var(--radius-sm); background: var(--bg-200); color: var(--ink-muted); }
+  .sa-kind { font-family: var(--font-mono); font-size: 11px; padding: 1px var(--space-2); border-radius: var(--radius-sm); background: var(--bg-200); color: var(--ink-muted); }
   .sa-rec dd { margin: 0; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sa-wait { font-family: var(--font-sans); font-style: italic; }
 </style>

@@ -5,7 +5,6 @@
   import {
     Button,
     Callout,
-    Checkbox,
     CodeEditor,
     CronInput,
     describeCron,
@@ -20,19 +19,29 @@
     KeyValueEditor,
     NumberInput,
     Card,
-    Segmented,
+    PageHeader,
+    PageLayout,
+    Progress,
+    ResourceAccess,
+    Section,
     Select,
+    SettingRow,
     Sparkline,
     Status,
+    StickySaveBar,
     Switch,
     Table,
-    Tabs,
     Terminal,
     errorMessage,
     pushToast,
+    type AccessGrantPayload,
+    type AccessGrantRow,
+    type AccessPrincipalOption,
+    type AccessRolePreset,
     type FileEntry as KitFileEntry,
     type KeyValueRow,
     type MenuItem,
+    type PermissionDef,
     type TabItem,
     type TableColumn,
     Icon
@@ -694,12 +703,88 @@
   // --- Users -----------------------------------------------------------------------------
   let users = $state<UserSummary[]>([]);
   let groups = $state<Group[]>([]);
-  let grantDrawer = $state(false);
-  let grantType = $state<'user' | 'group'>('user');
-  let grantTarget = $state('');
-  let grantRole = $state<ServerRole>('viewer');
-  let grantPerms = $state<string[]>(['server.view', 'server.console.read', 'server.files.read']);
-  let savingGrant = $state(false);
+
+  const SHARE_PERM_DEFS: PermissionDef[] = [
+    { key: 'server.view', label: 'See the server', description: 'View status, metrics, and ports', domain: 'Server', access: 'read' },
+    { key: 'server.power', label: 'Start, stop and restart', description: 'Control server power state', domain: 'Server', access: 'manage' },
+    { key: 'server.console.read', label: 'Read the console', description: 'Stream live server output', domain: 'Console', access: 'read' },
+    { key: 'server.console.write', label: 'Send commands', description: 'Run console commands', domain: 'Console', access: 'write' },
+    { key: 'server.files.read', label: 'Browse and download', description: 'List directories and download files', domain: 'Files', access: 'read' },
+    { key: 'server.files.write', label: 'Edit, upload and delete', description: 'Modify, upload, and delete files', domain: 'Files', access: 'write' },
+    { key: 'server.config.edit', label: 'Change startup variables, ports and node', description: 'Update runtime config and placement', domain: 'Configuration', access: 'manage' },
+    { key: 'server.backups.manage', label: 'Make and delete backups', description: 'Create and remove backups', domain: 'Upkeep', access: 'manage' },
+    { key: 'server.schedules.manage', label: 'Plan automatic tasks', description: 'Create and edit scheduled tasks', domain: 'Upkeep', access: 'manage' },
+    { key: 'server.mods.manage', label: 'Add and remove mods', description: 'Install or remove mods and plugins', domain: 'Upkeep', access: 'manage' }
+  ];
+
+  const availableSharePerms = $derived(
+    SHARE_PERM_DEFS.filter((p) => isAdmin() || hasPerm(p.key))
+  );
+
+  const sharePrincipals = $derived<AccessPrincipalOption[]>([
+    ...users.map((u) => ({
+      id: u.id,
+      label: u.displayName ?? u.username,
+      kind: 'user' as const,
+      hint: u.username
+    })),
+    ...groups.map((g) => ({
+      id: g.id,
+      label: g.authentikGroupName,
+      kind: 'group' as const
+    }))
+  ]);
+
+  const shareRolePresets: AccessRolePreset[] = [
+    {
+      id: 'viewer',
+      label: 'Viewer',
+      description: ROLE_DESCRIPTIONS.viewer,
+      permissions: ['server.view', 'server.console.read', 'server.files.read']
+    },
+    {
+      id: 'operator',
+      label: 'Admin',
+      description: ROLE_DESCRIPTIONS.operator,
+      permissions: SHARE_PERM_DEFS.map((p) => p.key)
+    },
+    {
+      id: 'co_owner',
+      label: 'Co-Owner',
+      description: ROLE_DESCRIPTIONS.co_owner,
+      permissions: SHARE_PERM_DEFS.map((p) => p.key)
+    },
+    {
+      id: 'custom',
+      label: 'Custom',
+      description: ROLE_DESCRIPTIONS.custom,
+      permissions: [],
+      isCustom: true
+    }
+  ];
+
+  const grantRows = $derived<AccessGrantRow[]>(
+    grants.map((g) => {
+      const r = g.role ?? 'custom';
+      const roleLabel = r !== 'custom' ? ROLE_LABELS[r] : 'Custom';
+      const summary =
+        r !== 'custom'
+          ? ROLE_DESCRIPTIONS[r]
+          : ALL_PERMS.filter((p) => g.permissions.includes(p.key))
+              .map((p) => p.label.toLowerCase())
+              .join(', ') || 'Custom permissions';
+      return {
+        id: g.id,
+        kind: g.principalType,
+        principalId: g.principalId,
+        label: g.principalName,
+        roleId: r,
+        roleLabel,
+        summary,
+        permissions: g.permissions
+      };
+    })
+  );
 
   async function loadGrants(): Promise<void> {
     try {
@@ -728,54 +813,33 @@
     void loadGrants();
   });
 
-  function editGrant(g: Grant | null): void {
-    grantType = g?.principalType ?? 'user';
-    grantTarget = g?.principalId ?? '';
-    grantRole = g?.role ?? 'viewer';
-    grantPerms = g
-      ? [...g.permissions]
-      : ['server.view', 'server.console.read', 'server.files.read'].filter((p) => isAdmin() || hasPerm(p));
-    grantDrawer = true;
-  }
-
-  async function saveGrant(): Promise<void> {
-    if (!grantTarget) return;
-    savingGrant = true;
+  async function saveResourceGrant(payload: AccessGrantPayload): Promise<void> {
+    const role = (payload.roleId as ServerRole | undefined) ?? 'custom';
     try {
       await api.post(`/servers/${serverId}/permissions`, {
-        principalType: grantType,
-        principalId: grantTarget,
-        role: grantRole,
-        permissions: grantRole === 'custom' ? grantPerms : []
+        principalType: payload.kind,
+        principalId: payload.principalId,
+        role,
+        permissions: role === 'custom' ? payload.permissions : []
       });
       await loadGrants();
-      grantDrawer = false;
       pushToast({ title: 'Access saved', tone: 'success' });
     } catch (err) {
       pushToast({ title: 'Could not save access', description: errorMessage(err), tone: 'danger' });
-    } finally {
-      savingGrant = false;
+      throw err;
     }
   }
 
-  async function revoke(g: Grant): Promise<void> {
-    await api.delete(`/servers/${serverId}/permissions/${g.id}`);
-    grants = grants.filter((x) => x.id !== g.id);
-    pushToast({ title: `Removed ${g.principalName}`, tone: 'info' });
-  }
-
-  const grantColumns: TableColumn<Grant>[] = [
-    { key: 'principalName', label: 'User or group', render: principalCell },
-    {
-      key: 'role',
-      label: 'Role',
-      text: (g) => {
-        const r = g.role ?? 'custom';
-        if (r !== 'custom') return ROLE_LABELS[r];
-        return ALL_PERMS.filter((p) => g.permissions.includes(p.key)).map((p) => p.label.toLowerCase()).join(', ') || 'Custom';
-      }
+  async function removeResourceGrant(grant: AccessGrantRow): Promise<void> {
+    try {
+      await api.delete(`/servers/${serverId}/permissions/${grant.id}`);
+      grants = grants.filter((x) => x.id !== grant.id);
+      pushToast({ title: `Removed ${grant.label}`, tone: 'info' });
+    } catch (err) {
+      pushToast({ title: 'Could not remove access', description: errorMessage(err), tone: 'danger' });
+      throw err;
     }
-  ];
+  }
 
   const portColumns: TableColumn<ServerPort>[] = [
     { key: 'name', label: 'Name' },
@@ -1002,12 +1066,17 @@
       ?? loadBalancers[0]
       ?? null
   );
+  let draftLbId = $state('');
+  $effect(() => {
+    draftLbId = server?.loadBalancerId ?? serverLb?.id ?? '';
+  });
+  const lbDirty = $derived(Boolean(server && draftLbId && draftLbId !== (server.loadBalancerId ?? serverLb?.id ?? '')));
 
-  async function changeLoadBalancer(nextLbId: string): Promise<void> {
-    if (!server || !nextLbId || nextLbId === server.loadBalancerId) return;
+  async function saveLoadBalancer(): Promise<void> {
+    if (!server || !draftLbId || !lbDirty) return;
     savingLb = true;
     try {
-      server = await api.patch<Server>(`/servers/${serverId}`, { loadBalancerId: nextLbId });
+      server = await api.patch<Server>(`/servers/${serverId}`, { loadBalancerId: draftLbId });
       pushToast({ title: 'Load balancer updated', description: 'Fixed ports and DNS records updated.', tone: 'success' });
     } catch (err) {
       pushToast({ title: 'Could not change load balancer', description: errorMessage(err), tone: 'danger' });
@@ -1120,17 +1189,88 @@
 
   // --- Settings --------------------------------------------------------------------------
   let rename = $state('');
+  let resCpu = $state('');
+  let resMem = $state('');
+  let savingSettings = $state(false);
+  let settingsInitFor = $state<string | null>(null);
+
+  const serverCpuText = (s: Server) =>
+    String(Math.round(parseCpuMillicores(s.resourceLimits.cpuLimit) / 100) / 10);
+  const serverMemText = (s: Server) =>
+    String(Math.round((parseMemoryBytes(s.resourceLimits.memoryLimit) / 1024 ** 3) * 10) / 10);
+
   $effect(() => {
-    if (server && !rename) rename = server.name;
+    if (server && settingsInitFor !== server.id) {
+      settingsInitFor = server.id;
+      rename = server.name;
+      resCpu = serverCpuText(server);
+      resMem = serverMemText(server);
+    }
   });
 
-  async function saveName(ev: Event): Promise<void> {
-    ev.preventDefault();
+  const nameChanged = $derived(Boolean(server && rename.trim() && rename.trim() !== server.name));
+  const resChanged = $derived(
+    Boolean(server && (resCpu !== serverCpuText(server) || resMem !== serverMemText(server)))
+  );
+  const settingsDirty = $derived(nameChanged || resChanged);
+
+  function discardServerSettings(): void {
+    if (!server) return;
+    rename = server.name;
+    resCpu = serverCpuText(server);
+    resMem = serverMemText(server);
+  }
+
+  async function toggleQuotaExempt(next: boolean): Promise<void> {
+    if (!server) return;
     try {
-      server = await api.patch<Server>(`/servers/${serverId}`, { name: rename.trim() });
-      pushToast({ title: 'Renamed', tone: 'success' });
+      server = await api.patch<Server>(`/servers/${serverId}`, { quotaExempt: next });
+      pushToast({
+        title: next ? 'Server excluded from quotas' : 'Server included in quotas',
+        tone: 'success'
+      });
     } catch (err) {
-      pushToast({ title: 'Rename failed', description: errorMessage(err), tone: 'danger' });
+      pushToast({ title: 'Could not update quota policy', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
+  async function saveServerSettings(): Promise<void> {
+    if (!server || !settingsDirty) return;
+    const payload: Record<string, unknown> = {};
+    if (nameChanged) payload.name = rename.trim();
+    if (resChanged) {
+      const cpuM = Math.round(Number(resCpu) * 1000);
+      const memMi = Math.round(Number(resMem) * 1024);
+      if (!(cpuM >= 100) || !(memMi >= 256)) {
+        pushToast({ title: 'At least 0.1 cores and 0.25 GiB', tone: 'warning' });
+        return;
+      }
+      const rl = server.resourceLimits;
+      const ratio = (req: number, lim: number) => (lim > 0 ? Math.min(1, req / lim) : 1);
+      const cpuReq = Math.max(50, Math.round(cpuM * ratio(parseCpuMillicores(rl.cpuRequest), parseCpuMillicores(rl.cpuLimit))));
+      const memReq = Math.max(128, Math.round(memMi * ratio(parseMemoryBytes(rl.memoryRequest), parseMemoryBytes(rl.memoryLimit))));
+      payload.resourceLimits = {
+        cpuRequest: `${cpuReq}m`,
+        cpuLimit: `${cpuM}m`,
+        memoryRequest: `${memReq}Mi`,
+        memoryLimit: `${memMi}Mi`
+      };
+    }
+    savingSettings = true;
+    try {
+      server = await api.patch<Server>(`/servers/${serverId}`, payload);
+      rename = server.name;
+      resCpu = serverCpuText(server);
+      resMem = serverMemText(server);
+      pushToast({
+        title: 'Server settings saved',
+        description: resChanged && server.status !== 'stopped' ? 'The server restarts with the new size.' : undefined,
+        tone: 'success'
+      });
+    } catch (err) {
+      pushToast({ title: 'Could not save settings', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      savingSettings = false;
     }
   }
 
@@ -1167,66 +1307,8 @@
   });
   let showRaw = $state(false);
 
-  // --- Resources (settings) --------------------------------------------------------------
-  let resCpu = $state('');
-  let resMem = $state('');
-  let savingRes = $state(false);
-  $effect(() => {
-    if (server && !resCpu) {
-      resCpu = String(Math.round(parseCpuMillicores(server.resourceLimits.cpuLimit) / 100) / 10);
-      resMem = String(Math.round((parseMemoryBytes(server.resourceLimits.memoryLimit) / 1024 ** 3) * 10) / 10);
-    }
-  });
-
-  /**
-   * Saves CPU and memory. The reservation (request) keeps its share of the limit, so a server
-   * that reserved half its CPU still does; it never exceeds the new limit.
-   */
-  async function saveResources(ev: Event): Promise<void> {
-    ev.preventDefault();
-    if (!server) return;
-    const cpuM = Math.round(Number(resCpu) * 1000);
-    const memMi = Math.round(Number(resMem) * 1024);
-    if (!(cpuM >= 100) || !(memMi >= 256)) {
-      pushToast({ title: 'At least 0.1 cores and 0.25 GiB', tone: 'warning' });
-      return;
-    }
-    const rl = server.resourceLimits;
-    const ratio = (req: number, lim: number) => (lim > 0 ? Math.min(1, req / lim) : 1);
-    const cpuReq = Math.max(50, Math.round(cpuM * ratio(parseCpuMillicores(rl.cpuRequest), parseCpuMillicores(rl.cpuLimit))));
-    const memReq = Math.max(128, Math.round(memMi * ratio(parseMemoryBytes(rl.memoryRequest), parseMemoryBytes(rl.memoryLimit))));
-    savingRes = true;
-    try {
-      server = await api.patch<Server>(`/servers/${serverId}`, {
-        resourceLimits: { cpuRequest: `{cpuReq}m`, cpuLimit: `{cpuM}m`, memoryRequest: `{memReq}Mi`, memoryLimit: `{memMi}Mi` }
-      });
-      pushToast({ title: 'Resources saved', description: server.status === 'stopped' ? 'Used from the next start.' : 'The server restarts with the new size.', tone: 'success' });
-    } catch (err) {
-      pushToast({ title: 'Could not save resources', description: errorMessage(err), tone: 'danger' });
-    } finally {
-      savingRes = false;
-    }
-  }
-
-  async function toggleQuotaExempt(next: boolean): Promise<void> {
-    if (!server || !isAdmin()) return;
-    try {
-      server = await api.patch<Server>(`/servers/${serverId}`, { quotaExempt: next });
-      pushToast({ title: next ? 'Marked quota-exempt event server' : 'Quota exemption removed', tone: 'success' });
-    } catch (err) {
-      pushToast({ title: 'Could not update quota exemption', description: errorMessage(err), tone: 'danger' });
-    }
-  }
-
   const nodeOptions = $derived([{ value: '', label: 'Any node (scheduler decides)' }, ...nodes.map((n) => ({ value: n.name, label: `${n.name}${n.ready ? '' : ' (not ready)'}` }))]);
 </script>
-
-{#snippet principalCell(g: Grant)}
-  <button type="button" class="sd-link" onclick={() => editGrant(g)} disabled={!canShare}>
-    <strong>{g.principalName}</strong>
-    <span class="u-muted">{g.principalType === 'group' ? 'Group' : 'User'}</span>
-  </button>
-{/snippet}
 
 {#snippet endpointCell(p: ServerPort)}
   {@const extPort = p.allocatedPort ?? p.externalPort ?? p.port}
@@ -1243,36 +1325,37 @@
   <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={b.status === 'creating' || b.status === 'pending' || b.status === 'running'}>{b.status}</Status>
 {/snippet}
 
-<div class="u-main-col">
-  <header class="sd-head">
-    <div class="sd-crumbs"><a href="/">Servers</a><span aria-hidden="true">/</span><span>{server?.name ?? serverId}</span></div>
-    <div class="sd-title-row">
-      <div class="sd-title">
-        <h1>{server?.name ?? 'Loading…'}</h1>
+<PageLayout variant={tab === 'settings' ? 'settings' : 'default'} class={tab === 'console' ? 'sd-console-page' : ''}>
+  {#snippet header()}
+    <PageHeader
+      breadcrumbs={[{ label: 'Servers', href: '/' }, { label: server?.name ?? serverId }]}
+      title={server?.name ?? 'Loading…'}
+      meta={server
+        ? [
+            ...(address ? [{ label: 'Address', value: address }] : []),
+            { label: 'Template', value: template?.name ?? server.templateSlug },
+            { label: 'Node', value: server.activeNode || server.preferredNode || 'any node' }
+          ]
+        : []}
+      {tabs}
+      activeTab={tab}
+      ontabchange={setTab}
+    >
+      {#snippet status()}
         {#if server}
           <Status tone={statusTone(server.status)} busy={isTransitioning(server.status)}>{server.status}</Status>
         {/if}
-      </div>
-      {#if server && canPower}
-        <div class="sd-power" role="group" aria-label="Power">
+      {/snippet}
+      {#snippet actions()}
+        {#if server && canPower}
           <Button size="sm" variant="primary" icon="play" disabled={running} onclick={() => void power('start')}>Start</Button>
           <Button size="sm" icon="refresh" disabled={!running || stopping} aria-keyshortcuts="R" title="Restart (R)" onclick={() => void power('restart')}>Restart</Button>
           <Button size="sm" icon="stop" disabled={!running || stopping} onclick={() => void power('stop')}>Stop</Button>
           <Button size="sm" variant="danger" disabled={!running} onclick={() => (confirm = 'kill')}>Kill</Button>
-        </div>
-      {/if}
-    </div>
-    {#if server}
-      <div class="sd-sub u-muted">
-        {#if address}<CopyValue value={address} />{/if}
-        <span>{template?.name ?? server.templateSlug}</span>
-        <span>{server.activeNode || server.preferredNode || 'any node'}</span>
-      </div>
-    {/if}
-    <Tabs items={tabs} value={tab} onchange={setTab} />
-  </header>
-
-  <div class="u-main-body sd-body">
+        {/if}
+      {/snippet}
+    </PageHeader>
+  {/snippet}
     {#if error}<Callout tone="danger" word="Error">{error}</Callout>{/if}
     {#if server?.clusterWarning}<Callout tone="warning" word="Cluster">{server.clusterWarning}</Callout>{/if}
     {#if sched && server}
@@ -1341,20 +1424,24 @@
           </section>
 
           <section class="sd-sec">
-            <div class="sd-row">
-              <span class="sd-k">CPU</span>
-              <span class="sd-v">{#if live?.cpuPct != null}{live.cpuPct} % <span class="sd-of">of {cpuCores} {cpuCores === '1' ? 'core' : 'cores'}</span>{:else}<span class="sd-of">{cpuCores} {cpuCores === '1' ? 'core' : 'cores'}</span>{/if}</span>
-            </div>
-            <div class="sd-bar" style:--pct="{Math.min(100, live?.cpuPct ?? 0)}%" data-hot={(live?.cpuPct ?? 0) >= 90 ? '' : undefined}></div>
+            <Progress
+              label="CPU"
+              value={live?.cpuPct ?? 0}
+              max={100}
+              live
+              meta={live?.cpuPct != null ? `${live.cpuPct} % of ${cpuCores} ${cpuCores === '1' ? 'core' : 'cores'}` : `${cpuCores} ${cpuCores === '1' ? 'core' : 'cores'}`}
+            />
             {#if running && cpuHistory.length > 1}<Sparkline data={cpuHistory} min={0} width={222} height={28} label="CPU over the last two minutes" />{/if}
           </section>
 
           <section class="sd-sec">
-            <div class="sd-row">
-              <span class="sd-k">Memory</span>
-              <span class="sd-v">{#if live?.memoryMi != null}{formatMi(live.memoryMi)} <span class="sd-of">of {memLimit}</span>{:else}<span class="sd-of">{memLimit}</span>{/if}</span>
-            </div>
-            <div class="sd-bar" style:--pct="{Math.min(100, live?.memPct ?? 0)}%" data-hot={(live?.memPct ?? 0) >= 90 ? '' : undefined}></div>
+            <Progress
+              label="Memory"
+              value={live?.memPct ?? 0}
+              max={100}
+              live
+              meta={live?.memoryMi != null ? `${formatMi(live.memoryMi)} of ${memLimit}` : memLimit}
+            />
             {#if running && memHistory.length > 1}<Sparkline data={memHistory} min={0} width={222} height={28} label="Memory over the last two minutes" />{/if}
           </section>
 
@@ -1472,7 +1559,7 @@
           {/snippet}
           <KeyValueEditor bind:rows={variables} keyLabel="Variable" valueLabel="Value" editableKeys={isAdmin()} disabled={!canEditConfig} />
           {#if lockedVariables.length}
-            <div style="margin-top: var(--space-4)">
+            <div class="sd-locked">
               <KeyValue items={lockedVariables} />
             </div>
           {/if}
@@ -1495,13 +1582,6 @@
         <Card title="Generated StatefulSet" description="Read-only. What Halcyon sends to Kubernetes.">
           <CodeEditor value={yaml} language="yaml" readonly height="280px" label="Rendered Kubernetes YAML" />
         </Card>
-        {#if canEditConfig && startupDirty}
-          <div class="sd-savebar" role="status">
-            <span>You have unsaved changes.</span>
-            <Button size="sm" variant="ghost" disabled={!startupDirty} onclick={() => server && resetStartup(server)}>Discard</Button>
-            <Button size="sm" variant="primary" disabled={!startupDirty} loading={savingStartup} onclick={() => void saveStartup()}>Save</Button>
-          </div>
-        {/if}
       </div>
     {:else if tab === 'network' && server}
       {#if dnsInfo}<ServerAddress {server} info={dnsInfo} canEdit={canEditConfig} onsaved={(s) => (server = s)} />{/if}
@@ -1510,16 +1590,15 @@
           {#if loadBalancers.length > 1}
             <Select
               label="Assigned load balancer"
-              value={server.loadBalancerId ?? serverLb?.id ?? ''}
+              bind:value={draftLbId}
               disabled={!canEditConfig || savingLb}
               options={loadBalancers.map((lb) => ({
                 value: lb.id,
                 label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ${lb.portRangeStart}–${lb.portRangeEnd}`
               }))}
-              onchange={(v) => void changeLoadBalancer(v)}
             />
           {:else if serverLb}
-            <p class="u-muted" style="margin: 0">{serverLb.name}{serverLb.publicTarget ? ` (${serverLb.publicTarget})` : ''} · Fixed port pool {serverLb.portRangeStart}–{serverLb.portRangeEnd}</p>
+            <p class="u-muted u-type-small">{serverLb.name}{serverLb.publicTarget ? ` (${serverLb.publicTarget})` : ''} · Fixed port pool {serverLb.portRangeStart}–{serverLb.portRangeEnd}</p>
           {/if}
         </Card>
       {/if}
@@ -1534,21 +1613,22 @@
         {#snippet empty()}This server exposes no ports.{/snippet}
       </Table>
     {:else if tab === 'users'}
-      <div class="sd-users-head">
-        <p class="u-muted">{server?.ownerName ? `The owner (${server.ownerName})` : 'The owner'} has full control. Assign Viewer (read-only), Admin (operator), or Co-Owner (full superuser) to others.</p>
-        {#if canShare}<Button size="sm" variant="primary" icon="plus" onclick={() => editGrant(null)}>Add user or group</Button>{/if}
-      </div>
-      <Table columns={grantColumns} rows={grants} rowKey={(g) => g.id}>
-        {#snippet rowActions(g)}
-          {#if canShare}
-            <Button size="sm" variant="ghost" onclick={() => editGrant(g)}>Edit</Button>
-            <Button size="sm" variant="ghost" onclick={() => void revoke(g)}>Remove</Button>
-          {/if}
-        {/snippet}
-        {#snippet empty()}
-          <EmptyState title="Only the owner has access" description="Add a friend or an Authentik group with Viewer, Admin, or Co-Owner access." />
-        {/snippet}
-      </Table>
+      <ResourceAccess
+        title="Server access"
+        description={`${server?.ownerName ? `The owner (${server.ownerName})` : 'The owner'} has full control. Assign Viewer (read-only), Admin (operator), Co-Owner (superuser), or Custom permissions to others.`}
+        addLabel="Add user or group"
+        drawerTitle="Server access"
+        drawerDescription="Give a friend or group read-only, admin, co-owner, or custom access."
+        grants={grantRows}
+        principals={sharePrincipals}
+        rolePresets={shareRolePresets}
+        permissions={availableSharePerms}
+        canManage={canShare}
+        emptyTitle="Only the owner has access"
+        emptyDescription="Add a friend or an Authentik group with Viewer, Admin, or Co-Owner access."
+        onsave={saveResourceGrant}
+        onremove={removeResourceGrant}
+      />
     {:else if tab === 'activity'}
       <div class="sd-users-head">
         <p class="u-muted">Who started, changed or backed up this server, newest first.</p>
@@ -1562,10 +1642,7 @@
     {:else if tab === 'settings' && server}
       <div class="sd-startup">
         <Card title="Server name">
-          <form class="sd-inline" onsubmit={saveName}>
-            <Input bind:value={rename} label="Name" />
-            <Button type="submit" disabled={!canEditConfig || !rename.trim() || rename.trim() === server.name}>Save</Button>
-          </form>
+          <Input bind:value={rename} label="Name" disabled={!canEditConfig} />
         </Card>
         <Card title="Server banner" description="Shown on Home for everyone who can view this server. A personal banner takes priority on that device.">
           {#if server.bannerRevision}
@@ -1592,25 +1669,29 @@
               This server does not count against the owner's contingent.{isAdmin() ? '' : ' Resource specs are locked by an administrator.'}
             </Callout>
           {/if}
-          <form class="sd-res" onsubmit={saveResources}>
+          <div class="sd-grid-2">
             <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
             <Input bind:value={resMem} label="Memory (GiB)" type="number" step="0.5" min="0.25" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
-            <Button type="submit" loading={savingRes} disabled={!canEditConfig || (server.quotaExempt && !isAdmin())}>Save</Button>
-          </form>
+          </div>
           <p class="sd-res-note">
             Reserves {coresOf(need.cpu)} and {bytesOf(need.mem)} on its node{#if roomiest}; the roomiest node has {coresOf(roomiest.cpu)} and {bytesOf(roomiest.mem)} free{/if}.
           </p>
-          {#if isAdmin()}
-            <div style="margin-top: var(--space-3)">
+        </Card>
+        {#if isAdmin()}
+          <Section title="Quota policy">
+            <SettingRow
+              title="Exclude from owner's contingent (event mode)"
+              description="Locks CPU and memory edits for non-admins and does not count toward quotas."
+            >
               <Switch
-                label="Exclude from owner's contingent (event mode)"
-                description="Locks CPU and memory edits for non-admins and does not count toward quotas."
+                label="Quota exempt"
+                hideLabel
                 checked={Boolean(server.quotaExempt)}
                 onchange={(v) => void toggleQuotaExempt(v)}
               />
-            </div>
-          {/if}
-        </Card>
+            </SettingRow>
+          </Section>
+        {/if}
         <Card title="Details">
           <KeyValue
             items={[
@@ -1632,14 +1713,41 @@
         </Card>
       </div>
     {/if}
-  </div>
-</div>
+
+  {#snippet footer()}
+    {#if tab === 'startup' && server}
+      <StickySaveBar
+        dirty={canEditConfig && startupDirty}
+        saving={savingStartup}
+        summary="Unsaved startup or placement changes"
+        onsave={() => void saveStartup()}
+        ondiscard={() => server && resetStartup(server)}
+      />
+    {:else if tab === 'network' && server}
+      <StickySaveBar
+        dirty={canEditConfig && lbDirty}
+        saving={savingLb}
+        summary="Unsaved load balancer route change"
+        onsave={() => void saveLoadBalancer()}
+        ondiscard={() => (draftLbId = server?.loadBalancerId ?? serverLb?.id ?? '')}
+      />
+    {:else if tab === 'settings' && server}
+      <StickySaveBar
+        dirty={canEditConfig && settingsDirty}
+        saving={savingSettings}
+        summary="Unsaved server settings"
+        onsave={() => void saveServerSettings()}
+        ondiscard={discardServerSettings}
+      />
+    {/if}
+  {/snippet}
+</PageLayout>
 
 <Drawer
   open={Boolean(editing)}
   title={editing?.path ?? ''}
   description={editing && editing.content !== editing.original ? 'Unsaved changes · Ctrl+S saves' : 'Ctrl+S saves'}
-  width="min(900px, 92vw)"
+  size="xl"
   onclose={() => (editing = null)}
 >
   {#if editing}
@@ -1651,7 +1759,7 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={newEntry !== null} title={newEntry === 'dir' ? 'New folder' : 'New file'} description={`In ${path}`} width="420px" onclose={() => (newEntry = null)}>
+<Drawer open={newEntry !== null} title={newEntry === 'dir' ? 'New folder' : 'New file'} description={`In ${path}`} size="sm" onclose={() => (newEntry = null)}>
   <form id="new-entry" onsubmit={createEntry}><Input bind:value={newFileName} label="Name" placeholder={newEntry === 'dir' ? 'plugins' : 'config.yml'} mono /></form>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (newEntry = null)}>Cancel</Button>
@@ -1659,7 +1767,7 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={renameFrom !== null} title="Rename" description={renameFrom ?? ''} width="420px" onclose={() => (renameFrom = null)}>
+<Drawer open={renameFrom !== null} title="Rename" description={renameFrom ?? ''} size="sm" onclose={() => (renameFrom = null)}>
   <form id="rename-entry" onsubmit={submitRename}><Input bind:value={renameTo} label="New name" mono /></form>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (renameFrom = null)}>Cancel</Button>
@@ -1667,8 +1775,8 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={compressOpen} title="Create archive" description={`${selectedFiles.length} selected in ${path}`} width="420px" onclose={() => (compressOpen = false)}>
-  <form id="compress" onsubmit={compress} style="display: flex; flex-direction: column; gap: 10px">
+<Drawer open={compressOpen} title="Create archive" description={`${selectedFiles.length} selected in ${path}`} size="sm" onclose={() => (compressOpen = false)}>
+  <form id="compress" onsubmit={compress} class="sd-compress">
     <Input bind:value={compressName} label="Archive name" mono />
     <p class="u-muted sd-hint">Creates a .tar.gz archive (or .zip if supported by the container).</p>
   </form>
@@ -1678,7 +1786,7 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={backupOpen} title="Make a backup" description="Copies the whole volume. The server keeps running." width="420px" onclose={() => (backupOpen = false)}>
+<Drawer open={backupOpen} title="Make a backup" description="Copies the whole volume. The server keeps running." size="sm" onclose={() => (backupOpen = false)}>
   <form id="backup" onsubmit={createBackup}><Input bind:value={backupName} label="Name (optional)" placeholder="before-update" /></form>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (backupOpen = false)}>Cancel</Button>
@@ -1686,7 +1794,7 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={scheduleDrawer} title={scheduleId ? 'Edit schedule' : 'New schedule'} description="What Halcyon does, and when." width="480px" onclose={() => (scheduleDrawer = false)}>
+<Drawer open={scheduleDrawer} title={scheduleId ? 'Edit schedule' : 'New schedule'} description="What Halcyon does, and when." size="md" onclose={() => (scheduleDrawer = false)}>
   <div class="sd-grant">
     <Input bind:value={schedName} label="Name" placeholder="Nightly backup" />
     <Select value={schedAction} label="What" options={ACTIONS} onchange={(v) => (schedAction = v as ScheduleRecord['action'])} />
@@ -1702,7 +1810,7 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={portOpen} title="Add port" description="Another way in, for example RCON or a voice chat plugin." width="460px" onclose={() => (portOpen = false)}>
+<Drawer open={portOpen} title="Add port" description="Another way in, for example RCON or a voice chat plugin." size="md" onclose={() => (portOpen = false)}>
   <div class="sd-grant">
     <div class="sd-grid-2">
       <Input bind:value={portName} label="Name" mono />
@@ -1729,53 +1837,6 @@
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (portOpen = false)}>Cancel</Button>
     <Button variant="primary" loading={savingPort} onclick={() => void addPort()}>Add port</Button>
-  {/snippet}
-</Drawer>
-
-<Drawer open={grantDrawer} title="Server access" description="Give a friend or group read-only, admin, co-owner, or custom access." width="500px" onclose={() => (grantDrawer = false)}>
-  <div class="sd-grant">
-    <Select
-      label="Give access to"
-      value={grantType}
-      options={[
-        { value: 'user', label: 'A user' },
-        { value: 'group', label: 'An Authentik group' }
-      ]}
-      onchange={(v) => {
-        grantType = v === 'group' ? 'group' : 'user';
-        grantTarget = '';
-      }}
-    />
-    <Select
-      label={grantType === 'user' ? 'User' : 'Group'}
-      bind:value={grantTarget}
-      placeholder="Choose…"
-      options={grantType === 'user' ? users.map((u) => ({ value: u.id, label: u.displayName ?? u.username })) : groups.map((g) => ({ value: g.id, label: g.authentikGroupName }))}
-    />
-    <div style="display: flex; flex-direction: column; gap: 6px">
-      <span style="font-size: 13px; font-weight: 500">Role</span>
-      <Segmented bind:value={grantRole} block items={ROLE_OPTIONS} />
-      <p class="u-muted" style="margin: 2px 0 0; font-size: 13px">{ROLE_DESCRIPTIONS[grantRole]}</p>
-    </div>
-    {#if grantRole === 'custom'}
-      {#each GRANT_GROUPS as group (group.title)}
-        <fieldset class="sd-perm">
-          <legend>{group.title}</legend>
-          {#each group.perms as p (p.key)}
-            <Checkbox
-              label={p.label}
-              disabled={!isAdmin() && !hasPerm(p.key)}
-              checked={grantPerms.includes(p.key)}
-              onchange={(on) => (grantPerms = on ? [...grantPerms, p.key] : grantPerms.filter((x) => x !== p.key))}
-            />
-          {/each}
-        </fieldset>
-      {/each}
-    {/if}
-  </div>
-  {#snippet footer()}
-    <Button variant="ghost" onclick={() => (grantDrawer = false)}>Cancel</Button>
-    <Button variant="primary" disabled={!grantTarget || (grantRole === 'custom' && grantPerms.length === 0)} loading={savingGrant} onclick={() => void saveGrant()}>Save access</Button>
   {/snippet}
 </Drawer>
 
@@ -1852,52 +1913,34 @@
 />
 
 <style>
-  .sd-banner { display: block; width: 100%; height: clamp(140px, 20vw, 280px); object-fit: cover; border-radius: var(--radius-md); margin-bottom: 14px; }
-  .sd-head { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-6) var(--space-6) 0; }
-  .sd-crumbs { display: flex; gap: var(--space-2); font-size: 13px; color: var(--ink-muted); }
-  .sd-crumbs a { color: inherit; text-decoration: none; }
-  .sd-crumbs a:hover { color: var(--ink); }
-  .sd-title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
-  .sd-title { display: flex; align-items: center; gap: var(--space-3); }
-  .sd-title h1 { margin: 0; font-size: 22px; font-weight: 600; }
-  .sd-power { display: flex; gap: var(--space-2); }
-  .sd-sub { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); font-size: 13px; margin-bottom: var(--space-2); }
-  .sd-body { flex: 1; min-height: 0; padding: var(--space-4) var(--space-6) var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); }
-  .sd-body:has(> .sd-console) { overflow: hidden; }
+  .sd-banner { display: block; width: 100%; height: clamp(140px, 20vw, 280px); object-fit: cover; border-radius: var(--radius-md); margin-bottom: var(--space-4); }
+  :global(.sd-console-page > .u-main-body) { flex: 1; min-height: 0; overflow: hidden; }
   /* The console takes all the height left on the page, so there is no empty band under it. */
   .sd-console { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1fr) 264px; grid-template-rows: minmax(0, 1fr); gap: var(--space-4); align-items: stretch; }
   .sd-console > :global(:first-child) { min-height: 0; height: 100%; }
   /* One surface, sections divided by hairlines: the overview reads as one thing, not four cards. */
   .sd-side { align-self: start; display: flex; flex-direction: column; min-width: 0; border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
-  .sd-sec { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 14px 16px; min-width: 0; }
+  .sd-sec { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: var(--space-4); min-width: 0; }
   .sd-sec + .sd-sec { border-top: 1px solid var(--line); }
   .sd-sec :global(svg) { max-width: 100%; }
   .sd-k { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--ink); }
   .sd-v { font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; color: var(--ink); text-align: right; }
   .sd-of { font-size: 13px; line-height: 18px; color: var(--ink-muted); }
-  .sd-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .sd-bar { position: relative; height: 4px; border-radius: 2px; background: var(--bg-300); overflow: hidden; }
-  .sd-bar::after { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--pct, 0%); border-radius: inherit; background: var(--ink-muted); transition: width 600ms var(--ease-out); }
-  .sd-bar[data-hot]::after { background: var(--danger); }
+  .sd-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
   .sd-connect :global(.u-copy-value) { font-family: var(--font-mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sd-facts { display: grid; gap: 4px; margin: 0; }
-  .sd-facts div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; line-height: 18px; }
+  .sd-facts { display: grid; gap: var(--space-1); margin: 0; }
+  .sd-facts div { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 13px; line-height: 18px; }
   .sd-facts dt { color: var(--ink-muted); }
   .sd-facts dd { margin: 0; color: var(--ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sd-startup { display: flex; flex-direction: column; gap: var(--space-4); max-width: 960px; }
+  .sd-locked { margin-top: var(--space-4); }
   .sd-cmd { margin: 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--bg-200); white-space: pre-wrap; word-break: break-all; font-size: 13px; }
   .sd-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
-  .sd-savebar { position: sticky; bottom: var(--space-4); display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-100); box-shadow: var(--shadow-pop); }
-  .sd-savebar span { flex: 1; font-size: 13px; }
   .sd-users-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
   .sd-users-head p { margin: 0; }
-  .sd-link { display: flex; flex-direction: column; align-items: flex-start; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-  .sd-link:disabled { cursor: default; }
-  .sd-link span { font-size: 12px; }
   .sd-inline { display: flex; align-items: flex-end; gap: var(--space-3); max-width: 520px; }
   .sd-inline :global(> :first-child) { flex: 1; }
   .sd-hint { margin: 0; font-size: 12px; }
-  .sd-row { display: flex; gap: var(--space-2); }
   .sd-sched { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-100); }
   .sd-sched li { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); }
   .sd-sched li + li { border-top: 1px solid var(--line); }
@@ -1906,25 +1949,23 @@
   .sd-sched-main span { font-size: 13px; }
   .sd-sched-last { font-size: 12px !important; }
   .sd-grant { display: flex; flex-direction: column; gap: var(--space-4); }
-  .sd-perm { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: var(--space-3) 0 0; border: 0; border-top: 1px solid var(--line); }
-  .sd-perm legend { padding: 0 var(--space-2) 0 0; font-size: 13px; font-weight: 600; }
+  .sd-compress { display: flex; flex-direction: column; gap: var(--space-3); }
   @media (max-width: 960px) {
     .sd-console { grid-template-columns: 1fr; }
     .sd-grid-2 { grid-template-columns: 1fr; }
   }
   /* Waiting to be scheduled: a calm panel, one sentence with the numbers, actions on the right. */
-  .sd-wait { display: flex; align-items: flex-start; gap: var(--space-6); margin-bottom: var(--space-4); padding: 16px 20px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-100); }
-  .sd-wait-text { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
-  .sd-wait-text h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
+  .sd-wait { display: flex; align-items: flex-start; gap: var(--space-6); margin-bottom: var(--space-4); padding: var(--space-4) var(--space-5); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-100); }
+  .sd-wait-text { display: flex; flex-direction: column; gap: var(--space-2); flex: 1; min-width: 0; }
+  .sd-wait-text h2 { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
   .sd-wait-text h2 :global(.u-icon) { color: var(--warning); }
   .sd-wait-text p { margin: 0; font-size: 14px; line-height: 21px; color: var(--ink); max-width: 75ch; }
   .sd-wait-text [data-short] { color: var(--warning); font-weight: 600; }
-  .sd-wait-text .sd-wait-sub { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-muted); }
+  .sd-wait-text .sd-wait-sub { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); font-size: 13px; color: var(--ink-muted); }
   .sd-wait-sub a, .sd-wait-raw-btn { padding: 0; border: 0; background: none; font: inherit; color: var(--ink-muted); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; cursor: pointer; }
   .sd-wait-sub a:hover, .sd-wait-raw-btn:hover { color: var(--ink); }
   .sd-wait-raw { font-family: var(--font-mono); font-size: 12px !important; color: var(--ink-muted) !important; word-break: break-word; }
-  .sd-wait-do { display: flex; gap: 8px; flex: none; }
+  .sd-wait-do { display: flex; gap: var(--space-2); flex: none; }
   @media (max-width: 800px) { .sd-wait { flex-direction: column; } }
-  .sd-res { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; max-width: 520px; }
-  .sd-res-note { margin: 10px 0 0; font-size: 12px; color: var(--ink-subtle); }
+  .sd-res-note { margin: var(--space-3) 0 0; font-size: 12px; color: var(--ink-subtle); }
 </style>

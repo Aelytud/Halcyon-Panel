@@ -13,6 +13,8 @@
     EmptyState,
     FilterBar,
     ListSkeleton,
+    PageHeader,
+    PageLayout,
     Status,
     applyFilters,
     errorMessage,
@@ -324,7 +326,21 @@
   <Progress {label} value={pct(used, limit)} meta={text} live />
 {/snippet}
 
-<div class="u-main-col">
+<PageLayout>
+  {#snippet header()}
+    <PageHeader
+      breadcrumbs={[{ label: 'Game Servers' }]}
+      title="Servers"
+      description="Create, start, and monitor game servers on the cluster."
+      meta={[{ value: servers.length, label: 'servers' }]}
+    >
+      {#snippet actions()}
+        <Segmented items={[{ value: 'cards', label: 'Covers' }, { value: 'list', label: 'List' }]} value={view} onchange={setView} />
+        {#if canCreate}<Button variant="primary" icon="plus" shortcut="g n" href="/servers/new">Create server</Button>{/if}
+      {/snippet}
+    </PageHeader>
+  {/snippet}
+
   {#if featured && !loading}
     <div class="hl-top" class:has-nodes={clusterNodes.length > 0}>
       <section class="hl-hero" aria-label={featured.name} aria-roledescription="carousel" data-key-scope
@@ -376,25 +392,33 @@
             <h2>Cluster</h2>
             <a href="/nodes">Nodes</a>
           </div>
-          <table>
-            <thead><tr><th>Node</th><th>CPU</th><th>Memory</th></tr></thead>
-            <tbody>
-              {#each clusterNodes as n (n.name)}
-                {@const l = nodeLoad(n)}
-                <tr class:is-down={!n.ready}>
-                  <th scope="row">{n.name}</th>
-                  {#if !n.ready}
-                    <td colspan="2" class="hl-node-off">Not ready</td>
-                  {:else if l.known}
-                    <td title="CPU reserved: {l.cpuText}"><span class="hl-pct" class:is-hot={l.cpuPct >= 90}>{Math.round(l.cpuPct)}%</span><CapacityBar compact total={100} reserved={l.cpuPct} label={l.cpuText} /></td>
-                    <td title="Memory reserved: {l.memText}"><span class="hl-pct" class:is-hot={l.memPct >= 90}>{Math.round(l.memPct)}%</span><CapacityBar compact total={100} reserved={l.memPct} label={l.memText} /></td>
-                  {:else}
-                    <td colspan="2" class="hl-node-off">No figures</td>
-                  {/if}
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+          <div class="hl-node-grid" role="list">
+            <div class="hl-node-head" aria-hidden="true">
+              <span>Node</span>
+              <span>CPU</span>
+              <span>Memory</span>
+            </div>
+            {#each clusterNodes as n (n.name)}
+              {@const l = nodeLoad(n)}
+              <div class="hl-node-row" class:is-down={!n.ready} role="listitem">
+                <span class="hl-node-name">{n.name}</span>
+                {#if !n.ready}
+                  <span class="hl-node-off">Not ready</span>
+                {:else if l.known}
+                  <div class="hl-node-metric" title="CPU reserved: {l.cpuText}">
+                    <span class="hl-pct" class:is-hot={l.cpuPct >= 90}>{Math.round(l.cpuPct)}%</span>
+                    <CapacityBar compact total={100} reserved={l.cpuPct} label={l.cpuText} />
+                  </div>
+                  <div class="hl-node-metric" title="Memory reserved: {l.memText}">
+                    <span class="hl-pct" class:is-hot={l.memPct >= 90}>{Math.round(l.memPct)}%</span>
+                    <CapacityBar compact total={100} reserved={l.memPct} label={l.memText} />
+                  </div>
+                {:else}
+                  <span class="hl-node-off">No figures</span>
+                {/if}
+              </div>
+            {/each}
+          </div>
           {#if roomiest}
             <p class="hl-nodes-fit">A new server can have up to <strong>{coresOf(roomiest.cpu)}</strong> and <strong>{bytesOf(roomiest.mem)}</strong>.</p>
           {/if}
@@ -402,13 +426,6 @@
       {/if}
     </div>
   {/if}
-  <div class="hl-head">
-    <h2>Your servers</h2>
-    <div class="hl-head-right">
-      <Segmented items={[{ value: 'cards', label: 'Covers' }, { value: 'list', label: 'List' }]} value={view} onchange={setView} />
-      {#if canCreate}<Button variant="primary" icon="plus" shortcut="g n" href="/servers/new">Create server</Button>{/if}
-    </div>
-  </div>
 
   <div class="sv-body">
     {#if view === 'list'}
@@ -533,70 +550,65 @@
     onclose={() => (killTarget = null)}
     onconfirm={() => killTarget && void power(killTarget, 'kill')}
   />
-</div>
+</PageLayout>
 
 <style>
   .hl-cover img, .hl-hero-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
   .hl-hero .hl-hero-actions { flex-wrap: wrap; }
-  .sv-body { padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-4); }
+  .sv-body { display: flex; flex-direction: column; gap: var(--space-4); }
 
   /* Featured server */
-  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr; align-items: end; row-gap: 24px; column-gap: var(--space-6); min-height: 300px; margin: var(--space-6) var(--space-6) 0; padding: 24px 32px 32px; border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: 0 0 0 1px var(--line-strong); }
+  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr; align-items: end; row-gap: var(--space-6); column-gap: var(--space-6); min-height: 300px; padding: var(--space-6) var(--space-8) var(--space-8); border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: 0 0 0 1px var(--line-strong); }
   .hl-hero-art { position: absolute; inset: 0; z-index: -2; }
   .hl-hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(0 0 0 / 0.36), transparent 34%), linear-gradient(90deg, rgb(0 0 0 / 0.78), rgb(0 0 0 / 0.3) 62%, rgb(0 0 0 / 0.52)), linear-gradient(0deg, rgb(0 0 0 / 0.68), transparent 58%); }
   .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; overflow-wrap: anywhere; }
-  .hl-hero-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 8px 0 0; font-size: 14px; color: rgb(255 255 255 / 0.8); }
-  .hl-hero-addr { display: flex; align-items: center; margin-top: 14px; max-width: 100%; min-width: 0; }
-  .hl-hero-addr :global(.u-copy) { height: 32px; max-width: min(100%, 420px); min-width: 0; padding: 0 4px 0 11px; border-radius: 8px; background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.28); transition: background-color 140ms ease, box-shadow 140ms ease; }
+  .hl-hero-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); margin: var(--space-2) 0 0; font-size: 14px; color: rgb(255 255 255 / 0.8); }
+  .hl-hero-addr { display: flex; align-items: center; margin-top: var(--space-3); max-width: 100%; min-width: 0; }
+  .hl-hero-addr :global(.u-copy) { height: 32px; max-width: min(100%, 420px); min-width: 0; padding: 0 var(--space-1) 0 var(--space-3); border-radius: 8px; background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.28); transition: background-color 140ms ease, box-shadow 140ms ease; }
   .hl-hero-addr :global(.u-copy:hover) { background: rgb(10 12 16 / 0.82); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.44), 0 2px 10px rgb(0 0 0 / 0.35); }
   .hl-hero-addr :global(.u-copy-value) { line-height: 32px; font-weight: 500; }
   .hl-hero-addr :global(.u-copy-btn) { color: rgb(255 255 255 / 0.88); }
   .hl-hero-addr :global(.u-copy-btn:hover) { background: rgb(255 255 255 / 0.16); color: white; }
-  .hl-hero-actions { display: flex; gap: 8px; margin-top: 20px; }
+  .hl-hero-actions { display: flex; gap: var(--space-2); margin-top: var(--space-5); }
   .hl-hero-actions :global(.u-btn:not(.u-btn-primary)) { background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.25); }
   .hl-hero-actions :global(.u-btn:not(.u-btn-primary):hover:not(:disabled)) { background: rgb(10 12 16 / 0.82); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.44), 0 2px 10px rgb(0 0 0 / 0.35); }
   /* Load straight on the picture, like the name: no box of its own. */
-  .hl-hero-stats { display: flex; flex-direction: column; gap: 14px; text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
+  .hl-hero-stats { display: flex; flex-direction: column; gap: var(--space-3); text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
   .hl-hero-stats .sv-res-head { font-size: 13px; }
   .hl-hero-stats .sv-res-head, .hl-hero-stats .sv-res-num { color: rgb(255 255 255 / 0.85); }
   .hl-hero-stats :global(.u-progress-head), .hl-hero-stats :global(.u-progress-meta) { color: white; }
   .sv-stats :global(.u-progress-head), .sv-stats :global(.u-progress-meta) { color: var(--ink); }
   .hl-hero-stats :global(.u-progress-track) { background: rgb(255 255 255 / 0.22); }
 
-
-
-
   /* Banner and cluster side by side */
-  .hl-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); margin: var(--space-6) var(--space-6) 0; }
+  .hl-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr) 300px; }
-  .hl-top .hl-hero { margin: 0; }
   .hl-hero-art { overflow: hidden; }
   .hl-hero-art :global(.ga) { width: 100%; height: 100%; }
   .hl-hero-body, .hl-hero-stats { grid-row: 1; }
   .hl-hero-body { grid-column: 1; min-width: 0; }
   .hl-hero-stats { grid-column: 2; }
 
-  /* Cluster: one small table, percentages first, thin neutral bars under them. */
-  .hl-nodes { display: flex; flex-direction: column; gap: 14px; padding: 20px; border-radius: 18px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); min-width: 0; }
+  /* Cluster card */
+  .hl-nodes { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5); border-radius: 18px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); min-width: 0; }
   .hl-nodes-head { display: flex; align-items: baseline; justify-content: space-between; }
   .hl-nodes-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
   .hl-nodes-head a { font-size: 13px; color: var(--ink); text-decoration: none; }
   .hl-nodes-head a:hover { color: var(--ink); }
-  .hl-nodes table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
-  .hl-nodes thead th { padding: 0 0 8px; font-weight: 400; color: var(--ink); text-align: left; }
-  .hl-nodes thead th:first-child { width: 46%; }
-  .hl-nodes tbody th { padding: 9px 8px 9px 0; font-weight: 500; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-top: 1px solid var(--line); }
-  .hl-nodes td { padding: 9px 10px 9px 0; border-top: 1px solid var(--line); vertical-align: middle; }
-  .hl-nodes td:last-child { padding-right: 0; }
+  .hl-node-grid { display: flex; flex-direction: column; font-size: 13px; }
+  .hl-node-head,
+  .hl-node-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--space-2); }
+  .hl-node-head { padding-bottom: var(--space-2); color: var(--ink-muted); font-size: 12px; }
+  .hl-node-row { padding: var(--space-2) 0; border-top: 1px solid var(--line); }
+  .hl-node-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hl-node-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .hl-pct { display: block; font-variant-numeric: tabular-nums; }
   .hl-pct.is-hot { color: var(--warning); }
-  .hl-nodes tr.is-down th { color: var(--ink); }
-  .hl-node-off { color: var(--ink); }
+  .hl-node-row.is-down .hl-node-name { color: var(--ink-muted); }
+  .hl-node-off { grid-column: span 2; color: var(--ink-muted); }
   .hl-nodes-fit { margin: auto 0 0; font-size: 13px; color: var(--ink-muted); }
   .hl-nodes-fit strong { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
   @media (max-width: 1100px) { .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr); } }
-  .hl-head { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-8) var(--space-6) var(--space-4); }
-  .hl-head h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }
   /* Status as a coloured word: no capsule, no dot. */
   .hl-state { font: inherit; color: var(--success); }
   .hl-state[data-s='stopped'] { color: var(--ink-muted); }
@@ -606,13 +618,12 @@
   .hl-hero .hl-state[data-s='stopped'] { color: rgb(255 255 255 / 0.7); }
   .hl-hero .hl-state[data-s='degraded'], .hl-hero .hl-state[data-s='starting'], .hl-hero .hl-state[data-s='stopping'] { color: color-mix(in srgb, var(--warning) 75%, white); }
   .hl-hero .hl-state[data-s='failed'] { color: color-mix(in srgb, var(--danger) 75%, white); }
-  .hl-hero-note { margin: 8px 0 0; min-height: 18px; font-size: 13px; line-height: 18px; color: rgb(255 255 255 / 0.85); }
+  .hl-hero-note { margin: var(--space-2) 0 0; min-height: 18px; font-size: 13px; line-height: 18px; color: rgb(255 255 255 / 0.85); }
   .hl-toggle { display: inline-flex; min-width: 92px; }
   .hl-toggle.is-sm { min-width: 74px; }
   .hl-toggle :global(.u-btn) { width: 100%; justify-content: center; }
   .hl-mini { min-height: 18px; line-height: 18px; }
   .hl-note { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-  .hl-head-right { display: flex; align-items: center; gap: var(--space-3); margin-left: auto; }
 
   .hl-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-4); }
   /* Hover only sharpens the edge: nothing lifts or zooms. */
@@ -620,20 +631,20 @@
   .hl-card:hover { box-shadow: inset 0 0 0 1px var(--ink-subtle); }
   .hl-cover { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; }
   .hl-cover:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-  .hl-card-body { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 12px 12px 4px 14px; }
+  .hl-card-body { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); padding: var(--space-3) var(--space-3) var(--space-1) var(--space-3); }
   .hl-card-title { display: flex; flex-direction: column; min-width: 0; }
   .hl-card-title a { color: var(--ink); text-decoration: none; }
   .hl-card-title a:hover { text-decoration: underline; }
   .hl-card-title span { font-size: 12px; color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hl-card-actions { display: flex; gap: 2px; flex: none; }
   /* Address on its own line (it may be a long hostname), the load under it. */
-  .hl-card-foot { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; padding: 6px 12px 12px 14px; }
+  .hl-card-foot { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; padding: var(--space-1) var(--space-3) var(--space-3) var(--space-3); }
   .hl-card-foot :global(.u-copy) { max-width: 100%; }
   .hl-mini { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .hl-card[data-s='stopped'] .hl-card-title strong { color: var(--ink-muted); }
 
   @media (max-width: 960px) {
-    .hl-hero { grid-template-columns: 1fr; grid-template-rows: auto auto; min-height: 300px; padding: 20px 24px 24px; }
+    .hl-hero { grid-template-columns: 1fr; grid-template-rows: auto auto; min-height: 300px; padding: var(--space-5) var(--space-6) var(--space-6); }
     .hl-hero-body, .hl-hero-stats { grid-column: 1; grid-row: auto; }
   }
   /* One grid for the whole list: every row uses the same fixed columns, so addresses, numbers,
@@ -663,7 +674,7 @@
   .sv-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-3); }
   .sv-off { grid-column: 1 / -1; font-size: 13px; line-height: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sv-stats { min-height: 34px; align-items: center; }
-  .sv-res { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .sv-res { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
   .sv-res-num { font-family: var(--font-figure); font-variant-numeric: tabular-nums; color: var(--ink); }
   .sv-res-head { display: flex; justify-content: space-between; gap: var(--space-2); font-size: 12px; color: var(--ink); white-space: nowrap; }
   .sv-state { display: flex; flex-direction: column; gap: 2px; }
