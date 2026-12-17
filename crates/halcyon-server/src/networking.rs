@@ -227,12 +227,15 @@ pub async fn load_networking_settings(
         unifi_enabled: state.dns_sync.unifi_configured(),
     };
 
-    if let Some(val) =
-        sqlx::query_scalar::<_, serde_json::Value>("SELECT value FROM panel_settings WHERE key = 'networking'")
-            .fetch_optional(db)
-            .await?
+    if let Some(val) = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT value FROM panel_settings WHERE key = 'networking'",
+    )
+    .fetch_optional(db)
+    .await?
     {
-        if let Some(start) = val.get("portRangeStart").and_then(serde_json::Value::as_i64)
+        if let Some(start) = val
+            .get("portRangeStart")
+            .and_then(serde_json::Value::as_i64)
             && let Ok(p) = i32::try_from(start)
         {
             settings.port_range_start = p;
@@ -242,7 +245,10 @@ pub async fn load_networking_settings(
         {
             settings.port_range_end = p;
         }
-        if let Some(hide) = val.get("hideInternalIps").and_then(serde_json::Value::as_bool) {
+        if let Some(hide) = val
+            .get("hideInternalIps")
+            .and_then(serde_json::Value::as_bool)
+        {
             settings.hide_internal_ips = hide;
         }
     }
@@ -288,13 +294,16 @@ pub async fn load_all_load_balancers(
             continue;
         };
         let lb_id: Uuid = pr.get("load_balancer_id");
-        perms_by_lb.entry(lb_id).or_default().push(LoadBalancerPermission {
-            id: pr.get("id"),
-            load_balancer_id: lb_id,
-            principal_type,
-            principal_id: pr.get("principal_id"),
-            principal_name: pr.get("principal_name"),
-        });
+        perms_by_lb
+            .entry(lb_id)
+            .or_default()
+            .push(LoadBalancerPermission {
+                id: pr.get("id"),
+                load_balancer_id: lb_id,
+                principal_type,
+                principal_id: pr.get("principal_id"),
+                principal_name: pr.get("principal_name"),
+            });
     }
 
     Ok(rows
@@ -369,9 +378,12 @@ pub async fn resolve_load_balancer_choice(
     }
 
     let chosen = if let Some(id) = requested_lb_id {
-        all.into_iter()
-            .find(|lb| lb.id == id)
-            .ok_or_else(|| AppError::BadRequestField("loadBalancerId", "selected load balancer does not exist".to_string()))?
+        all.into_iter().find(|lb| lb.id == id).ok_or_else(|| {
+            AppError::BadRequestField(
+                "loadBalancerId",
+                "selected load balancer does not exist".to_string(),
+            )
+        })?
     } else if let Some(def) = all.iter().find(|lb| lb.enabled && lb.is_default).cloned() {
         def
     } else if let Some(first_enabled) = all.iter().find(|lb| lb.enabled).cloned() {
@@ -440,13 +452,18 @@ pub async fn allocate_port_in_tx(
         if !(range_start..=range_end).contains(&req_port) {
             return Err(AppError::BadRequestField(
                 "externalPort",
-                format!("external port {req_port} is outside the allowed range {range_start}–{range_end}"),
+                format!(
+                    "external port {req_port} is outside the allowed range {range_start}–{range_end}"
+                ),
             ));
         }
         if used.contains(&req_port) {
             return Err(AppError::ConflictField(
                 "externalPort",
-                format!("port {req_port}/{} is already allocated on this load balancer", protocol.as_k8s_str()),
+                format!(
+                    "port {req_port}/{} is already allocated on this load balancer",
+                    protocol.as_k8s_str()
+                ),
             ));
         }
         return Ok(req_port);
@@ -472,7 +489,9 @@ pub async fn list_load_balancers(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<LoadBalancer>>, AppError> {
-    Ok(Json(allowed_load_balancers_for_actor(&state.db, &principal).await?))
+    Ok(Json(
+        allowed_load_balancers_for_actor(&state.db, &principal).await?,
+    ))
 }
 
 pub async fn admin_list_load_balancers(
@@ -495,7 +514,10 @@ pub async fn admin_create_load_balancer(
     }
     let name = req.name.trim();
     if name.is_empty() {
-        return Err(AppError::BadRequestField("name", "name is required".to_string()));
+        return Err(AppError::BadRequestField(
+            "name",
+            "name is required".to_string(),
+        ));
     }
     let slug = validate_slug(req.slug.as_deref().unwrap_or(name))?;
     let internal_ip = validate_ip(&req.internal_ip)?;
@@ -655,10 +677,11 @@ pub async fn admin_delete_load_balancer(
     if !principal.is_admin() {
         return Err(AppError::Forbidden("admin access required".to_string()));
     }
-    let in_use: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM servers WHERE load_balancer_id = $1")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await?;
+    let in_use: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM servers WHERE load_balancer_id = $1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
     if in_use > 0 {
         return Err(AppError::Conflict(format!(
             "cannot delete load balancer while {in_use} server(s) still use it"
@@ -717,7 +740,9 @@ pub async fn admin_delete_load_balancer_permission(
     .execute(&state.db)
     .await?;
     if res.rows_affected() == 0 {
-        return Err(AppError::NotFound("load balancer permission not found".to_string()));
+        return Err(AppError::NotFound(
+            "load balancer permission not found".to_string(),
+        ));
     }
     Ok(Json(serde_json::json!({ "deleted": true })))
 }

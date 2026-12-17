@@ -315,29 +315,29 @@ pub fn build_services_with_lb(
     let selector = K8sPodDriver::selector_labels(server);
     let labels = K8sPodDriver::base_labels(server);
 
-    let ports_source: Vec<(String, i32, i32, PortProtocol, PortExposure)> = if server.ports.is_empty()
-    {
-        template
-            .spec
-            .ports
-            .iter()
-            .map(|p| (p.name.clone(), p.port, p.port, p.protocol, p.exposure))
-            .collect()
-    } else {
-        server
-            .ports
-            .iter()
-            .map(|p| {
-                (
-                    p.name.clone(),
-                    p.effective_external_port(),
-                    p.port,
-                    p.protocol,
-                    p.exposure,
-                )
-            })
-            .collect()
-    };
+    let ports_source: Vec<(String, i32, i32, PortProtocol, PortExposure)> =
+        if server.ports.is_empty() {
+            template
+                .spec
+                .ports
+                .iter()
+                .map(|p| (p.name.clone(), p.port, p.port, p.protocol, p.exposure))
+                .collect()
+        } else {
+            server
+                .ports
+                .iter()
+                .map(|p| {
+                    (
+                        p.name.clone(),
+                        p.effective_external_port(),
+                        p.port,
+                        p.protocol,
+                        p.exposure,
+                    )
+                })
+                .collect()
+        };
 
     let mut lb_tcp_ports = Vec::new();
     let mut lb_udp_ports = Vec::new();
@@ -387,8 +387,14 @@ pub fn build_services_with_lb(
         );
     let lb_annotations = if mixed_lb || lb_ip.is_some() {
         let mut annotations = BTreeMap::new();
-        annotations.insert("io.cilium/lb-ipam-sharing-key".to_string(), sharing_key.clone());
-        annotations.insert("metallb.universe.tf/allow-shared-ip".to_string(), sharing_key);
+        annotations.insert(
+            "io.cilium/lb-ipam-sharing-key".to_string(),
+            sharing_key.clone(),
+        );
+        annotations.insert(
+            "metallb.universe.tf/allow-shared-ip".to_string(),
+            sharing_key,
+        );
         if let Some(ip) = lb_ip {
             annotations.insert("lbipam.cilium.io/ips".to_string(), ip.to_string());
         }
@@ -988,11 +994,8 @@ impl WorkloadDriver for K8sPodDriver {
         }
 
         let svcs: Api<Service> = Api::namespaced(client.clone(), &ns);
-        let mut desired_services = build_services_with_lb(
-            server,
-            template,
-            self.shared_load_balancer_ip.as_deref(),
-        );
+        let mut desired_services =
+            build_services_with_lb(server, template, self.shared_load_balancer_ip.as_deref());
         if self.use_external_dns_crds {
             let internal_name = halcyon_core::dns::plan(server, &self.dns)
                 .filter(|p| p.problem.is_none() && self.dns.internal)
@@ -2996,7 +2999,12 @@ mod tests {
             Some(IntOrString::Int(7777))
         );
         assert_eq!(
-            svcs_a[0].spec.as_ref().unwrap().external_traffic_policy.as_deref(),
+            svcs_a[0]
+                .spec
+                .as_ref()
+                .unwrap()
+                .external_traffic_policy
+                .as_deref(),
             Some("Cluster")
         );
 

@@ -216,7 +216,8 @@ pub async fn add_server_port(
         None
     } else {
         let (start, end) = if let Some(lb_id) = server.load_balancer_id
-            && let Some(lb) = crate::networking::load_load_balancer_internal(&state.db, lb_id).await?
+            && let Some(lb) =
+                crate::networking::load_load_balancer_internal(&state.db, lb_id).await?
         {
             (lb.port_range_start, lb.port_range_end)
         } else {

@@ -391,8 +391,10 @@ pub async fn get_my_quotas(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
 ) -> Result<Json<MyQuotasResponse>, AppError> {
-    let eff_user = resolve_effective_quota(&state.db, &principal, OwnerType::User, principal.user_id).await?;
-    let user_usage = compute_owner_usage(&state.db, OwnerType::User, principal.user_id, None).await?;
+    let eff_user =
+        resolve_effective_quota(&state.db, &principal, OwnerType::User, principal.user_id).await?;
+    let user_usage =
+        compute_owner_usage(&state.db, OwnerType::User, principal.user_id, None).await?;
     let user = PrincipalQuotaRecord {
         id: None,
         principal_type: OwnerType::User,

@@ -12,7 +12,6 @@
     Dropdown,
     EmptyState,
     FilterBar,
-    Icon,
     ListSkeleton,
     Status,
     applyFilters,
@@ -197,6 +196,15 @@
     return [
       { label: 'Open console', onSelect: () => void goto(`/servers/${srv.id}`) },
       { label: 'Files', onSelect: () => void goto(`/servers/${srv.id}?tab=files`) },
+      { label: 'Change banner on this device', onSelect: () => chooseBanner(srv.id) },
+      { label: 'Reset banner', disabled: !banners[srv.id], onSelect: () => {
+        try { localStorage.removeItem(bannerKey(srv.id)); }
+        catch (err) {
+          pushToast({ title: 'Could not reset banner', description: errorMessage(err), tone: 'danger' });
+          return;
+        }
+        delete banners[srv.id];
+      } },
       { label: 'Startup', onSelect: () => void goto(`/servers/${srv.id}?tab=startup`) },
       { separator: true },
       { label: 'Start', disabled: !allowPower || active, onSelect: () => void power(srv, 'start') },
@@ -207,36 +215,75 @@
   }
 
   // --- Landing: one featured server, the rest as covers; the dense list is one click away ----
+  function readPreference(key: string) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+
   const VIEW_KEY = 'halcyon:view';
-  let view = $state<'cards' | 'list'>(typeof localStorage !== 'undefined' && localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'cards');
+  let view = $state<'cards' | 'list'>(readPreference(VIEW_KEY) === 'list' ? 'list' : 'cards');
   function setView(v: string): void {
     view = v === 'list' ? 'list' : 'cards';
-    localStorage.setItem(VIEW_KEY, view);
+    try { localStorage.setItem(VIEW_KEY, view); } catch { /* Keep the selection in memory. */ }
   }
   /** Live use as a share of the server's limits; null parts while it is not running. */
   const sv = (s: Server) => statsView(s, stats[s.id] ?? null);
   let featuredId = $state<string | null>(null);
-  $effect(() => {
-    if (featuredId && servers.some((s) => s.id === featuredId)) return;
-    const byName = servers.slice().sort((a, b) => a.name.localeCompare(b.name));
-    featuredId = (byName.find((s) => s.status !== 'stopped') ?? byName[0])?.id ?? null;
+  const rotation = $derived.by(() => {
+    const online = servers.filter(s => s.status === 'running');
+    return (online.length ? online : servers.slice()).sort((a, b) => a.name.localeCompare(b.name));
   });
-  let paused = $state(false);
-  let hovered = $state(false);
+  const featured = $derived(rotation.find(s => s.id === featuredId) ?? rotation[0] ?? null);
+  const currentId = $derived(featured?.id);
+  const canRotate = $derived(rotation.length > 1);
+  $effect(() => { featuredId = currentId ?? null; });
   let focused = $state(false);
-  const rotation = $derived(servers.slice().sort((a,b) => a.name.localeCompare(b.name)));
-  const index = $derived(rotation.findIndex(s => s.id === featuredId));
-  function advance(delta: number) {
-    if (rotation.length) featuredId = rotation[(index + delta + rotation.length) % rotation.length]!.id;
-  }
   $effect(() => {
-    if (rotation.length < 2 || paused || hovered || focused || loading) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) advance(1);
-    }, 9000);
-    return () => window.clearInterval(timer);
+    const id = currentId;
+    if (!id || loading || focused || !canRotate) return;
+    // Depend on the id so polling the same servers doesn't restart the countdown.
+    const timer = window.setTimeout(() => {
+      const index = rotation.findIndex(s => s.id === id);
+      featuredId = rotation[(index + 1) % rotation.length]?.id ?? null;
+    }, 20_000);
+    return () => window.clearTimeout(timer);
   });
-  const featured = $derived(servers.find((s) => s.id === featuredId) ?? null);
+
+  const bannerKey = (id: string) => 'halcyon:banner:' + id;
+  let banners = $state<Record<string, string>>({});
+  const serverIds = $derived(JSON.stringify(servers.map(s => s.id).sort()));
+  $effect(() => {
+    const saved: Record<string, string> = {};
+    for (const id of JSON.parse(serverIds) as string[]) {
+      const image = readPreference(bannerKey(id));
+      if (image) saved[id] = image;
+    }
+    banners = saved;
+  });
+
+  function chooseBanner(id: string) {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = 'image/png,image/jpeg,image/webp';
+    picker.onchange = async () => {
+      const file = picker.files?.[0];
+      if (!file) return;
+      try {
+        const image = await createImageBitmap(file);
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 1920 / image.width, 1080 / image.height);
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+        image.close();
+        const data = canvas.toDataURL('image/webp', 0.85);
+        localStorage.setItem(bannerKey(id), data);
+        banners[id] = data;
+      } catch (err) {
+        pushToast({ title: 'Could not save banner in this browser', description: errorMessage(err), tone: 'danger' });
+      }
+    };
+    picker.click();
+  }
   /** By name only: a card never moves because it was started or got busier. */
   const sorted = $derived(filtered.slice().sort((a, b) => a.name.localeCompare(b.name)));
   /** Status text for people: the scheduler's verdict becomes one plain sentence. */
@@ -277,39 +324,15 @@
   {#if featured && !loading}
     <div class="hl-top" class:has-nodes={clusterNodes.length > 0}>
       <section class="hl-hero" aria-label={featured.name} aria-roledescription="carousel" data-key-scope
-        onmouseenter={() => hovered = true} onmouseleave={() => hovered = false}
-        onfocusin={() => focused = true} onfocusout={() => focused = false}>
-        {#if rotation.length > 1}
-          <div class="hl-hero-bar">
-            <div class="hl-switcher" role="group" aria-label="Switch featured server">
-              {#each rotation as s (s.id)}
-                <button
-                  type="button"
-                  class="hl-sw-item"
-                  class:is-active={s.id === featured.id}
-                  aria-pressed={s.id === featured.id}
-                  onclick={() => (featuredId = s.id)}
-                >
-                  <span class="hl-sw-dot" data-s={s.status} aria-hidden="true"></span>
-                  <span class="hl-sw-name">{s.name}</span>
-                </button>
-              {/each}
-            </div>
-            <button
-              type="button"
-              class="hl-sw-play"
-              aria-label={paused ? 'Resume rotation' : 'Pause rotation'}
-              title={paused ? 'Resume auto-switch' : 'Pause auto-switch'}
-              onclick={() => (paused = !paused)}
-            >
-              <Icon name={paused ? 'play' : 'pause'} size={13} />
-            </button>
-          </div>
-        {/if}
+        onfocusin={(event) => focused = event.target instanceof Element && event.target.matches(':focus-visible')} onfocusout={() => focused = false}>
         {#key featured.id}
           {@const fg = gameOf(featured.templateSlug)}
-          <div class="hl-hero-art" in:fade={{ duration: 300 }}>
-            <GameArt name={fg.name} scene={fg.scene} art={fg.art} steam={fg.steam} seed={featured.id} dim={featured.status === 'stopped'} large />
+          <div class="hl-hero-art" in:fade={{ duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300 }}>
+            {#if banners[featured.id]}
+              <img class="ga" src={banners[featured.id]} alt="" />
+            {:else}
+              <GameArt name={fg.name} scene={fg.scene} art={fg.art} steam={fg.steam} seed={featured.id} dim={featured.status === 'stopped'} large />
+            {/if}
           </div>
         {/key}
         {#key featured.id}
@@ -413,7 +436,11 @@
           {@const addr = primaryAddress(srv)}
           <li class="hl-card" data-key-scope data-s={srv.status}>
             <a class="hl-cover" href={`/servers/${srv.id}`} aria-label={`Open ${srv.name}`}>
-              <GameArt name={g.name} scene={g.scene} art={g.art} steam={g.steam} seed={srv.id} dim={srv.status === 'stopped'} />
+              {#if banners[srv.id]}
+                <img class="ga" src={banners[srv.id]} alt="" />
+              {:else}
+                <GameArt name={g.name} scene={g.scene} art={g.art} steam={g.steam} seed={srv.id} dim={srv.status === 'stopped'} />
+              {/if}
             </a>
             <div class="hl-card-body">
               <div class="hl-card-title">
@@ -505,38 +532,24 @@
 </div>
 
 <style>
-  .hl-hero-bar { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; align-self: start; }
-  .hl-switcher { background: rgb(10 12 16 / 0.34); backdrop-filter: blur(12px); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); border-radius: 10px; padding: 3px; display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-  .hl-switcher::-webkit-scrollbar { display: none; }
-  .hl-sw-item { display: inline-flex; align-items: center; gap: 7px; flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: rgb(255 255 255 / 0.74); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-  .hl-sw-item:hover { background: rgb(255 255 255 / 0.12); color: #fff; }
-  .hl-sw-item.is-active { background: rgb(255 255 255 / 0.22); color: #fff; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.24); }
-  .hl-sw-item:focus-visible, .hl-sw-play:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-  .hl-sw-name { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hl-sw-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: color-mix(in srgb, var(--success) 82%, white); }
-  .hl-sw-dot[data-s='stopped'] { background: rgb(255 255 255 / 0.45); }
-  .hl-sw-dot[data-s='degraded'], .hl-sw-dot[data-s='starting'], .hl-sw-dot[data-s='stopping'] { background: color-mix(in srgb, var(--warning) 82%, white); }
-  .hl-sw-dot[data-s='failed'] { background: color-mix(in srgb, var(--danger) 82%, white); }
-  .hl-sw-play { display: grid; place-items: center; flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 10px; background: rgb(10 12 16 / 0.34); backdrop-filter: blur(12px); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); color: rgb(255 255 255 / 0.8); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-  .hl-sw-play:hover { background: rgb(10 12 16 / 0.56); color: #fff; }
-  @media (prefers-reduced-motion: reduce) { .hl-sw-play { display: none; } }
+  .hl-cover img, .hl-hero-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
   .hl-hero .hl-hero-actions { flex-wrap: wrap; }
   .sv-body { padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-4); }
 
   /* Featured server */
-  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: auto 1fr; align-items: end; row-gap: 24px; column-gap: var(--space-6); min-height: 300px; margin: var(--space-6) var(--space-6) 0; padding: 24px 32px 32px; border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: 0 0 0 1px var(--line-strong); }
+  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr; align-items: end; row-gap: 24px; column-gap: var(--space-6); min-height: 300px; margin: var(--space-6) var(--space-6) 0; padding: 24px 32px 32px; border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: 0 0 0 1px var(--line-strong); }
   .hl-hero-art { position: absolute; inset: 0; z-index: -2; }
   .hl-hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(0 0 0 / 0.36), transparent 34%), linear-gradient(90deg, rgb(0 0 0 / 0.78), rgb(0 0 0 / 0.3) 62%, rgb(0 0 0 / 0.52)), linear-gradient(0deg, rgb(0 0 0 / 0.68), transparent 58%); }
   .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; overflow-wrap: anywhere; }
   .hl-hero-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 8px 0 0; font-size: 14px; color: rgb(255 255 255 / 0.8); }
   .hl-hero-addr { display: flex; align-items: center; margin-top: 14px; max-width: 100%; min-width: 0; }
-  .hl-hero-addr :global(.u-copy) { height: 32px; max-width: min(100%, 420px); min-width: 0; padding: 0 4px 0 11px; border-radius: 8px; background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: #fff; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.28); transition: background-color 140ms ease, box-shadow 140ms ease; }
+  .hl-hero-addr :global(.u-copy) { height: 32px; max-width: min(100%, 420px); min-width: 0; padding: 0 4px 0 11px; border-radius: 8px; background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.28); transition: background-color 140ms ease, box-shadow 140ms ease; }
   .hl-hero-addr :global(.u-copy:hover) { background: rgb(10 12 16 / 0.82); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.44), 0 2px 10px rgb(0 0 0 / 0.35); }
   .hl-hero-addr :global(.u-copy-value) { line-height: 32px; font-weight: 500; }
   .hl-hero-addr :global(.u-copy-btn) { color: rgb(255 255 255 / 0.88); }
-  .hl-hero-addr :global(.u-copy-btn:hover) { background: rgb(255 255 255 / 0.16); color: #fff; }
+  .hl-hero-addr :global(.u-copy-btn:hover) { background: rgb(255 255 255 / 0.16); color: white; }
   .hl-hero-actions { display: flex; gap: 8px; margin-top: 20px; }
-  .hl-hero-actions :global(.u-btn:not(.u-btn-primary)) { background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: #fff; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.25); }
+  .hl-hero-actions :global(.u-btn:not(.u-btn-primary)) { background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.25); }
   .hl-hero-actions :global(.u-btn:not(.u-btn-primary):hover:not(:disabled)) { background: rgb(10 12 16 / 0.82); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.44), 0 2px 10px rgb(0 0 0 / 0.35); }
   /* Load straight on the picture, like the name: no box of its own. */
   .hl-hero-stats { display: flex; flex-direction: column; gap: 14px; text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
@@ -555,7 +568,7 @@
   .hl-top .hl-hero { margin: 0; }
   .hl-hero-art { overflow: hidden; }
   .hl-hero-art :global(.ga) { width: 100%; height: 100%; }
-  .hl-hero-body, .hl-hero-stats { grid-row: 2; }
+  .hl-hero-body, .hl-hero-stats { grid-row: 1; }
   .hl-hero-body { grid-column: 1; min-width: 0; }
   .hl-hero-stats { grid-column: 2; }
 
@@ -616,7 +629,7 @@
   .hl-card[data-s='stopped'] .hl-card-title strong { color: var(--ink-muted); }
 
   @media (max-width: 960px) {
-    .hl-hero { grid-template-columns: 1fr; grid-template-rows: auto auto auto; min-height: 300px; padding: 20px 24px 24px; }
+    .hl-hero { grid-template-columns: 1fr; grid-template-rows: auto auto; min-height: 300px; padding: 20px 24px 24px; }
     .hl-hero-body, .hl-hero-stats { grid-column: 1; grid-row: auto; }
   }
   /* One grid for the whole list: every row uses the same fixed columns, so addresses, numbers,

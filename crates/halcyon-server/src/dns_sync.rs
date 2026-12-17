@@ -173,7 +173,8 @@ impl DnsSyncService {
         sync_internal: bool,
     ) -> Vec<String> {
         let mut warnings = Vec::new();
-        if sync_public && self.cloudflare_configured()
+        if sync_public
+            && self.cloudflare_configured()
             && let Err(err) = self
                 .sync_cloudflare(old_fqdn, old_srv_name, plan, cloudflare_zone_id)
                 .await
@@ -181,7 +182,8 @@ impl DnsSyncService {
             warn!(error = %err, "Cloudflare DNS sync failed");
             warnings.push(format!("Cloudflare DNS sync warning: {err}"));
         }
-        if sync_internal && self.unifi_configured()
+        if sync_internal
+            && self.unifi_configured()
             && let Err(err) = self.sync_unifi(old_fqdn, old_srv_name, plan).await
         {
             warn!(error = %err, "UniFi DNS sync failed");
@@ -210,14 +212,22 @@ impl DnsSyncService {
                 .map(|r| r.name.as_str())
         });
 
-        if let Some(old) = old_fqdn.filter(|o| Some(*o) != new_fqdn || plan.is_none_or(|p| !p.records.iter().any(|r| r.scope == DnsScope::Public)))
-            && let Some(zid) = self.resolve_zone_for(old, explicit_zone_id).await?
+        if let Some(old) = old_fqdn.filter(|o| {
+            Some(*o) != new_fqdn
+                || plan.is_none_or(|p| !p.records.iter().any(|r| r.scope == DnsScope::Public))
+        }) && let Some(zid) = self.resolve_zone_for(old, explicit_zone_id).await?
         {
             self.cf_delete_by_name(token, &zid, old, &["A", "CNAME"])
                 .await?;
         }
-        if let Some(old_srv) = old_srv_name.filter(|o| Some(*o) != new_srv_name || plan.is_none_or(|p| !p.records.iter().any(|r| r.scope == DnsScope::Public && r.kind == "SRV")))
-            && let Some(zid) = self.resolve_zone_for(old_srv, explicit_zone_id).await?
+        if let Some(old_srv) = old_srv_name.filter(|o| {
+            Some(*o) != new_srv_name
+                || plan.is_none_or(|p| {
+                    !p.records
+                        .iter()
+                        .any(|r| r.scope == DnsScope::Public && r.kind == "SRV")
+                })
+        }) && let Some(zid) = self.resolve_zone_for(old_srv, explicit_zone_id).await?
         {
             self.cf_delete_by_name(token, &zid, old_srv, &["SRV"])
                 .await?;
@@ -237,8 +247,14 @@ impl DnsSyncService {
         if pub_records.is_empty() {
             return Ok(());
         }
-        let Some(zone_id) = self.resolve_zone_for(&plan.hostname, explicit_zone_id).await? else {
-            return Err(format!("no active Cloudflare zone matches {}", plan.hostname));
+        let Some(zone_id) = self
+            .resolve_zone_for(&plan.hostname, explicit_zone_id)
+            .await?
+        else {
+            return Err(format!(
+                "no active Cloudflare zone matches {}",
+                plan.hostname
+            ));
         };
 
         for rec in pub_records {

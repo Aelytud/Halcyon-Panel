@@ -201,7 +201,9 @@ pub struct ServerPort {
 impl ServerPort {
     /// Permanent public/Service port players connect to (falling back to container port).
     pub fn effective_external_port(&self) -> i32 {
-        self.allocated_port.or(self.external_port).unwrap_or(self.port)
+        self.allocated_port
+            .or(self.external_port)
+            .unwrap_or(self.port)
     }
 }
 
@@ -239,11 +241,7 @@ impl ServerRole {
     /// Concrete permissions expanded for built-in role presets.
     pub fn permissions(self) -> &'static [&'static str] {
         match self {
-            Self::Viewer => &[
-                "server.view",
-                "server.console.read",
-                "server.files.read",
-            ],
+            Self::Viewer => &["server.view", "server.console.read", "server.files.read"],
             Self::Operator => &[
                 "server.view",
                 "server.power",

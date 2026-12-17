@@ -177,11 +177,7 @@ fn srv_record_name(server: &Server, fqdn: Option<&str>) -> Option<String> {
     ))
 }
 
-fn build_dns_plan(
-    state: &AppState,
-    server: &Server,
-    ctx: &DnsRenderContext,
-) -> Option<ServerDns> {
+fn build_dns_plan(state: &AppState, server: &Server, ctx: &DnsRenderContext) -> Option<ServerDns> {
     let fqdn = server
         .dns_fqdn
         .as_deref()
@@ -203,8 +199,8 @@ fn build_dns_plan(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| Some(state.config.dns.public.target.trim()).filter(|s| !s.is_empty()));
-    let pub_enabled =
-        ctx.domain_public && (state.config.dns.public.enabled || state.dns_sync.cloudflare_configured());
+    let pub_enabled = ctx.domain_public
+        && (state.config.dns.public.enabled || state.dns_sync.cloudflare_configured());
     let int_enabled =
         ctx.domain_internal && (state.config.dns.internal || state.dns_sync.unifi_configured());
 
@@ -375,7 +371,15 @@ pub async fn dns_info(
         .iter()
         .find(|d| Some(d.id) == default_domain_id)
         .map_or_else(
-            || state.config.dns.zone.trim().trim_end_matches('.').to_string(),
+            || {
+                state
+                    .config
+                    .dns
+                    .zone
+                    .trim()
+                    .trim_end_matches('.')
+                    .to_string()
+            },
             |d| d.zone.clone(),
         );
     let net = load_networking_settings(&state.db, &state).await?;
@@ -962,11 +966,10 @@ pub async fn create_server(
     let chosen_lb =
         resolve_load_balancer_choice(&state.db, &principal, req.load_balancer_id).await?;
     let net_settings = load_networking_settings(&state.db, &state).await?;
-    let (range_start, range_end) = chosen_lb
-        .as_ref()
-        .map_or((net_settings.port_range_start, net_settings.port_range_end), |lb| {
-            (lb.port_range_start, lb.port_range_end)
-        });
+    let (range_start, range_end) = chosen_lb.as_ref().map_or(
+        (net_settings.port_range_start, net_settings.port_range_end),
+        |lb| (lb.port_range_start, lb.port_range_end),
+    );
 
     let base_slug = slugify(&req.name);
     let unique_suffix = &Uuid::new_v4().to_string()[..8];
@@ -1180,7 +1183,11 @@ pub async fn update_server(
         ));
     }
 
-    if req.quota_exempt.is_some_and(|qe| qe != existing.quota_exempt) && !principal.is_admin() {
+    if req
+        .quota_exempt
+        .is_some_and(|qe| qe != existing.quota_exempt)
+        && !principal.is_admin()
+    {
         return Err(AppError::Forbidden(
             "only administrators can change quota exemption".to_string(),
         ));
@@ -1330,7 +1337,11 @@ pub async fn update_server(
                 (res.domain.map(|d| d.id), res.dns_name, res.dns_fqdn)
             }
         } else {
-            (existing.dns_domain_id, existing.dns_name.clone(), existing.dns_fqdn.clone())
+            (
+                existing.dns_domain_id,
+                existing.dns_name.clone(),
+                existing.dns_fqdn.clone(),
+            )
         };
     let dns_public = dns_fqdn.is_some() && req.dns_public.unwrap_or(existing.dns_public);
 
@@ -1343,7 +1354,10 @@ pub async fn update_server(
     };
 
     let mut tx = state.db.begin().await?;
-    let next_lb_id = next_lb.as_ref().map(|lb| lb.id).or(existing.load_balancer_id);
+    let next_lb_id = next_lb
+        .as_ref()
+        .map(|lb| lb.id)
+        .or(existing.load_balancer_id);
 
     if let Some(ref lb) = next_lb {
         for sp in &existing.ports {
@@ -1975,7 +1989,8 @@ pub async fn upsert_server_permission(
     let grants = load_server_grants(&state.db, id).await?;
     if !can_manage_server_access(&principal, &server, &grants) {
         return Err(AppError::Forbidden(
-            "only the server owner, co-owner, or an admin can manage server permissions".to_string(),
+            "only the server owner, co-owner, or an admin can manage server permissions"
+                .to_string(),
         ));
     }
 

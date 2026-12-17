@@ -95,7 +95,12 @@ pub async fn seed_default_domain(db: &PgPool, cfg: &Config) -> Result<(), sqlx::
     if count > 0 {
         return Ok(());
     }
-    let zone = cfg.dns.zone.trim().trim_end_matches('.').to_ascii_lowercase();
+    let zone = cfg
+        .dns
+        .zone
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if is_valid_zone(&zone) {
         sqlx::query(
             r"
@@ -113,7 +118,10 @@ pub async fn seed_default_domain(db: &PgPool, cfg: &Config) -> Result<(), sqlx::
     Ok(())
 }
 
-pub async fn load_all_domains(db: &PgPool, actor: Option<&Actor>) -> Result<Vec<DnsDomain>, AppError> {
+pub async fn load_all_domains(
+    db: &PgPool,
+    actor: Option<&Actor>,
+) -> Result<Vec<DnsDomain>, AppError> {
     let rows = sqlx::query("SELECT * FROM dns_domains ORDER BY is_default DESC, zone ASC")
         .fetch_all(db)
         .await?;
@@ -138,14 +146,17 @@ pub async fn load_all_domains(db: &PgPool, actor: Option<&Actor>) -> Result<Vec<
             continue;
         };
         let domain_id: Uuid = pr.get("domain_id");
-        perms_map.entry(domain_id).or_default().push(DnsDomainPermission {
-            id: pr.get("id"),
-            domain_id,
-            principal_type,
-            principal_id: pr.get("principal_id"),
-            principal_name: pr.get("principal_name"),
-            allow_apex: pr.get("allow_apex"),
-        });
+        perms_map
+            .entry(domain_id)
+            .or_default()
+            .push(DnsDomainPermission {
+                id: pr.get("id"),
+                domain_id,
+                principal_type,
+                principal_id: pr.get("principal_id"),
+                principal_name: pr.get("principal_name"),
+                allow_apex: pr.get("allow_apex"),
+            });
     }
 
     Ok(rows
@@ -230,11 +241,9 @@ pub async fn resolve_dns_selection(
 
     // Determine target domain if a domain_id was passed or we want the default domain.
     let target_domain: Option<DnsDomain> = if let Some(did) = requested_domain_id {
-        let found = all
-            .iter()
-            .find(|d| d.id == did)
-            .cloned()
-            .ok_or_else(|| AppError::BadRequestField("dnsDomainId", "selected domain does not exist".to_string()))?;
+        let found = all.iter().find(|d| d.id == did).cloned().ok_or_else(|| {
+            AppError::BadRequestField("dnsDomainId", "selected domain does not exist".to_string())
+        })?;
         if !actor.is_admin() && !permitted.iter().any(|p| p.id == did) {
             return Err(AppError::Forbidden(format!(
                 "you do not have permission to use domain '{}'",
@@ -281,7 +290,10 @@ pub async fn resolve_dns_selection(
             if !domain.allow_apex {
                 return Err(AppError::BadRequestField(
                     "dnsName",
-                    format!("root domain '{}' cannot be used without a subdomain", domain.zone),
+                    format!(
+                        "root domain '{}' cannot be used without a subdomain",
+                        domain.zone
+                    ),
                 ));
             }
             if !domain.can_use_apex {
@@ -330,7 +342,10 @@ pub async fn resolve_dns_selection(
             "dnsName may only use a-z, 0-9 and dashes".to_string(),
         ));
     }
-    let clean_legacy_zone = legacy_zone.trim().trim_end_matches('.').to_ascii_lowercase();
+    let clean_legacy_zone = legacy_zone
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     let fqdn = if clean_legacy_zone.is_empty() {
         sub.clone()
     } else {
@@ -604,7 +619,9 @@ pub async fn admin_delete_domain_permission(
         .execute(&state.db)
         .await?;
     if res.rows_affected() == 0 {
-        return Err(AppError::NotFound("domain permission not found".to_string()));
+        return Err(AppError::NotFound(
+            "domain permission not found".to_string(),
+        ));
     }
     Ok(Json(serde_json::json!({ "deleted": true })))
 }

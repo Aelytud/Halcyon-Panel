@@ -505,7 +505,12 @@ mod tests {
                 .map(ToString::to_string)
                 .collect(),
         };
-        assert!(can_access_server(&guest, &srv, "server.delete", std::slice::from_ref(&co_owner_grant)));
+        assert!(can_access_server(
+            &guest,
+            &srv,
+            "server.delete",
+            std::slice::from_ref(&co_owner_grant)
+        ));
         assert!(can_manage_server_access(&guest, &srv, &[co_owner_grant]));
 
         let viewer_grant = ServerPermissionGrant {
@@ -517,7 +522,17 @@ mod tests {
                 .map(ToString::to_string)
                 .collect(),
         };
-        assert!(can_access_server(&guest, &srv, "server.view", std::slice::from_ref(&viewer_grant)));
-        assert!(!can_access_server(&guest, &srv, "server.power", &[viewer_grant]));
+        assert!(can_access_server(
+            &guest,
+            &srv,
+            "server.view",
+            std::slice::from_ref(&viewer_grant)
+        ));
+        assert!(!can_access_server(
+            &guest,
+            &srv,
+            "server.power",
+            &[viewer_grant]
+        ));
     }
 }

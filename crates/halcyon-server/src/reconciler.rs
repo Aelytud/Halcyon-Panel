@@ -135,7 +135,10 @@ async fn reconcile_once(state: &AppState) -> Result<(), String> {
             for dbp in db_ports {
                 let matched = match_runtime_port(dbp, &live_ports);
                 let (ext_ip, ext_port) = matched.map_or((None, dbp.allocated_port), |lp| {
-                    (lp.external_ip.clone(), dbp.allocated_port.or(lp.external_port))
+                    (
+                        lp.external_ip.clone(),
+                        dbp.allocated_port.or(lp.external_port),
+                    )
                 });
                 if dbp.external_ip != ext_ip || dbp.external_port != ext_port {
                     let _ = sqlx::query(
