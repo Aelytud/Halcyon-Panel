@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pollVisible } from '$lib/poll.js';
   import {
     Button,
     Callout,
@@ -7,6 +8,7 @@
     PageHeader,
     Status
   } from '@aelytud/kronos-ui';
+  import { refreshNodes, syncServerAlerts } from '$lib/state/session.svelte.js';
   import { fade } from 'svelte/transition';
   import { api } from '$lib/api/client.js';
   import {
@@ -17,7 +19,6 @@
     parseCpuMillicores,
     parseMemoryBytes,
     type ClusterNode,
-    type NodesResponse,
     type NodeWorkload,
     type Server
   } from '$lib/types/halcyon.js';
@@ -32,13 +33,16 @@
   async function loadNodes(): Promise<void> {
     try {
       const [res, list] = await Promise.all([
-        api.get<NodesResponse>('/nodes'),
-        api.get<Server[]>('/servers').catch(() => [] as Server[])
+        refreshNodes(),
+        api.get<Server[]>('/servers').catch(() => null)
       ]);
       connected = res.clusterConnected;
       infoMessage = res.message || null;
       nodes = res.nodes;
-      servers = list;
+      if (list) {
+        servers = list;
+        syncServerAlerts(list);
+      }
     } catch (err) {
       infoMessage = err instanceof Error ? err.message : 'Failed loading nodes';
     } finally {
@@ -46,11 +50,7 @@
     }
   }
 
-  $effect(() => {
-    void loadNodes();
-    const t = setInterval(() => void loadNodes(), 15_000);
-    return () => clearInterval(t);
-  });
+  $effect(() => pollVisible(loadNodes, 15_000));
 
   const byId = $derived(new Map(servers.map((s) => [s.id, s])));
   const selected = $derived(nodes.find((n) => n.name === selectedName) ?? null);

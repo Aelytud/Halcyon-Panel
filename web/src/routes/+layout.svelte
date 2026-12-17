@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pollVisible } from '$lib/poll.js';
   import { env as publicEnv } from '$env/dynamic/public';
   import { goto, onNavigate } from '$app/navigation';
   import { page } from '$app/state';
@@ -16,7 +17,7 @@
     type NavItemDef,
     type NotificationItem
   } from '@aelytud/kronos-ui';
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import '../app.css';
   import {
@@ -44,15 +45,14 @@
   const onLogin = $derived(page.url.pathname.startsWith('/login'));
 
   $effect(() => {
-    if (!onLogin) void loadShellState();
+    if (!onLogin) void untrack(loadShellState);
   });
 
   $effect(() => {
     if (onLogin || !session.authenticated) return;
-    const timer = setInterval(() => {
-      void refreshShellAlerts();
-    }, 30_000);
-    return () => clearInterval(timer);
+    // The dashboard and node list supply both alert feeds themselves.
+    if (page.url.pathname === '/' || page.url.pathname === '/nodes') return;
+    return pollVisible(refreshShellAlerts, 30_000);
   });
 
   $effect(() => {

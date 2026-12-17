@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pollVisible } from '$lib/poll.js';
   import { goto } from '$app/navigation';
   import { fade } from 'svelte/transition';
   import {
@@ -24,7 +25,7 @@
   import { BLOCKER_TEXT, parseScheduling } from '$lib/scheduling.js';
   import { gameOf } from '$lib/games.js';
   import { api } from '$lib/api/client.js';
-  import { hasPerm, syncServerAlerts } from '$lib/state/session.svelte.js';
+  import { hasAnyPerm, hasPerm, isAccessLoaded, refreshNodes, syncServerAlerts } from '$lib/state/session.svelte.js';
   import {
     formatMi,
     formatUptime,
@@ -37,7 +38,6 @@
     parseCpuMillicores,
     parseMemoryBytes,
     type ClusterNode,
-    type NodesResponse,
     type Server,
     type ServerStats
   } from '$lib/types/halcyon.js';
@@ -67,11 +67,14 @@
   async function loadServers(): Promise<void> {
     error = null;
     try {
-      const now = Date.now();
       const next = await api.get<Server[]>('/servers');
+      const now = Date.now();
       servers = next.map((s) => {
         const e = expect[s.id];
-        return e && now < e.until && s.status === e.from ? { ...s, status: e.shown } : s;
+        if (!e) return s;
+        if (now < e.until && s.status === e.from) return { ...s, status: e.shown };
+        delete expect[s.id];
+        return s;
       });
       syncServerAlerts(servers);
     } catch (err) {
@@ -94,9 +97,10 @@
   }
 
   $effect(() => {
-    void loadServers().then(loadStats);
-    const t = setInterval(() => void loadServers().then(loadStats), 5000);
-    return () => clearInterval(t);
+    return pollVisible(async () => {
+      await loadServers();
+      if (!error) await loadStats();
+    }, 5000);
   });
 
   const nodes = $derived([...new Set(servers.map((s) => s.activeNode || s.preferredNode).filter((n): n is string => Boolean(n)))]);
@@ -148,16 +152,14 @@
   let clusterNodes = $state<ClusterNode[]>([]);
   async function loadNodes(): Promise<void> {
     try {
-      clusterNodes = (await api.get<NodesResponse>('/nodes')).nodes;
+      clusterNodes = (await refreshNodes()).nodes;
     } catch {
       clusterNodes = [];
     }
   }
   $effect(() => {
-    if (!hasPerm('server.view') && !hasPerm('server.create') && !hasPerm('node.select')) return;
-    void loadNodes();
-    const t = setInterval(() => void loadNodes(), 20_000);
-    return () => clearInterval(t);
+    if (!isAccessLoaded() || !hasAnyPerm('server.view', 'server.create', 'node.select')) return;
+    return pollVisible(loadNodes, 20_000);
   });
   function nodeLoad(n: ClusterNode) {
     const cpuTotal = n.cpuAllocatableMilli || parseCpuMillicores(n.cpuCapacity);

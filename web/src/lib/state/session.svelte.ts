@@ -70,8 +70,11 @@ export function getAlertServerCount(): number {
   return alertServers.length;
 }
 
-export async function refreshShellAlerts(): Promise<void> {
-  if (!session.user) return;
+export function getNodes() {
+  return nodesState?.nodes ?? [];
+}
+
+export async function refreshNodes(): Promise<NodesResponse> {
   try {
     const nodes = await api.get<NodesResponse>("/nodes");
     nodesState = nodes;
@@ -83,9 +86,16 @@ export async function refreshShellAlerts(): Promise<void> {
       clusterSummary = "cluster offline";
       clusterAlert = undefined;
     }
-  } catch {
+    return nodes;
+  } catch (err) {
     clusterSummary = "api unreachable";
+    throw err;
   }
+}
+
+export async function refreshShellAlerts(): Promise<void> {
+  if (!session.user) return;
+  await refreshNodes().catch(() => {});
 
   try {
     alertServers = await api.get<Server[]>("/servers");
@@ -95,7 +105,7 @@ export async function refreshShellAlerts(): Promise<void> {
 }
 
 export async function loadShellState(): Promise<void> {
-  const user = await session.load();
+  const user = session.user ?? await session.load();
   if (!user) {
     access = null;
     accessLoaded = false;
@@ -112,8 +122,6 @@ export async function loadShellState(): Promise<void> {
   } finally {
     accessLoaded = true;
   }
-
-  await refreshShellAlerts();
 }
 
 export function getShellAlerts(): Omit<NotificationItem, "time" | "read">[] {

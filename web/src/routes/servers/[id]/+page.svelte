@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pollVisible } from '$lib/poll.js';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
@@ -37,7 +38,7 @@
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
-  import { hasPerm, isAdmin } from '$lib/state/session.svelte.js';
+  import { getNodes, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
   import ServerAddress from '$lib/components/ServerAddress.svelte';
   import { BLOCKER_TEXT, parseScheduling, schedulingShort } from '$lib/scheduling.js';
   import type { DnsInfo } from '$lib/types/halcyon.js';
@@ -56,12 +57,10 @@
     statusTone,
     type AuditLogRecord,
     type BackupRecord,
-    type ClusterNode,
     type ModEntry,
     type ScheduleRecord,
     type FileEntry,
     type Group,
-    type NodesResponse,
     type Server,
     type ServerPort,
     type ServerStats,
@@ -97,7 +96,7 @@
   const serverId = $derived(String(page.params.id ?? ''));
   let server = $state<Server | null>(null);
   let template = $state<TemplateRecord | null>(null);
-  let nodes = $state<ClusterNode[]>([]);
+  const nodes = $derived(getNodes());
   let error = $state<string | null>(null);
   let confirm = $state<'kill' | 'delete' | 'reinstall' | null>(null);
   let grants = $state<Grant[]>([]);
@@ -137,38 +136,10 @@
     void api.get<DnsInfo>('/dns').then((d) => (dnsInfo = d.enabled ? d : null)).catch(() => (dnsInfo = null));
   });
 
-  async function loadServer(): Promise<void> {
-    try {
-      const s = await api.get<Server>(`/servers/${serverId}`);
-      const first = !server || server.id !== s.id;
-      server = s;
-      if (first) resetStartup(s);
-      error = null;
-    } catch (err) {
-      error = errorMessage(err);
-    }
-  }
-
-  async function loadStats(): Promise<void> {
-    if (server?.status === 'stopped') {
-      stats = null;
-      return;
-    }
-    try {
-      const s = await api.get<ServerStats>(`/servers/${serverId}/stats`);
-      stats = s;
-      if (server) {
-        const v = statsView(server, s);
-        if (v.cpuPct !== null) cpuHistory = [...cpuHistory, v.cpuPct].slice(-40);
-        if (v.memoryMi !== null) memHistory = [...memHistory, v.memoryMi].slice(-40);
-      }
-    } catch {
-      stats = null;
-    }
-  }
-
   $effect(() => {
-    void serverId;
+    const id = serverId;
+    let active = true;
+    error = null;
     server = null;
     template = null;
     stats = null;
@@ -181,15 +152,38 @@
     editing = null;
     cpuHistory = [];
     memHistory = [];
-    void loadServer().then(() => {
-      if (server && server.status !== 'stopped') void loadStats();
-    });
-    void api.get<NodesResponse>('/nodes').then((n) => (nodes = n.nodes)).catch(() => {});
-    const t = setInterval(() => {
-      void loadServer();
-      if (server && server.status !== 'stopped') void loadStats();
+    const stop = pollVisible(async () => {
+      try {
+        const next = await api.get<Server>(`/servers/${id}`);
+        if (!active) return;
+        const first = !server;
+        server = next;
+        if (first) resetStartup(next);
+        error = null;
+        if (next.status === 'stopped') {
+          stats = null;
+          return;
+        }
+      } catch (err) {
+        if (active) error = errorMessage(err);
+        return;
+      }
+
+      try {
+        const sample = await api.get<ServerStats>(`/servers/${id}/stats`);
+        if (!active || !server || server.status === 'stopped') return;
+        stats = sample;
+        const v = statsView(server, sample);
+        if (v.cpuPct !== null) cpuHistory = [...cpuHistory, v.cpuPct].slice(-40);
+        if (v.memoryMi !== null) memHistory = [...memHistory, v.memoryMi].slice(-40);
+      } catch {
+        if (active) stats = null;
+      }
     }, 3000);
-    return () => clearInterval(t);
+    return () => {
+      active = false;
+      stop();
+    };
   });
 
   $effect(() => {
@@ -198,6 +192,7 @@
     void api
       .get<TemplateRecord[]>('/templates')
       .then((list) => {
+        if (server?.templateSlug !== slug) return;
         template = list.find((t) => t.slug === slug) ?? null;
         if (server) resetStartup(server);
       })
