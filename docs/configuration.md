@@ -43,6 +43,7 @@ halcyon template-schema --output docs/game-template.schema.json
 | `templates` | `dir`: built-in templates upserted on startup (image: `/usr/share/halcyon/templates`) |
 | `limits` | `server_creates_per_min` per user (default 20) |
 | `dns` | Server names, see below |
+| `directory` | `enabled`, `scope`, `claim`: reads the names of all groups from the OIDC provider with the client credentials grant, so contingents and access can be given to groups nobody has signed in from yet. Authentik needs the grant type `client_credentials` and a scope mapping that returns the claim |
 
 ### Server names (`dns`)
 

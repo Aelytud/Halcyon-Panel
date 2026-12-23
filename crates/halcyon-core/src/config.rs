@@ -28,6 +28,8 @@ pub struct Config {
     pub dns: crate::dns::DnsConfig,
     /// Multi-Load-Balancer endpoints, fixed external port pool, and internal IP privacy.
     pub networking: NetworkingConfig,
+    /// Reads all groups from the identity provider, not only those of users who signed in.
+    pub directory: DirectoryConfig,
 }
 
 impl Default for Config {
@@ -46,6 +48,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             dns: crate::dns::DnsConfig::default(),
             networking: NetworkingConfig::default(),
+            directory: DirectoryConfig::default(),
         }
     }
 }
@@ -59,6 +62,28 @@ impl Config {
             server.body_limit_bytes = DEFAULT_BODY_LIMIT_BYTES;
         }
         server
+    }
+}
+
+/// Group directory: Halcyon signs in to the OIDC provider as itself (client credentials grant of
+/// `auth.oidc`) and reads the names of all groups from one userinfo claim.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DirectoryConfig {
+    pub enabled: bool,
+    /// Scope requested in addition to `openid`; its mapping returns the claim below.
+    pub scope: String,
+    /// Claim with the list of group names.
+    pub claim: String,
+}
+
+impl Default for DirectoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scope: "directory".to_string(),
+            claim: "directory_groups".to_string(),
+        }
     }
 }
 
@@ -172,6 +197,14 @@ impl kronos_config::AppConfig for Config {
             self.auth.validate(v, self.server.public_url.is_some());
         });
         v.section("database", |v| self.database.validate(v, true));
+        v.section("directory", |v| {
+            v.check(
+                !self.directory.enabled
+                    || (self.auth.oidc.enabled && self.auth.oidc.client_secret.is_some()),
+                "enabled",
+                "needs auth.oidc with a client secret",
+            );
+        });
         v.section("kubernetes", |v| {
             v.check(
                 is_dns_label(&self.kubernetes.namespace),

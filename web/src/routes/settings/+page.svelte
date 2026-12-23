@@ -15,6 +15,7 @@
     PageLayout,
     ResourceAccess,
     Section,
+    Select,
     SettingRow,
     Status,
     StickySaveBar,
@@ -76,10 +77,14 @@
     if (!isAdmin()) return;
     adminLoading = true;
     try {
+      // The group list also picks up new groups from Authentik, so the contingents wait for it.
+      const groupList = api.get<Group[]>('/rbac/synced-groups').catch(() => [] as Group[]);
       const [u, g, q, d, lbs, n] = await Promise.all([
         api.get<UserSummary[]>('/rbac/users').catch(() => [] as UserSummary[]),
-        api.get<Group[]>('/rbac/synced-groups').catch(() => [] as Group[]),
-        api.get<PrincipalQuotaRecord[]>('/admin/quotas').catch(() => [] as PrincipalQuotaRecord[]),
+        groupList,
+        groupList
+          .then(() => api.get<PrincipalQuotaRecord[]>('/admin/quotas'))
+          .catch(() => [] as PrincipalQuotaRecord[]),
         api.get<DnsDomain[]>('/admin/domains').catch(() => [] as DnsDomain[]),
         api.get<LoadBalancer[]>('/admin/load-balancers').catch(() => [] as LoadBalancer[]),
         api.get<NetworkingSettings>('/admin/networking').catch(() => null)
@@ -128,6 +133,33 @@
   let qDisabled = $state(false);
   let savingQuota = $state(false);
 
+  /** Set while adding a contingent: the drawer then starts with the choice of the group or user. */
+  let qAdd = $state<'group' | 'user' | null>(null);
+  let qRemove = $state<PrincipalQuotaRecord | null>(null);
+  const qAddOptions = $derived(
+    quotas
+      .filter((q) => q.principalType === qAdd && !q.id)
+      .map((q) => ({ value: q.principalId, label: q.principalName }))
+  );
+
+  function openAddQuota(kind: 'group' | 'user'): void {
+    qAdd = kind;
+    qTarget = null;
+    qCpu = qMem = qStorage = qMaxServers = '';
+    qDisabled = false;
+    quotaDrawer = true;
+  }
+
+  async function removeQuota(rec: PrincipalQuotaRecord): Promise<void> {
+    try {
+      await api.delete(`/admin/quotas/${rec.id}`);
+      await loadAdminData();
+      pushToast({ title: `Contingent of ${rec.principalName} removed`, tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Could not remove contingent', description: errorMessage(err), tone: 'danger' });
+    }
+  }
+
   function openQuotaDrawer(rec: PrincipalQuotaRecord): void {
     qTarget = rec;
     qCpu = rec.cpuMillicores != null ? String(Math.round(rec.cpuMillicores / 100) / 10) : '';
@@ -135,6 +167,7 @@
     qStorage = rec.storageGi != null ? String(rec.storageGi) : '';
     qMaxServers = rec.maxServers != null ? String(rec.maxServers) : '';
     qDisabled = rec.quotaDisabled;
+    qAdd = null;
     quotaDrawer = true;
   }
 
@@ -167,8 +200,8 @@
     }
   }
 
-  const groupQuotas = $derived(quotas.filter((q) => q.principalType === 'group'));
-  const userQuotas = $derived(quotas.filter((q) => q.principalType === 'user'));
+  const groupQuotas = $derived(quotas.filter((q) => q.principalType === 'group' && q.id));
+  const userQuotas = $derived(quotas.filter((q) => q.principalType === 'user' && q.id));
 
   function quotaLimitText(q: PrincipalQuotaRecord): string {
     if (q.quotaDisabled) return 'Quota disabled (unlimited)';
@@ -502,23 +535,31 @@
       </Callout>
 
       <Card title="Group contingents" description="Groups set a shared budget for servers owned by that group.">
+        {#snippet aside()}
+          <Button size="sm" variant="secondary" icon="plus" onclick={() => openAddQuota('group')}>Add group</Button>
+        {/snippet}
         <Table columns={quotaColumns} rows={groupQuotas} loading={adminLoading} rowKey={(q) => q.principalId}>
           {#snippet rowActions(q)}
-            <Button size="sm" variant="ghost" onclick={() => openQuotaDrawer(q)}>Edit quota</Button>
+            <Button size="sm" variant="ghost" onclick={() => openQuotaDrawer(q)}>Edit</Button>
+            <Button size="sm" variant="ghost" onclick={() => (qRemove = q)}>Remove</Button>
           {/snippet}
           {#snippet empty()}
-            <EmptyState title="No synced groups yet" description="Groups appear once someone signs in via Authentik or creates a group server." />
+            <EmptyState title="No group limits" description="Groups without a contingent are unlimited." />
           {/snippet}
         </Table>
       </Card>
 
       <Card title="User contingents" description="Override CPU, memory, storage, or server limits for individual users.">
+        {#snippet aside()}
+          <Button size="sm" variant="secondary" icon="plus" onclick={() => openAddQuota('user')}>Add user</Button>
+        {/snippet}
         <Table columns={quotaColumns} rows={userQuotas} loading={adminLoading} rowKey={(q) => q.principalId}>
           {#snippet rowActions(q)}
-            <Button size="sm" variant="ghost" onclick={() => openQuotaDrawer(q)}>Edit quota</Button>
+            <Button size="sm" variant="ghost" onclick={() => openQuotaDrawer(q)}>Edit</Button>
+            <Button size="sm" variant="ghost" onclick={() => (qRemove = q)}>Remove</Button>
           {/snippet}
           {#snippet empty()}
-            <EmptyState title="No users yet" description="Users appear automatically after signing in." />
+            <EmptyState title="No user limits" description="Users without their own contingent get the highest one of their groups." />
           {/snippet}
         </Table>
       </Card>
@@ -597,8 +638,17 @@
   {/snippet}
 </PageLayout>
 
-<Drawer open={quotaDrawer} size="md" title={qTarget ? `Contingent for ${qTarget.principalName}` : 'Edit contingent'} description="Leave a field blank for unlimited." onclose={() => (quotaDrawer = false)}>
+<Drawer open={quotaDrawer} size="md" title={qAdd ? `Add ${qAdd} contingent` : `Contingent for ${qTarget?.principalName ?? ''}`} description="Leave a field blank for unlimited." onclose={() => (quotaDrawer = false)}>
   <div class="st-stack">
+    {#if qAdd}
+      <Select
+        label={qAdd === 'group' ? 'Group' : 'User'}
+        value={qTarget?.principalId ?? ''}
+        placeholder={qAdd === 'group' ? 'Choose a group from Authentik' : 'Choose a user'}
+        options={qAddOptions}
+        onchange={(v) => (qTarget = quotas.find((q) => q.principalId === v && q.principalType === qAdd) ?? null)}
+      />
+    {/if}
     <Switch
       label="Disable quota enforcement"
       description="Allows unlimited servers, CPU, memory, and storage for this principal."
@@ -612,7 +662,7 @@
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (quotaDrawer = false)}>Cancel</Button>
-    <Button variant="primary" loading={savingQuota} onclick={() => void saveQuota()}>Save contingent</Button>
+    <Button variant="primary" loading={savingQuota} disabled={!qTarget} onclick={() => void saveQuota()}>Save contingent</Button>
   {/snippet}
 </Drawer>
 
@@ -681,6 +731,20 @@
     />
   {/if}
 </Drawer>
+
+<ConfirmDialog
+  open={qRemove !== null}
+  tone="danger"
+  title={`Remove the contingent of ${qRemove?.principalName ?? ''}?`}
+  description={qRemove?.principalType === 'group' ? 'The group is unlimited again.' : 'The highest contingent of the groups applies again.'}
+  confirmLabel="Remove"
+  onclose={() => (qRemove = null)}
+  onconfirm={() => {
+    const rec = qRemove;
+    qRemove = null;
+    if (rec) void removeQuota(rec);
+  }}
+/>
 
 <ConfirmDialog
   open={deleteLbTarget !== null}

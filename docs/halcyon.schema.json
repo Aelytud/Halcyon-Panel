@@ -71,6 +71,15 @@
         "url": null
       }
     },
+    "directory": {
+      "description": "Reads all groups from the identity provider, not only those of users who signed in.",
+      "$ref": "#/$defs/DirectoryConfig",
+      "default": {
+        "claim": "directory_groups",
+        "enabled": false,
+        "scope": "directory"
+      }
+    },
     "dns": {
       "description": "Server names published through external-dns or Cloudflare/UniFi. See `crate::dns`.",
       "$ref": "#/$defs/DnsConfig",
@@ -322,6 +331,27 @@
         "username": {
           "type": "string",
           "default": "dev"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DirectoryConfig": {
+      "description": "Group directory: Halcyon signs in to the OIDC provider as itself (client credentials grant of\n`auth.oidc`) and reads the names of all groups from one userinfo claim.",
+      "type": "object",
+      "properties": {
+        "claim": {
+          "description": "Claim with the list of group names.",
+          "type": "string",
+          "default": "directory_groups"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "scope": {
+          "description": "Scope requested in addition to `openid`; its mapping returns the claim below.",
+          "type": "string",
+          "default": "directory"
         }
       },
       "additionalProperties": false

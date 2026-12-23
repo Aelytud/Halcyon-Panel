@@ -22,6 +22,9 @@ pub async fn list_groups(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<Group>>, AppError> {
+    if principal.is_admin() {
+        crate::directory::sync_groups(&state).await;
+    }
     let rows = sqlx::query(
         "SELECT id, authentik_group_name, display_name, synced_at FROM groups ORDER BY authentik_group_name",
     )
