@@ -1332,9 +1332,9 @@
       title={server?.name ?? 'Loading…'}
       meta={server
         ? [
-            ...(address ? [{ label: 'Address', value: address }] : []),
-            { label: 'Template', value: template?.name ?? server.templateSlug },
-            { label: 'Node', value: server.activeNode || server.preferredNode || 'any node' }
+            ...(address ? [{ value: address }] : []),
+            { label: template?.name ?? server.templateSlug },
+            ...(server.activeNode || server.preferredNode ? [{ label: `on ${server.activeNode || server.preferredNode}` }] : [])
           ]
         : []}
       {tabs}

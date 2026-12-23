@@ -535,7 +535,7 @@
             {/if}
           {/if}
           <footer class="u-flow-foot">
-            <Button variant="ghost" href="/">Cancel</Button>
+            <a class="u-flow-link" href="/">Cancel</a>
             <span class="u-flow-foot-spacer"></span>
             <Button variant="primary" disabled={!chosenTpl} onclick={() => chosenTpl && pick(chosenTpl)}>{chosenTpl ? `Set up ${chosenTpl.name}` : 'Choose a game'}</Button>
           </footer>

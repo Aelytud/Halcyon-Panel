@@ -329,7 +329,7 @@
 <PageLayout>
   {#snippet header()}
     <PageHeader
-      breadcrumbs={[{ label: 'Game Servers' }]}
+      breadcrumbs={[{ label: 'Game servers' }]}
       title="Servers"
       description="Create, start, and monitor game servers on the cluster."
       meta={[{ value: servers.length, label: 'servers' }]}
@@ -597,7 +597,7 @@
   .hl-nodes-head a:hover { color: var(--ink); }
   .hl-node-grid { display: flex; flex-direction: column; font-size: 13px; }
   .hl-node-head,
-  .hl-node-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--space-2); }
+  .hl-node-row { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--space-2); }
   .hl-node-head { padding-bottom: var(--space-2); color: var(--ink-muted); font-size: 12px; }
   .hl-node-row { padding: var(--space-2) 0; border-top: 1px solid var(--line); }
   .hl-node-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

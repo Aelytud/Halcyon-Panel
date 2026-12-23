@@ -183,7 +183,7 @@
         {/if}
       {/snippet}
 
-      <Section title="Default Image & Storage">
+      <Section title="Default image & storage">
         <KeyValue
           items={[
             { label: 'Runtime', value: selected.spec.spec.runtime, mono: true },
@@ -207,7 +207,7 @@
 <PageLayout variant="split" inspector={selected ? tplInspector : undefined}>
   {#snippet header()}
     <PageHeader
-      breadcrumbs={[{ label: 'Game Servers' }]}
+      breadcrumbs={[{ label: 'Game servers' }]}
       title="Templates & eggs"
       description="Declarative Halcyon YAML definitions and converted Pterodactyl eggs."
       meta={[{ value: templates.length, label: 'templates' }]}
@@ -292,7 +292,7 @@
 <Drawer
   open={showEggModal}
   size="lg"
-  title="Import Pterodactyl Egg (.json)"
+  title="Import Pterodactyl egg (.json)"
   description="Upload or paste a Pterodactyl Egg v1/v2 JSON export. Halcyon converts Docker images, install scripts, startup commands, variables, and config files into a native YAML template."
   onclose={() => (showEggModal = false)}
 >
@@ -336,7 +336,7 @@
 <Drawer
   open={showYamlModal}
   size="lg"
-  title="Add Halcyon YAML Template"
+  title="Add a YAML template"
   description="Paste an halcyon.io/v1alpha1 GameTemplate YAML document."
   onclose={() => (showYamlModal = false)}
 >

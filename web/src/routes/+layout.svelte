@@ -71,7 +71,7 @@
         group: 'Navigation'
       }),
       registerHotkey('g a', () => void goto('/access'), {
-        label: 'Access & permissions',
+        label: 'Access & groups',
         group: 'Navigation'
       }),
       registerHotkey('g k', () => void goto('/tokens'), {
@@ -173,7 +173,7 @@
     const systemItems: NavItemDef[] = [];
     if (canViewAccess()) {
       systemItems.push({
-        label: 'Access & Groups',
+        label: 'Access & groups',
         icon: 'shield',
         href: '/access',
         active: currentPath.startsWith('/access'),
@@ -200,7 +200,7 @@
     }
 
     return [
-      { title: 'Game Servers', items: gameItems },
+      { title: 'Game servers', items: gameItems },
       { title: 'Infrastructure', items: infraItems },
       ...(systemItems.length > 0 ? [{ title: 'System', items: systemItems }] : [])
     ];
