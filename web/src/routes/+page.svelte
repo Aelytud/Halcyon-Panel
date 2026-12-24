@@ -343,8 +343,10 @@
 
   {#if featured && !loading}
     <div class="hl-top" class:has-nodes={clusterNodes.length > 0}>
-      <section class="hl-hero" aria-label={featured.name} aria-roledescription="carousel" data-key-scope
+      <section class="hl-hero" aria-label={featured.name} data-key-scope
         onfocusin={(event) => focused = event.target instanceof Element && event.target.matches(':focus-visible')} onfocusout={() => focused = false}>
+        <!-- The whole banner opens the server; the address and the buttons lie on top of it. -->
+        <a class="hl-hero-link" href={`/servers/${featured.id}`} aria-label="Open {featured.name}"></a>
         {#key featured.id}
           {@const fg = gameOf(featured.templateSlug)}
           <div class="hl-hero-art" in:fade={{ duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300 }}>
@@ -379,8 +381,8 @@
             </div>
           </div>
           <div class="hl-hero-stats">
-            {@render bar('CPU', fv.cpuPct ?? 0, 100, fv.cpuPct !== null ? `${fv.cpuPct} %` : '–')}
-            {@render bar('Memory', fv.memoryMi ?? 0, fv.memoryLimitMi || 1, fv.memoryMi !== null ? pair(fv.memoryMi, fv.memoryLimitMi) : '–')}
+            {@render bar('CPU', fv.cpuPct ?? 0, 100, fv.cpuPct !== null ? `${fv.cpuPct} %` : '')}
+            {@render bar('Memory', fv.memoryMi ?? 0, fv.memoryLimitMi || 1, fv.memoryMi !== null ? pair(fv.memoryMi, fv.memoryLimitMi) : '')}
             <div class="sv-res"><div class="sv-res-head"><span>Disk</span><span class="sv-res-num">{featured.storageSizeGi} GiB volume</span></div></div>
           </div>
         {/key}
@@ -522,9 +524,6 @@
               <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{STATUS_WORD[srv.status] ?? srv.status}</Status>
             </div>
             <div class="sv-actions">
-              {#if canPowerServer(srv) && (srv.status === 'running' || srv.status === 'degraded')}
-                <Button aria-keyshortcuts="R" size="sm" variant="ghost" icon="refresh" label="Restart (R)" disabled={!!pending[srv.id]} onclick={() => void power(srv, 'restart')} />
-              {/if}
               {#if canPowerServer(srv)}
                 <Button size="sm" variant="ghost" icon="refresh" aria-keyshortcuts="R" title="Restart (R)" loading={pending[srv.id] === 'restart'} disabled={srv.status !== 'running' && srv.status !== 'degraded'} onclick={() => void power(srv, 'restart')}>Restart</Button>
                 {@render toggle(srv, 'sm')}
@@ -558,7 +557,7 @@
   .sv-body { display: flex; flex-direction: column; gap: var(--space-4); }
 
   /* Featured server */
-  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr; align-items: end; row-gap: var(--space-6); column-gap: var(--space-6); min-height: 300px; padding: var(--space-6) var(--space-8) var(--space-8); border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: 0 0 0 1px var(--line-strong); }
+  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr; align-items: end; row-gap: var(--space-6); column-gap: var(--space-6); min-height: 300px; padding: var(--space-6) var(--space-8) var(--space-8); border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: inset 0 0 0 1px var(--line-strong); }
   .hl-hero-art { position: absolute; inset: 0; z-index: -2; }
   .hl-hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(0 0 0 / 0.36), transparent 34%), linear-gradient(90deg, rgb(0 0 0 / 0.78), rgb(0 0 0 / 0.3) 62%, rgb(0 0 0 / 0.52)), linear-gradient(0deg, rgb(0 0 0 / 0.68), transparent 58%); }
   .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; overflow-wrap: anywhere; }
@@ -583,6 +582,12 @@
   /* Banner and cluster side by side */
   .hl-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr) 300px; }
+  .hl-hero-link { position: absolute; inset: 0; z-index: 0; border-radius: inherit; }
+  .hl-hero-link:focus-visible { outline: 2px solid var(--focus); outline-offset: -4px; }
+  .hl-hero-body, .hl-hero-stats { position: relative; z-index: 1; pointer-events: none; }
+  .hl-hero-addr, .hl-hero-actions { pointer-events: auto; }
+  .hl-hero-actions { width: fit-content; }
+  .hl-hero-addr { width: fit-content; }
   .hl-hero-art { overflow: hidden; }
   .hl-hero-art :global(.ga) { width: 100%; height: 100%; }
   .hl-hero-body, .hl-hero-stats { grid-row: 1; }
@@ -614,10 +619,10 @@
   .hl-state[data-s='stopped'] { color: var(--ink-muted); }
   .hl-state[data-s='degraded'], .hl-state[data-s='starting'], .hl-state[data-s='stopping'] { color: var(--warning); }
   .hl-state[data-s='failed'] { color: var(--danger); }
-  .hl-hero .hl-state { color: color-mix(in srgb, var(--success) 75%, white); }
+  .hl-hero .hl-state { font-weight: 600; color: color-mix(in srgb, var(--success) 35%, white); }
   .hl-hero .hl-state[data-s='stopped'] { color: rgb(255 255 255 / 0.7); }
-  .hl-hero .hl-state[data-s='degraded'], .hl-hero .hl-state[data-s='starting'], .hl-hero .hl-state[data-s='stopping'] { color: color-mix(in srgb, var(--warning) 75%, white); }
-  .hl-hero .hl-state[data-s='failed'] { color: color-mix(in srgb, var(--danger) 75%, white); }
+  .hl-hero .hl-state[data-s='degraded'], .hl-hero .hl-state[data-s='starting'], .hl-hero .hl-state[data-s='stopping'] { color: color-mix(in srgb, var(--warning) 55%, white); }
+  .hl-hero .hl-state[data-s='failed'] { color: color-mix(in srgb, var(--danger) 50%, white); }
   .hl-hero-note { margin: var(--space-2) 0 0; min-height: 18px; font-size: 13px; line-height: 18px; color: rgb(255 255 255 / 0.85); }
   .hl-toggle { display: inline-flex; min-width: 92px; }
   .hl-toggle.is-sm { min-width: 74px; }

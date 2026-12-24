@@ -14,19 +14,19 @@
   flex-direction: column;
   border-radius: var(--radius-md);
   background: var(--bg-100);
-  box-shadow: 0 0 0 1px var(--line-strong);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
   overflow: hidden;
   transition: box-shadow var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out);
 }
 
 .h-tpl-card:hover {
-  box-shadow: 0 0 0 1px var(--control-border);
+  box-shadow: inset 0 0 0 1px var(--control-border);
 }
 
 /* Selected: a neutral, slightly brighter edge; the game's colour stays on its icon. */
 .h-tpl-card.is-selected {
   background: var(--bg-200);
-  box-shadow: 0 0 0 1px var(--ink-muted);
+  box-shadow: inset 0 0 0 1px var(--ink-muted);
 }
 
 .h-tpl-main {

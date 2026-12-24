@@ -591,7 +591,7 @@
                 label="Load balancer / route"
                 options={loadBalancers.map((lb) => ({
                   value: lb.id,
-                  label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ports ${lb.portRangeStart}–${lb.portRangeEnd}`
+                  label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ports ${lb.portRangeStart} to ${lb.portRangeEnd}`
                 }))}
               />
             {/if}

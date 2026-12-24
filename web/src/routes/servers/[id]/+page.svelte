@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
+    Breadcrumbs,
     Button,
     RefreshButton,
     Callout,
@@ -15,12 +16,14 @@
     Drawer,
     EmptyState,
     FileBrowser,
+    FilterBar,
+    applyFilters,
+    type ActiveFilter,
     Input,
     KeyValue,
     KeyValueEditor,
     NumberInput,
     Card,
-    PageHeader,
     PageLayout,
     Progress,
     ResourceAccess,
@@ -32,6 +35,7 @@
     StickySaveBar,
     Switch,
     Table,
+    Tabs,
     Terminal,
     errorMessage,
     pushToast,
@@ -49,6 +53,7 @@
   import { api } from '$lib/api/client.js';
   import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
   import { getNodes, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
+  import ServerBanner from '$lib/components/ServerBanner.svelte';
   import ServerAddress from '$lib/components/ServerAddress.svelte';
   import { BLOCKER_TEXT, parseScheduling, schedulingShort } from '$lib/scheduling.js';
   import { principalOptions } from '$lib/principals.js';
@@ -1188,9 +1193,19 @@
   }
   const auditColumns: TableColumn<AuditLogRecord>[] = [
     { key: 'createdAt', label: 'When', text: (a) => when(a.createdAt) },
-    { key: 'actorUsername', label: 'Who', text: (a) => a.actorUsername || a.actorUserId || 'Halcyon' },
-    { key: 'action', label: 'What', text: (a) => a.action.replace(/^server\./, '').replaceAll('.', ' ').replaceAll('_', ' ') }
+    { key: 'actorUsername', label: 'Who', text: (a) => who(a) },
+    { key: 'action', label: 'What', text: (a) => actionWord(a.action) }
   ];
+
+  const actionWord = (a: string) => a.replace(/^server\./, '').replaceAll('.', ' ').replaceAll('_', ' ');
+  const who = (a: AuditLogRecord) => a.actorUsername || a.actorUserId || 'Halcyon';
+  let auditFilters = $state<ActiveFilter[]>([]);
+  let auditQuery = $state('');
+  const auditFields = $derived([
+    { key: 'action', label: 'What', options: [...new Set(audit.map((a) => a.action))].sort().map((a) => ({ value: a, label: actionWord(a) })) },
+    { key: 'who', label: 'Who', options: [...new Set(audit.map(who))].sort().map((w) => ({ value: w, label: w })) }
+  ]);
+  const auditRows = $derived(applyFilters(audit, auditFilters, (a, f) => (f === 'who' ? who(a) : f === 'action' ? a.action : f === 'word' ? actionWord(a.action) : JSON.stringify(a.metadata)), auditQuery, ['who', 'word', 'metadata']));
 
   function when(iso?: string | null): string {
     if (!iso) return 'Never';
@@ -1362,36 +1377,29 @@
   <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={b.status === 'creating' || b.status === 'pending' || b.status === 'running'}>{b.status}</Status>
 {/snippet}
 
-<PageLayout variant={tab === 'settings' ? 'settings' : 'default'} class={tab === 'console' ? 'sd-console-page' : ''}>
+<PageLayout variant={tab === 'settings' ? 'settings' : 'default'} class={tab === 'console' ? 'sd-page sd-console-page' : 'sd-page'}>
   {#snippet header()}
-    <PageHeader
-      breadcrumbs={[{ label: 'Servers', href: '/' }, { label: server?.name ?? serverId }]}
-      title={server?.name ?? 'Loading…'}
-      meta={server
-        ? [
-            ...(address ? [{ value: address }] : []),
-            { label: template?.name ?? server.templateSlug },
-            ...(server.activeNode || server.preferredNode ? [{ label: `on ${server.activeNode || server.preferredNode}` }] : [])
-          ]
-        : []}
-      {tabs}
-      activeTab={tab}
-      ontabchange={setTab}
-    >
-      {#snippet status()}
-        {#if server}
-          <Status tone={statusTone(server.status)} busy={isTransitioning(server.status)}>{STATUS_WORD[server.status] ?? server.status}</Status>
-        {/if}
-      {/snippet}
-      {#snippet actions()}
-        {#if server && canPower}
-          <Button size="sm" variant="primary" icon="play" disabled={running} onclick={() => void power('start')}>Start</Button>
-          <Button size="sm" icon="refresh" disabled={!running || stopping} aria-keyshortcuts="R" title="Restart (R)" onclick={() => void power('restart')}>Restart</Button>
-          <Button size="sm" icon="stop" disabled={!running || stopping} onclick={() => void power('stop')}>Stop</Button>
-          <Button size="sm" variant="danger" disabled={!running} onclick={() => (confirm = 'kill')}>Kill</Button>
-        {/if}
-      {/snippet}
-    </PageHeader>
+    <header class="sd-head">
+      <div class="sd-crumbs"><Breadcrumbs items={[{ label: 'Servers', href: '/' }, { label: server?.name ?? serverId }]} /></div>
+      {#if server}
+        <ServerBanner {server} {address} startedAt={stats?.startedAt}>
+          {#snippet actions()}
+            {#if canPower}
+              {#if running || stopping}
+                <Button icon="stop" disabled={stopping} onclick={() => void power('stop')}>Stop</Button>
+              {:else}
+                <Button variant="primary" icon="play" onclick={() => void power('start')}>Start</Button>
+              {/if}
+              <Button icon="refresh" disabled={!running || stopping} aria-keyshortcuts="R" title="Restart (R)" onclick={() => void power('restart')}>Restart</Button>
+              <Button variant="danger" disabled={!running} onclick={() => (confirm = 'kill')}>Kill</Button>
+            {/if}
+          {/snippet}
+        </ServerBanner>
+      {:else}
+        <h1 class="sd-loading">Loading…</h1>
+      {/if}
+      <div class="sd-tabs"><Tabs items={tabs} value={tab} onchange={setTab} /></div>
+    </header>
   {/snippet}
     {#if error}<Callout tone="danger" word="Error">{error}</Callout>{/if}
     {#if javaProblem}
@@ -1447,6 +1455,8 @@
           lines={consoleLines}
           {history}
           height="100%"
+          toolbar
+          fileName={server?.slug ?? 'console'}
           prompt="container@halcyon~"
           placeholder={running ? 'Type a command, ↑ for history' : 'Start the server to send commands'}
           disabled={!connected || !running || !canConsole}
@@ -1636,7 +1646,7 @@
     {:else if tab === 'network' && server}
       {#if dnsInfo}<ServerAddress {server} info={dnsInfo} canEdit={canEditConfig} onsaved={(s) => (server = s)} />{/if}
       {#if loadBalancers.length > 0}
-        <Card title="Load balancer route" description={serverLb ? `Fixed port pool ${serverLb.portRangeStart}–${serverLb.portRangeEnd}${serverLb.publicTarget ? ` · Public target ${serverLb.publicTarget}` : ''}` : 'Select which LoadBalancer endpoint routes traffic to this server.'}>
+        <Card title="Load balancer route" description={serverLb ? `Fixed port pool ${serverLb.portRangeStart} to ${serverLb.portRangeEnd}${serverLb.publicTarget ? ` · Public target ${serverLb.publicTarget}` : ''}` : 'Select which LoadBalancer endpoint routes traffic to this server.'}>
           {#if loadBalancers.length > 1}
             <Select
               label="Assigned load balancer"
@@ -1644,11 +1654,11 @@
               disabled={!canEditConfig || savingLb}
               options={loadBalancers.map((lb) => ({
                 value: lb.id,
-                label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ${lb.portRangeStart}–${lb.portRangeEnd}`
+                label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ${lb.portRangeStart} to ${lb.portRangeEnd}`
               }))}
             />
           {:else if serverLb}
-            <p class="u-muted u-type-small">{serverLb.name}{serverLb.publicTarget ? ` (${serverLb.publicTarget})` : ''} · Fixed port pool {serverLb.portRangeStart}–{serverLb.portRangeEnd}</p>
+            <p class="u-muted u-type-small">{serverLb.name}{serverLb.publicTarget ? ` (${serverLb.publicTarget})` : ''} · Fixed port pool {serverLb.portRangeStart} to {serverLb.portRangeEnd}</p>
           {/if}
         </Card>
       {/if}
@@ -1684,9 +1694,10 @@
         <p class="u-muted">Who started, changed or backed up this server, newest first.</p>
         <RefreshButton size="sm" variant="ghost" onrefresh={loadAudit}>Refresh</RefreshButton>
       </div>
-      <Table columns={auditColumns} rows={audit} loading={auditLoading} rowKey={(a) => a.id}>
+      <FilterBar fields={auditFields} bind:filters={auditFilters} bind:search={auditQuery} searchPlaceholder="Search who or what" summary={auditRows.length === audit.length ? `${audit.length} ${audit.length === 1 ? 'entry' : 'entries'}` : `${auditRows.length} of ${audit.length}`} />
+      <Table columns={auditColumns} rows={auditRows} loading={auditLoading} rowKey={(a) => a.id}>
         {#snippet empty()}
-          <EmptyState title="Nothing recorded yet" description="Power actions, edits and backups show up here." />
+          <EmptyState title={audit.length ? 'No entry matches' : 'Nothing recorded yet'} description={audit.length ? 'Change the search or remove a filter.' : 'Power actions, edits and backups show up here.'} />
         {/snippet}
       </Table>
     {:else if tab === 'settings' && server}
@@ -1880,7 +1891,7 @@
         label="External port (optional)"
         min={serverLb?.portRangeStart ?? dnsInfo?.portRangeStart ?? 1024}
         max={serverLb?.portRangeEnd ?? dnsInfo?.portRangeEnd ?? 65535}
-        hint={`Leave empty to auto-allocate from ${serverLb?.portRangeStart ?? dnsInfo?.portRangeStart ?? 25500}–${serverLb?.portRangeEnd ?? dnsInfo?.portRangeEnd ?? 25999}`}
+        hint={`Leave empty to auto-allocate from ${serverLb?.portRangeStart ?? dnsInfo?.portRangeStart ?? 25500} to ${serverLb?.portRangeEnd ?? dnsInfo?.portRangeEnd ?? 25999}`}
       />
     {/if}
   </div>
@@ -1963,6 +1974,12 @@
 />
 
 <style>
+  .sd-head { display: flex; flex-direction: column; }
+  .sd-crumbs { padding: var(--space-6) var(--s-gutter) var(--space-3); }
+  .sd-tabs { margin: var(--space-5) var(--s-gutter) var(--space-6); }
+  .sd-loading { margin: 0 var(--s-gutter); font-size: 24px; line-height: 32px; font-weight: 600; }
+  /* The ASCII field of the banner lies behind the whole page. */
+  :global(.sd-page) { position: relative; isolation: isolate; }
   .sd-banner { display: block; width: 100%; height: clamp(140px, 20vw, 280px); object-fit: cover; border-radius: var(--radius-md); margin-bottom: var(--space-4); }
   :global(.sd-console-page > .u-main-body) { flex: 1; min-height: 0; }
   /* A message above the console keeps its full height; the console gives way. */

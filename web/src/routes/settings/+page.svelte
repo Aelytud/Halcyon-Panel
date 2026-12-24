@@ -363,9 +363,9 @@
 
   const lbColumns: TableColumn<LoadBalancer>[] = [
     { key: 'name', label: 'Load balancer', render: lbNameCell },
-    { key: 'internalIp', label: 'Internal Cilium IP', mono: true, text: (lb) => lb.internalIp ?? '—' },
+    { key: 'internalIp', label: 'Internal Cilium IP', mono: true, text: (lb) => lb.internalIp ?? 'None' },
     { key: 'publicTarget', label: 'Public WAN / Proxy target', mono: true, text: (lb) => lb.publicTarget || 'Panel default' },
-    { key: 'ports', label: 'Port range', mono: true, text: (lb) => `${lb.portRangeStart}–${lb.portRangeEnd} (${lb.allocatedPorts} used)` }
+    { key: 'ports', label: 'Port range', mono: true, text: (lb) => `${lb.portRangeStart} to ${lb.portRangeEnd} (${lb.allocatedPorts} used)` }
   ];
 
   // --- Domains ------------------------------------------------------------------------
@@ -610,7 +610,7 @@
             <Button size="sm" variant="danger" onclick={() => (deleteLbTarget = lb)}>Delete</Button>
           {/snippet}
           {#snippet empty()}
-            <EmptyState title="No load balancers configured" description="Add one (e.g. 10.10.14.201 with ports 25500–25999) for fixed router port-forwards." />
+            <EmptyState title="No load balancers configured" description="Add one (e.g. 10.10.14.201 with ports 25500 to 25999) for fixed router port-forwards." />
           {/snippet}
         </Table>
       </Card>
