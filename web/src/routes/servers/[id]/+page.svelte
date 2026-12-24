@@ -37,7 +37,6 @@
     pushToast,
     type AccessGrantPayload,
     type AccessGrantRow,
-    type AccessPrincipalOption,
     type AccessRolePreset,
     type FileEntry as KitFileEntry,
     type KeyValueRow,
@@ -52,7 +51,8 @@
   import { getNodes, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
   import ServerAddress from '$lib/components/ServerAddress.svelte';
   import { BLOCKER_TEXT, parseScheduling, schedulingShort } from '$lib/scheduling.js';
-  import type { DnsInfo } from '$lib/types/halcyon.js';
+  import { principalOptions } from '$lib/principals.js';
+  import { STATUS_WORD, type DnsInfo } from '$lib/types/halcyon.js';
   import {
     bytesOf,
     coresOf,
@@ -314,7 +314,7 @@
     let text = l.slice(10).replace(/\.$/, '');
     // "console offline: workload not ready: 0/1 nodes are available: 1 Insufficient cpu. ..."
     const sched = parseScheduling(text);
-    if (sched) text = `console offline: ${schedulingShort(sched)}`;
+    if (sched) text = schedulingShort(sched);
     return `\x1b[2m── ${text} ──\x1b[0m`;
   };
   const consoleLines = $derived((partialLine ? [...lines, partialLine] : lines).map(notice));
@@ -722,19 +722,7 @@
     SHARE_PERM_DEFS.filter((p) => isAdmin() || hasPerm(p.key))
   );
 
-  const sharePrincipals = $derived<AccessPrincipalOption[]>([
-    ...users.map((u) => ({
-      id: u.id,
-      label: u.displayName ?? u.username,
-      kind: 'user' as const,
-      hint: u.username
-    })),
-    ...groups.map((g) => ({
-      id: g.id,
-      label: g.authentikGroupName,
-      kind: 'group' as const
-    }))
-  ]);
+  const sharePrincipals = $derived(principalOptions(users, groups));
 
   const shareRolePresets: AccessRolePreset[] = [
     {
@@ -1344,7 +1332,7 @@
     >
       {#snippet status()}
         {#if server}
-          <Status tone={statusTone(server.status)} busy={isTransitioning(server.status)}>{server.status}</Status>
+          <Status tone={statusTone(server.status)} busy={isTransitioning(server.status)}>{STATUS_WORD[server.status] ?? server.status}</Status>
         {/if}
       {/snippet}
       {#snippet actions()}
@@ -1391,7 +1379,7 @@
     {:else if server?.statusMessage && server.status !== 'running' && server.status !== 'stopped'}
       <Callout
         tone={server.status === 'failed' ? 'danger' : server.status === 'degraded' ? 'warning' : 'info'}
-        word={server.status === 'failed' ? 'Failed' : server.status === 'degraded' ? 'Degraded' : 'Status'}
+        word={server.status === 'failed' ? 'Failed' : server.status === 'degraded' ? 'Problem' : 'Starting'}
       >
         {server.statusMessage}
       </Callout>
@@ -1915,7 +1903,9 @@
 
 <style>
   .sd-banner { display: block; width: 100%; height: clamp(140px, 20vw, 280px); object-fit: cover; border-radius: var(--radius-md); margin-bottom: var(--space-4); }
-  :global(.sd-console-page > .u-main-body) { flex: 1; min-height: 0; overflow: hidden; }
+  :global(.sd-console-page > .u-main-body) { flex: 1; min-height: 0; }
+  /* A message above the console keeps its full height; the console gives way. */
+  :global(.sd-console-page > .u-main-body > .u-callout) { flex: none; }
   /* The console takes all the height left on the page, so there is no empty band under it. */
   .sd-console { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1fr) 264px; grid-template-rows: minmax(0, 1fr); gap: var(--space-4); align-items: stretch; }
   .sd-console > :global(:first-child) { min-height: 0; height: 100%; }

@@ -407,7 +407,8 @@ pub struct User {
     pub username: String,
     pub email: Option<String>,
     pub display_name: Option<String>,
-    pub last_login_at: DateTime<Utc>,
+    /// `None` for someone who never signed in.
+    pub last_login_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

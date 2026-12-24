@@ -12,7 +12,7 @@ spec:
   image:
     default: vinanrra/7dtd-server:latest
     alternatives:
-      - ghcr.io/pterodactyl/games:source
+      - ghcr.io/ptero-eggs/games:source
   startup:
     command: "/home/sdtdserver/init.sh"
     stop:

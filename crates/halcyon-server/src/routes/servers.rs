@@ -1817,6 +1817,13 @@ async fn handle_console_socket(
 
     let mut log_stream = match driver.stream_logs(&server, LogStart::Tail(200)).await {
         Ok(s) => Some(s),
+        // Said once; the retry below attaches as soon as there is output.
+        Err(RuntimeError::WorkloadNotReady(why)) => {
+            let _ = socket
+                .send(Message::Text(format!("[halcyon] {why}\n").into()))
+                .await;
+            None
+        }
         Err(err) => {
             let _ = socket
                 .send(Message::Text(

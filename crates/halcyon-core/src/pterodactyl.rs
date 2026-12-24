@@ -147,7 +147,7 @@ struct PterodactylInstall {
 }
 
 fn default_install_image() -> String {
-    "ghcr.io/pterodactyl/installers:alpine".to_string()
+    "ghcr.io/ptero-eggs/installers:alpine".to_string()
 }
 
 fn default_install_entrypoint() -> String {
@@ -295,7 +295,7 @@ pub fn convert_pterodactyl_egg_to_template(
     let default_image = images
         .first()
         .cloned()
-        .unwrap_or_else(|| "ghcr.io/pterodactyl/yolks:debian".to_string());
+        .unwrap_or_else(|| "ghcr.io/ptero-eggs/yolks:debian".to_string());
     let alternatives = images.into_iter().skip(1).collect();
 
     let cfg = egg.config.unwrap_or_default();

@@ -7,6 +7,7 @@
     Callout,
     Card,
     ConfirmDialog,
+    Combobox,
     Drawer,
     EmptyState,
     Input,
@@ -15,7 +16,6 @@
     PageLayout,
     ResourceAccess,
     Section,
-    Select,
     SettingRow,
     StickySaveBar,
     Switch,
@@ -25,12 +25,12 @@
     pushToast,
     type AccessGrantPayload,
     type AccessGrantRow,
-    type AccessPrincipalOption,
     type TabItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { isAdmin } from '$lib/state/session.svelte.js';
+  import { principalOptions } from '$lib/principals.js';
   import type {
     DnsDomain,
     DnsInfo,
@@ -112,19 +112,7 @@
     if (isAdmin()) void loadAdminData();
   });
 
-  const principalOptions = $derived<AccessPrincipalOption[]>([
-    ...users.map((u) => ({
-      id: u.id,
-      label: u.displayName ?? u.username,
-      kind: 'user' as const,
-      hint: u.username
-    })),
-    ...groups.map((g) => ({
-      id: g.id,
-      label: g.authentikGroupName,
-      kind: 'group' as const
-    }))
-  ]);
+  const principals = $derived(principalOptions(users, groups));
 
   // --- Quotas -------------------------------------------------------------------------
   let quotaDrawer = $state(false);
@@ -142,7 +130,10 @@
   const qAddOptions = $derived(
     quotas
       .filter((q) => q.principalType === qAdd && !q.id)
-      .map((q) => ({ value: q.principalId, label: q.principalName }))
+      .map((q) => {
+        const p = principals.find((x) => x.id === q.principalId);
+        return { value: q.principalId, label: p?.label ?? q.principalName, hint: p?.hint, person: { kind: q.principalType, email: p?.email } };
+      })
   );
 
   function openAddQuota(kind: 'group' | 'user'): void {
@@ -663,10 +654,10 @@
 <Drawer open={quotaDrawer} size="md" title={qAdd ? `Add ${qAdd} contingent` : `Contingent for ${qTarget?.principalName ?? ''}`} description="Leave a field blank for unlimited." onclose={() => (quotaDrawer = false)}>
   <div class="st-stack">
     {#if qAdd}
-      <Select
-        label={qAdd === 'group' ? 'Group' : 'User'}
-        value={qTarget?.principalId ?? ''}
-        placeholder={qAdd === 'group' ? 'Choose a group from Authentik' : 'Choose a user'}
+      <Combobox
+        label={qAdd === 'group' ? 'Group' : 'Person'}
+        value={qTarget?.principalId ?? null}
+        placeholder={qAdd === 'group' ? 'Search groups' : 'Search people'}
         options={qAddOptions}
         onchange={(v) => (qTarget = quotas.find((q) => q.principalId === v && q.principalType === qAdd) ?? null)}
       />
@@ -716,7 +707,7 @@
       callout={lbPermTarget.allowAllUsers ? "Everyone can use this load balancer. Turn off 'Available to all users' in Edit to restrict it." : undefined}
       calloutWord="Publicly available"
       grants={lbPermGrants}
-      principals={principalOptions}
+      {principals}
       onsave={saveLbGrant}
       onremove={removeLbGrant}
     />
@@ -746,7 +737,7 @@
       callout={domPermTarget.allowAllUsers ? "Everyone can create subdomains on this domain. Turn off 'Available to all users' in Edit to restrict it." : undefined}
       calloutWord="Open to everyone"
       grants={domPermGrants}
-      principals={principalOptions}
+      {principals}
       extraFlags={domPermTarget.allowApex ? [{ key: 'allowApex', label: 'Also allow binding the root domain (apex)' }] : []}
       onsave={saveDomGrant}
       onremove={removeDomGrant}

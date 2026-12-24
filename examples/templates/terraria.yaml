@@ -10,7 +10,7 @@ metadata:
 spec:
   runtime: k8s-pod
   image:
-    default: ghcr.io/parkervcp/yolks:debian
+    default: ghcr.io/ptero-eggs/yolks:debian
     alternatives: []
   startup:
     command: "./TerrariaServer.bin.x86_64 -config serverconfig.txt"
@@ -60,12 +60,11 @@ spec:
       rules: "required|integer"
   configFiles: []
   install:
-    image: ghcr.io/pterodactyl/installers:debian
+    image: ghcr.io/ptero-eggs/installers:debian
     entrypoint: bash
     script: |
       #!/bin/bash
       set -euo pipefail
-      command -v unzip >/dev/null || (apt-get update -qq && apt-get install -y -qq unzip >/dev/null)
       mkdir -p /mnt/server/saves/Worlds
       cd /mnt/server
       VER="${TERRARIA_VERSION:-1449}"

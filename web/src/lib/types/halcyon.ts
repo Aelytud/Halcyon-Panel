@@ -380,6 +380,7 @@ export interface Group {
   authentikGroupName: string;
   displayName: string;
   syncedAt: string;
+  members?: number | null;
 }
 
 export interface UserSummary {
@@ -387,6 +388,8 @@ export interface UserSummary {
   username: string;
   email?: string | null;
   displayName?: string | null;
+  /** Whether the person may open Halcyon. */
+  access?: boolean;
 }
 
 export interface AuthentikRoleMapping {
@@ -552,3 +555,14 @@ export function coresOf(milli: number): string {
 export function bytesOf(bytes: number): string {
   return formatMi(bytes / 1024 ** 2);
 }
+
+/** A server's state in one word, the same on every page. */
+export const STATUS_WORD: Record<string, string> = {
+  running: 'Online',
+  starting: 'Starting',
+  stopping: 'Stopping',
+  stopped: 'Asleep',
+  degraded: 'Unhealthy',
+  failed: 'Down',
+  unknown: 'Unknown'
+};

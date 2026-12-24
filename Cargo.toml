@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.8"
+version = "0.9.9"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/Aelytud/Halcyon-Panel"
@@ -22,12 +22,12 @@ halcyon-runtime = { path = "crates/halcyon-runtime" }
 halcyon-server = { path = "crates/halcyon-server" }
 
 # Kronos platform.
-kronos-telemetry = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.2" }
-kronos-config = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.2" }
-kronos-http = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.2" }
-kronos-auth = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.2" }
-kronos-rbac = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.2" }
-kronos-db = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.2" }
+kronos-telemetry = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.13.0" }
+kronos-config = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.13.0" }
+kronos-http = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.13.0" }
+kronos-auth = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.13.0" }
+kronos-rbac = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.13.0" }
+kronos-db = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.13.0" }
 
 # Async & web
 tokio = { version = "1.54", features = ["full"] }

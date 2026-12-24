@@ -12,7 +12,7 @@ spec:
   image:
     default: wolveix/satisfactory-server:latest
     alternatives:
-      - ghcr.io/pterodactyl/games:source
+      - ghcr.io/ptero-eggs/games:source
   startup:
     command: "/init.sh"
     stop:

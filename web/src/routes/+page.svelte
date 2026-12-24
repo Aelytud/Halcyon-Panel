@@ -31,6 +31,7 @@
   import { api } from '$lib/api/client.js';
   import { hasAnyPerm, hasPerm, isAccessLoaded, refreshNodes, syncServerAlerts } from '$lib/state/session.svelte.js';
   import {
+    STATUS_WORD,
     formatMi,
     formatUptime,
     isTransitioning,
@@ -297,7 +298,6 @@
     const p = parseScheduling(msg);
     return p ? `Can't start: ${BLOCKER_TEXT[p.blockers[0]!].replace(/\.$/, '').replace(/^\w/, (c) => c.toLowerCase())}.` : (msg ?? '');
   }
-  const words: Record<string, string> = { running: 'Online', starting: 'Starting', stopping: 'Stopping', stopped: 'Asleep', degraded: 'Unhealthy', failed: 'Down', unknown: 'Unknown' };
 
   /** "3.2 / 6 GiB": one unit for both numbers keeps the bar label short. */
   function pair(usedMi: number, limitMi: number): string {
@@ -363,7 +363,7 @@
           <div class="hl-hero-body">
             <h1>{featured.name}</h1>
             <p class="hl-hero-facts">
-              <span class="hl-state" data-s={featured.status}>{words[featured.status] ?? featured.status}</span>
+              <span class="hl-state" data-s={featured.status}>{STATUS_WORD[featured.status] ?? featured.status}</span>
               <span>{fg.name}</span>
               {#if featured.activeNode}<span>on {featured.activeNode}</span>{/if}
               {#if fst?.startedAt}<span>up {formatUptime(fst.startedAt)}</span>{/if}
@@ -466,7 +466,7 @@
             <div class="hl-card-body">
               <div class="hl-card-title">
                 <a href={`/servers/${srv.id}`}><strong>{srv.name}</strong></a>
-                <span><span class="hl-state" data-s={srv.status}>{words[srv.status] ?? srv.status}</span> · {g.name} · {srv.activeNode || srv.preferredNode || 'any node'}</span>
+                <span><span class="hl-state" data-s={srv.status}>{STATUS_WORD[srv.status] ?? srv.status}</span> · {g.name} · {srv.activeNode || srv.preferredNode || 'any node'}</span>
               </div>
               <div class="hl-card-actions">
                 {#if canPowerServer(srv) && (srv.status === 'running' || srv.status === 'degraded')}
@@ -519,7 +519,7 @@
               {/if}
             </div>
             <div class="sv-state">
-              <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{words[srv.status] ?? srv.status}</Status>
+              <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{STATUS_WORD[srv.status] ?? srv.status}</Status>
             </div>
             <div class="sv-actions">
               {#if canPowerServer(srv) && (srv.status === 'running' || srv.status === 'degraded')}

@@ -6,6 +6,7 @@
   import {
     Button,
     Callout,
+    ChoiceGrid,
     Checkbox,
     CopyValue,
     FileDrop,
@@ -528,20 +529,7 @@
               {/each}
             </div>
             {#if chosenFamily && chosenFamily.items.length > 1}
-              <div class="nw-field">
-                <span class="nw-field-label" id="nw-ed-label">Edition</span>
-                <div class="nw-editions" role="radiogroup" aria-labelledby="nw-ed-label">
-                  {#each chosenFamily.items as e (e.id)}
-                    <button type="button" role="radio" aria-checked={chosen === e.slug} class="nw-edition" class:is-on={chosen === e.slug} onclick={() => (chosen = e.slug)} ondblclick={() => pick(e)}>
-                      <span class="nw-radio" aria-hidden="true"></span>
-                      <span class="nw-edition-text">
-                        <strong>{editionName(e)}</strong>
-                        <span>{e.spec.metadata.description}</span>
-                      </span>
-                    </button>
-                  {/each}
-                </div>
-              </div>
+              <ChoiceGrid label="Edition" columns={1} searchable={false} items={chosenFamily.items.map((e) => ({ id: e.slug, title: editionName(e), description: e.spec.metadata.description }))} value={chosen ?? ''} onchange={(slug) => (chosen = slug)} />
             {/if}
           {/if}
           <footer class="u-flow-foot">
@@ -739,18 +727,6 @@
   .nw-help em { font-style: normal; color: var(--ink); }
 
   .nw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
-  /* Edition: a field like "Game" above it, one radio row per edition. */
-  .nw-field { display: flex; flex-direction: column; gap: var(--space-1); }
-  .nw-field-label { font-size: 13px; font-weight: 500; color: var(--ink); }
-  .nw-editions { display: flex; flex-direction: column; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; }
-  .nw-edition { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
-  .nw-edition + .nw-edition { box-shadow: inset 0 1px 0 var(--line); }
-  .nw-edition:hover { background: var(--bg-200); }
-  .nw-edition-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-  .nw-edition-text strong { font-size: 14px; font-weight: 500; }
-  .nw-edition-text span { font-size: 13px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .nw-edition.is-on .nw-radio { box-shadow: inset 0 0 0 5px var(--ink); }
-  .nw-edition:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .nw-opt { position: relative; display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2); border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: box-shadow 120ms ease, background-color 120ms ease; }
   .nw-opt:hover { background: var(--bg-200); }
   .nw-opt.is-on { box-shadow: inset 0 0 0 2px var(--ink); }

@@ -71,15 +71,6 @@
         "url": null
       }
     },
-    "directory": {
-      "description": "Reads all groups from the identity provider, not only those of users who signed in.",
-      "$ref": "#/$defs/DirectoryConfig",
-      "default": {
-        "claim": "directory_groups",
-        "enabled": false,
-        "scope": "directory"
-      }
-    },
     "dns": {
       "description": "Server names published through external-dns or Cloudflare/UniFi. See `crate::dns`.",
       "$ref": "#/$defs/DnsConfig",
@@ -137,6 +128,11 @@
         ],
         "default_access_group": "grp-halcyon-access",
         "default_admin_group": "grp-halcyon-admin",
+        "directory": {
+          "claim": "directory",
+          "enabled": false,
+          "scope": "directory"
+        },
         "group_prefix": "grp-halcyon-"
       }
     },
@@ -336,13 +332,13 @@
       "additionalProperties": false
     },
     "DirectoryConfig": {
-      "description": "Group directory: Halcyon signs in to the OIDC provider as itself (client credentials grant of\n`auth.oidc`) and reads the names of all groups from one userinfo claim.",
+      "description": "Where the directory comes from. Off by default: it needs a scope mapping at the provider.",
       "type": "object",
       "properties": {
         "claim": {
-          "description": "Claim with the list of group names.",
+          "description": "Userinfo claim holding users and groups.",
           "type": "string",
-          "default": "directory_groups"
+          "default": "directory"
         },
         "enabled": {
           "type": "boolean",
@@ -815,6 +811,15 @@
           "description": "Built-in administrator group seeded at startup (e.g. `grp-halcyon-admin`).",
           "type": "string",
           "default": "grp-app-admin"
+        },
+        "directory": {
+          "description": "People and groups of the identity provider, to choose from when giving rights.",
+          "$ref": "#/$defs/DirectoryConfig",
+          "default": {
+            "claim": "directory",
+            "enabled": false,
+            "scope": "directory"
+          }
         },
         "group_prefix": {
           "description": "Prefix used to auto-discover Authentik groups belonging to this service (e.g. `grp-halcyon-`).",

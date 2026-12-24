@@ -10,9 +10,10 @@ metadata:
 spec:
   runtime: k8s-pod
   image:
-    default: ghcr.io/pterodactyl/yolks:java_21
+    default: ghcr.io/ptero-eggs/yolks:java_25   # 26.1 and newer need Java 25, which also runs 1.21
     alternatives:
-      - ghcr.io/pterodactyl/yolks:java_17
+      - ghcr.io/ptero-eggs/yolks:java_21
+      - ghcr.io/ptero-eggs/yolks:java_17
   startup:
     command: "java -Xms128M -Xmx{{SERVER_MEMORY}}M -Dterminal.jline=false -Dterminal.ansi=true -jar {{SERVER_JARFILE}} nogui"
     stop:
@@ -75,12 +76,11 @@ spec:
         enable-rcon: "true"
         rcon.port: "{{PORT_RCON}}"
   install:
-    image: ghcr.io/pterodactyl/installers:debian
+    image: ghcr.io/ptero-eggs/installers:debian
     entrypoint: bash
     script: |
       #!/bin/bash
       set -euo pipefail
-      command -v jq >/dev/null || (apt-get update -qq && apt-get install -y -qq jq >/dev/null)
       mkdir -p /mnt/server
       cd /mnt/server
       echo "eula=${EULA:-TRUE}" > eula.txt

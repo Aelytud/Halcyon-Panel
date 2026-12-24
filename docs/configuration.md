@@ -43,7 +43,7 @@ halcyon template-schema --output docs/game-template.schema.json
 | `templates` | `dir`: built-in templates upserted on startup (image: `/usr/share/halcyon/templates`) |
 | `limits` | `server_creates_per_min` per user (default 20) |
 | `dns` | Server names, see below |
-| `directory` | `enabled`, `scope`, `claim`: reads the names of all groups from the OIDC provider with the client credentials grant, so contingents and access can be given to groups nobody has signed in from yet. Authentik needs the grant type `client_credentials` and a scope mapping that returns the claim |
+| `rbac.directory` | `enabled`, `scope`, `claim`: reads people and groups from the OIDC provider with the client credentials grant, so servers can be shared with and contingents given to people who have not signed in yet. Setup: [KronosUI authentication](https://github.com/Aelytud/KronosUI/blob/main/docs/platform/authentication.md) |
 
 ### Server names (`dns`)
 

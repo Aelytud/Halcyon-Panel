@@ -14,11 +14,11 @@ use halcyon_core::{
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
-    Affinity, Container, ContainerPort, EnvVar, Event, Node, NodeAffinity, NodeSelector,
-    NodeSelectorRequirement, NodeSelectorTerm, PersistentVolumeClaim, PersistentVolumeClaimSpec,
-    PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec, PodTemplateSpec,
-    PreferredSchedulingTerm, Probe, ResourceRequirements, Service, ServicePort, ServiceSpec,
-    TCPSocketAction, Volume, VolumeMount, VolumeResourceRequirements,
+    Affinity, Container, ContainerPort, ContainerStateTerminated, EnvVar, Event, Node,
+    NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, PersistentVolumeClaim,
+    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec,
+    PodTemplateSpec, PreferredSchedulingTerm, Probe, ResourceRequirements, Service, ServicePort,
+    ServiceSpec, TCPSocketAction, Volume, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
@@ -673,6 +673,8 @@ pub fn build_statefulset(
             image: Some(install.image.clone()),
             command: Some(vec![install.entrypoint.clone(), "-c".to_string()]),
             args: Some(vec![wrapped_script]),
+            // The last lines of the script become the message of a failed installation.
+            termination_message_policy: Some("FallbackToLogsOnError".to_string()),
             env: Some(env_vars),
             volume_mounts: Some(vec![VolumeMount {
                 name: "data".to_string(),
@@ -783,6 +785,34 @@ pub fn build_statefulset(
     }
 }
 
+/// A waiting reason of Kubernetes in plain words, with its own message where that says more.
+fn waiting_text(reason: &str, message: Option<&str>) -> String {
+    let text = match reason {
+        "PodInitializing" | "ContainerCreating" => "Getting the volume and the image ready",
+        "ImagePullBackOff" | "ErrImagePull" => "The image cannot be downloaded",
+        "InvalidImageName" => "The name of the image is not valid",
+        "CrashLoopBackOff" => "It stopped right after starting and is started again shortly",
+        "CreateContainerConfigError" | "CreateContainerError" => "The container cannot be created",
+        other => other,
+    };
+    match message.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) if reason != "CrashLoopBackOff" => format!("{text}: {m}"),
+        _ => text.to_string(),
+    }
+}
+
+/// Exit code of the install script and the last thing it said.
+fn install_failure(term: &ContainerStateTerminated) -> String {
+    let last = term
+        .message
+        .as_deref()
+        .and_then(|m| m.lines().map(str::trim).rfind(|l| !l.is_empty()));
+    last.map_or_else(
+        || format!("The installation failed with code {}.", term.exit_code),
+        |l| format!("The installation failed with code {}: {l}", term.exit_code),
+    )
+}
+
 /// Derives `(ServerStatus, active_node, status_message)` from a Kubernetes `Pod`.
 pub fn derive_pod_state(pod: &Pod) -> (ServerStatus, Option<String>, Option<String>) {
     let node = pod.spec.as_ref().and_then(|s| s.node_name.clone());
@@ -811,36 +841,28 @@ pub fn derive_pod_state(pod: &Pod) -> (ServerStatus, Option<String>, Option<Stri
                             | "CreateContainerConfigError"
                             | "InvalidImageName"
                     ) {
-                        let msg = format!(
-                            "init ({}): {} {}",
-                            ic.name,
-                            reason,
-                            wait.message.as_deref().unwrap_or("")
-                        )
-                        .trim()
-                        .to_string();
+                        let failed = ic
+                            .last_state
+                            .as_ref()
+                            .and_then(|s| s.terminated.as_ref())
+                            .filter(|_| reason == "CrashLoopBackOff");
+                        let msg = failed.map_or_else(
+                            || waiting_text(reason, wait.message.as_deref()),
+                            |t| format!("{} Trying again shortly.", install_failure(t)),
+                        );
                         return (ServerStatus::Degraded, node, Some(msg));
                     }
                 }
                 if let Some(term) = state.terminated.as_ref()
                     && term.exit_code != 0
                 {
-                    let msg = format!(
-                        "init ({}) exited with code {}: {}",
-                        ic.name,
-                        term.exit_code,
-                        term.message
-                            .as_deref()
-                            .or(term.reason.as_deref())
-                            .unwrap_or("install failed")
-                    );
-                    return (ServerStatus::Failed, node, Some(msg));
+                    return (ServerStatus::Failed, node, Some(install_failure(term)));
                 }
                 if state.running.is_some() {
                     return (
                         ServerStatus::Starting,
                         node,
-                        Some("Installing server files...".to_string()),
+                        Some("Installing the server files".to_string()),
                     );
                 }
             }
@@ -864,14 +886,15 @@ pub fn derive_pod_state(pod: &Pod) -> (ServerStatus, Option<String>, Option<Stri
                         | "CreateContainerError"
                         | "InvalidImageName"
                 ) {
-                    let msg = format!("{reason}: {}", wait.message.as_deref().unwrap_or(""))
-                        .trim()
-                        .trim_end_matches(':')
-                        .to_string();
+                    let msg = waiting_text(reason, wait.message.as_deref());
                     return (ServerStatus::Degraded, node, Some(msg));
                 }
-                if !reason.is_empty() && reason != "ContainerCreating" {
-                    return (ServerStatus::Starting, node, Some(reason.to_string()));
+                if !reason.is_empty() {
+                    return (
+                        ServerStatus::Starting,
+                        node,
+                        Some(waiting_text(reason, None)),
+                    );
                 }
             }
             if let Some(term) = state.terminated.as_ref() {
@@ -1781,7 +1804,14 @@ impl WorkloadDriver for K8sPodDriver {
             container: Some(container_name.to_string()),
             ..Default::default()
         };
-        let reader = pods.log_stream(&pod_name, &params).await?;
+        let reader = match pods.log_stream(&pod_name, &params).await {
+            Err(kube::Error::Api(e)) if e.message.contains("is waiting to start") => {
+                return Err(RuntimeError::WorkloadNotReady(
+                    "the server is still getting ready".to_string(),
+                ));
+            }
+            other => other?,
+        };
         let chunk_stream = stream::try_unfold(reader, |mut r| async move {
             let mut buf = Vec::new();
             match (&mut r).take(65_536).read_until(b'\n', &mut buf).await {
@@ -2899,7 +2929,44 @@ mod tests {
         };
         let (st2, _, msg2) = derive_pod_state(&crash);
         assert_eq!(st2, ServerStatus::Degraded);
-        assert!(msg2.unwrap().contains("CrashLoopBackOff"));
+        assert!(msg2.unwrap().starts_with("It stopped right after starting"));
+
+        let install = |state: ContainerState, last: Option<ContainerState>| Pod {
+            status: Some(PodStatus {
+                init_container_statuses: Some(vec![ContainerStatus {
+                    name: "halcyon-install".to_string(),
+                    state: Some(state),
+                    last_state: last,
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ended = ContainerState {
+            terminated: Some(ContainerStateTerminated {
+                exit_code: 100,
+                message: Some("Get:1 jq\nE: Failed to fetch jq  404\n\n".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (st, _, msg) = derive_pod_state(&install(ended.clone(), None));
+        assert_eq!(st, ServerStatus::Failed);
+        assert_eq!(
+            msg.as_deref(),
+            Some("The installation failed with code 100: E: Failed to fetch jq  404")
+        );
+        let waiting = ContainerState {
+            waiting: Some(ContainerStateWaiting {
+                reason: Some("CrashLoopBackOff".to_string()),
+                message: Some("back-off 10s".to_string()),
+            }),
+            ..Default::default()
+        };
+        let (st, _, msg) = derive_pod_state(&install(waiting, Some(ended)));
+        assert_eq!(st, ServerStatus::Degraded);
+        assert!(msg.unwrap().ends_with("Trying again shortly."));
 
         let running = Pod {
             status: Some(PodStatus {
