@@ -196,7 +196,17 @@
   let submitError = $state<string | null>(null);
   let fieldErrors = $state<Record<string, string>>({});
 
-  const NAME_RE = /^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$/;
+  /** The server's name as a host name: "Lostattack SMP" becomes "lostattack-smp". */
+  function hostName(n: string): string {
+    return n
+      .toLowerCase()
+      .replace(/ß/g, 'ss')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .slice(0, 42)
+      .replace(/^-+|-+$/g, '');
+  }
 
   function cpuText(m: number): string {
     return String(Math.round(m / 100) / 10);
@@ -297,12 +307,12 @@
 
   // The address follows the server name until you type your own.
   $effect(() => {
-    const n = name.trim();
+    const n = hostName(name);
     if (!dnsTouched) dnsName = n;
   });
   const srvGame = $derived(!!tpl?.spec.spec.dns?.srv);
 
-  const nameProblem = $derived(!name.trim() ? 'Give the server a name.' : NAME_RE.test(name.trim()) ? null : 'Lowercase letters, digits and dashes; start and end with a letter or digit.');
+  const nameProblem = $derived(!name.trim() ? 'Give the server a name.' : name.trim().length > 60 ? 'At most 60 characters.' : null);
   const port = $derived(tpl?.spec.spec.ports[0]);
   const sizeOptions = $derived([
     { value: 'small', label: `Small · ${cpuText(presets.small.cpu)} cores, ${presets.small.mem} GiB` },
@@ -585,7 +595,6 @@
             <Input
               bind:value={name}
               label="Server name"
-              mono
               oninput={() => (nameTouched = true)}
               error={(nameTouched && nameProblem) || fieldErrors.name || undefined}
             />
@@ -593,10 +602,6 @@
               <div oninput={() => (dnsTouched = true)}>
                 <DnsNameField info={dnsInfo} bind:domainId={dnsDomainId} bind:name={dnsName} bind:isPublic={dnsPublic} bind:valid={dnsValid} srv={srvGame} port={port.port} error={fieldErrors.dnsName} />
               </div>
-            {:else}
-              <p class="nw-preview">
-                Host name defaults to <strong class="u-mono">{name.trim() || 'server'}</strong> under your cluster domain (no internal IPs exposed).
-              </p>
             {/if}
             {#if loadBalancers.length > 1 && exposure === 'loadbalancer'}
               <Select
@@ -764,8 +769,6 @@
   .nw-picked span { font-size: 13px; color: var(--ink-muted); }
   .nw-sec { display: flex; flex-direction: column; gap: var(--space-3); }
   .nw-sec h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .nw-preview { margin: calc(var(--space-1) * -1) 0 0; font-size: 13px; color: var(--ink-muted); }
-  .nw-preview strong { font-weight: 500; color: var(--ink); font-size: 12px; }
   .nw-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
   .nw-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-3); }
   .nw-more-body { display: flex; flex-direction: column; gap: var(--space-4); }

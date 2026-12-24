@@ -17,7 +17,6 @@
     Section,
     Select,
     SettingRow,
-    Status,
     StickySaveBar,
     Switch,
     Table,
@@ -34,6 +33,7 @@
   import { isAdmin } from '$lib/state/session.svelte.js';
   import type {
     DnsDomain,
+    DnsInfo,
     Group,
     LoadBalancer,
     NetworkingSettings,
@@ -60,6 +60,7 @@
   let domains = $state<DnsDomain[]>([]);
   let loadBalancers = $state<LoadBalancer[]>([]);
   let netSettings = $state<NetworkingSettings | null>(null);
+  let dnsInfo = $state<DnsInfo | null>(null);
   let adminLoading = $state(false);
 
   // Port range form (explicit StickySaveBar)
@@ -79,7 +80,7 @@
     try {
       // The group list also picks up new groups from Authentik, so the contingents wait for it.
       const groupList = api.get<Group[]>('/rbac/synced-groups').catch(() => [] as Group[]);
-      const [u, g, q, d, lbs, n] = await Promise.all([
+      const [u, g, q, d, lbs, n, dns] = await Promise.all([
         api.get<UserSummary[]>('/rbac/users').catch(() => [] as UserSummary[]),
         groupList,
         groupList
@@ -87,13 +88,15 @@
           .catch(() => [] as PrincipalQuotaRecord[]),
         api.get<DnsDomain[]>('/admin/domains').catch(() => [] as DnsDomain[]),
         api.get<LoadBalancer[]>('/admin/load-balancers').catch(() => [] as LoadBalancer[]),
-        api.get<NetworkingSettings>('/admin/networking').catch(() => null)
+        api.get<NetworkingSettings>('/admin/networking').catch(() => null),
+        api.get<DnsInfo>('/dns').catch(() => null)
       ]);
       users = u;
       groups = g;
       quotas = q;
       domains = d;
       loadBalancers = lbs;
+      dnsInfo = dns;
       if (n) {
         netSettings = n;
         netStart = n.portRangeStart;
@@ -573,18 +576,37 @@
         </SettingRow>
       </Section>
 
-      <Card title="Fallback port range & DNS status" description="Cloudflare publishes public DNS (DNS-only); UniFi publishes internal LAN DNS so players never see cluster IPs.">
-        <div class="st-stack">
-          <div class="st-status-row">
-            <span>Cloudflare API: <Status tone={netSettings?.cloudflareEnabled ? 'success' : 'warning'}>{netSettings?.cloudflareEnabled ? 'Configured' : 'Not configured'}</Status></span>
-            <span>UniFi DNS API: <Status tone={netSettings?.unifiEnabled ? 'success' : 'warning'}>{netSettings?.unifiEnabled ? 'Configured' : 'Not configured'}</Status></span>
+      <Section title="Server names">
+        <p class="st-lede">A server can have a name like survival.example.com instead of an address and port.</p>
+        <dl class="st-names">
+          <div>
+            <dt>At home</dt>
+            <dd>
+              {#if !dnsInfo?.enabled}No names yet. Connect a domain below first.
+              {:else if netSettings?.unifiEnabled}Halcyon enters the names in the UniFi gateway.
+              {:else if dnsInfo?.internal}Halcyon marks them in the cluster and ExternalDNS enters them in the home network's DNS.
+              {:else}Not published. Players at home connect with address and port.{/if}
+            </dd>
           </div>
-          <div class="st-grid-2">
-            <NumberInput bind:value={netStart} label="Fallback port range start" min={1024} max={65535} />
-            <NumberInput bind:value={netEnd} label="Fallback port range end" min={1024} max={65535} />
+          <div>
+            <dt>On the internet</dt>
+            <dd>
+              {#if !dnsInfo?.enabled}No names yet. Connect a domain below first.
+              {:else if netSettings?.cloudflareEnabled}Halcyon enters the names at Cloudflare.
+              {:else if dnsInfo?.public}Halcyon marks them in the cluster and ExternalDNS enters them in public DNS.
+              {:else}Not published. Friends outside connect with your public address and the server's port.{/if}
+            </dd>
           </div>
+        </dl>
+      </Section>
+
+      <Section title="Default ports">
+        <p class="st-lede">New servers get a free port from this range unless their load balancer has its own.</p>
+        <div class="st-grid-2">
+          <NumberInput bind:value={netStart} label="First port" min={1024} max={65535} />
+          <NumberInput bind:value={netEnd} label="Last port" min={1024} max={65535} />
         </div>
-      </Card>
+      </Section>
 
       <Card title="Load balancers & port ranges" description="Each LoadBalancer binds one internal Cilium IP and port range to a public WAN IP or external proxy server.">
         {#snippet aside()}
@@ -769,7 +791,11 @@
 <style>
   .st-cell { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
   .st-stack { display: flex; flex-direction: column; gap: var(--space-4); }
-  .st-status-row { display: flex; gap: var(--space-4); flex-wrap: wrap; align-items: center; }
-  .st-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
-  @media (max-width: 640px) { .st-grid-2 { grid-template-columns: 1fr; } }
+  .st-lede { margin: 0 0 var(--space-3); font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+  .st-names { margin: 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
+  .st-names > div { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--space-1) var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+  .st-names dt { font-weight: 500; }
+  .st-names dd { margin: 0; color: var(--ink-muted); }
+  .st-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); max-width: 560px; }
+  @media (max-width: 640px) { .st-grid-2, .st-names > div { grid-template-columns: 1fr; } }
 </style>

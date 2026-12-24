@@ -4,6 +4,7 @@
   import { page } from '$app/state';
   import {
     Button,
+    RefreshButton,
     Callout,
     CodeEditor,
     CronInput,
@@ -1477,7 +1478,7 @@
           menu={fileMenu}
         >
           {#snippet toolbar()}
-            <Button size="sm" icon="refresh" onclick={() => void loadFiles()}>Refresh</Button>
+            <RefreshButton size="sm" onrefresh={async () => { await loadFiles(); return !filesError; }}>Refresh</RefreshButton>
             {#if canWriteFiles}
               <Button size="sm" icon="plus" disabled={!running} onclick={() => (newEntry = 'file')}>New file</Button>
               <Button size="sm" icon="folder-open" disabled={!running} onclick={() => (newEntry = 'dir')}>New folder</Button>
@@ -1535,7 +1536,7 @@
         <div class="sd-users-head">
           <p class="u-muted">Mods and plugins in <span class="u-mono">/mods</span> and <span class="u-mono">/plugins</span>. New ones load on the next restart.</p>
           <div class="sd-row">
-            <Button size="sm" variant="ghost" icon="refresh" onclick={() => void loadMods()}>Refresh</Button>
+            <RefreshButton size="sm" variant="ghost" onrefresh={loadMods}>Refresh</RefreshButton>
             {#if canMods}<Button size="sm" variant="primary" icon="upload" disabled={!running} onclick={() => modInput?.click()}>Add mod or plugin</Button>{/if}
           </div>
         </div>
@@ -1632,7 +1633,7 @@
     {:else if tab === 'activity'}
       <div class="sd-users-head">
         <p class="u-muted">Who started, changed or backed up this server, newest first.</p>
-        <Button size="sm" variant="ghost" icon="refresh" onclick={() => void loadAudit()}>Refresh</Button>
+        <RefreshButton size="sm" variant="ghost" onrefresh={loadAudit}>Refresh</RefreshButton>
       </div>
       <Table columns={auditColumns} rows={audit} loading={auditLoading} rowKey={(a) => a.id}>
         {#snippet empty()}

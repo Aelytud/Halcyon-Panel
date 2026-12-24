@@ -1,7 +1,7 @@
 <script lang="ts">
   import { pollVisible } from '$lib/poll.js';
   import {
-    Button,
+    RefreshButton,
     Callout,
     ClusterNodes,
     type ClusterNode as KronosClusterNode,
@@ -322,7 +322,7 @@
   emptyDescription="Run Halcyon inside your cluster or give it a kubeconfig to see what each node has and what runs where."
 >
   {#snippet actions()}
-    <Button size="sm" variant="ghost" icon="refresh" aria-label="Refresh" onclick={loadNodes} />
+    <RefreshButton size="sm" variant="ghost" onrefresh={() => loadNodes()} />
   {/snippet}
 
   {#snippet before()}
