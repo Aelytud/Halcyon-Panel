@@ -59,7 +59,7 @@
     const unsubs = [
       registerHotkey('g s', () => void goto('/'), { label: 'Servers', group: 'Navigation' }),
       registerHotkey('g n', () => void goto('/servers/new'), {
-        label: 'New server',
+        label: 'Create server',
         group: 'Navigation'
       }),
       registerHotkey('g t', () => void goto('/templates'), {
@@ -150,6 +150,15 @@
         shortcut: 'g s'
       }
     ];
+    if (hasPerm('server.create')) {
+      gameItems.push({
+        label: 'Create server',
+        icon: 'plus',
+        href: '/servers/new',
+        active: currentPath === '/servers/new',
+        shortcut: 'g n'
+      });
+    }
     if (hasAnyPerm('server.view', 'server.create', 'template.manage', 'egg.import')) {
       gameItems.push({
         label: 'Templates & eggs',

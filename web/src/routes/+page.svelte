@@ -332,7 +332,7 @@
       breadcrumbs={[{ label: 'Game servers' }]}
       title="Servers"
       description="Create, start, and monitor game servers on the cluster."
-      meta={[{ value: servers.length, label: 'servers' }]}
+      meta={[{ value: servers.length, label: servers.length === 1 ? 'server' : 'servers' }]}
     >
       {#snippet actions()}
         <Segmented items={[{ value: 'cards', label: 'Covers' }, { value: 'list', label: 'List' }]} value={view} onchange={setView} />

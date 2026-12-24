@@ -594,11 +594,14 @@
     }
   });
 
+  const javaOf = (img: string): number | null => Number(/java_(\d+)/.exec(img)?.[1]) || null;
+
   // --- Startup ---------------------------------------------------------------------------
   let variables = $state<KeyValueRow[]>([]);
   let lockedVariables = $state<{ label: string; value: string; mono: boolean }[]>([]);
   let preferredNode = $state('');
   let schedulingMode = $state<'preferred' | 'pinned'>('preferred');
+  let image = $state('');
   let yaml = $state('');
   let savingStartup = $state(false);
 
@@ -642,6 +645,49 @@
     ];
     preferredNode = s.preferredNode ?? '';
     schedulingMode = s.schedulingMode;
+    image = currentImage;
+  }
+
+  /** What the container runs now, and what the template allows instead, e.g. other Java versions. */
+  const currentImage = $derived(server?.image || template?.spec.spec.image.default || '');
+  const imageOptions = $derived.by(() => {
+    const img = template?.spec.spec.image;
+    const label = (x: string) => {
+      const java = javaOf(x);
+      return java ? `Java ${java}` : (x.split('/').pop() ?? x);
+    };
+    const options = [...new Set([img?.default, ...(img?.alternatives ?? [])])].filter((x): x is string => Boolean(x)).map((value) => ({ value, label: label(value) }));
+    // An older image of this server stays selectable next to the template's own.
+    if (currentImage && !options.some((o) => o.value === currentImage)) options.unshift({ value: currentImage, label: `${label(currentImage)} (current)` });
+    return options;
+  });
+
+  /** The game needs a newer Java than the server has: Java says so with class file versions. */
+  const javaProblem = $derived.by(() => {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const m = /class file version (\d+)\.\d+\).*up to (\d+)\.\d+/.exec(lines[i]!);
+      if (!m) continue;
+      const needs = Number(m[1]) - 44;
+      if ((javaOf(currentImage) ?? 0) >= needs) return null;
+      const fix = imageOptions.map((o) => ({ ...o, java: javaOf(o.value) ?? 0 })).filter((o) => o.java >= needs).sort((a, b) => a.java - b.java)[0];
+      return { needs, has: Number(m[2]) - 44, fix };
+    }
+    return null;
+  });
+  let fixingJava = $state(false);
+  async function fixJava(): Promise<void> {
+    if (!javaProblem?.fix) return;
+    fixingJava = true;
+    try {
+      server = await api.patch<Server>(`/servers/${serverId}`, { image: javaProblem.fix.value });
+      resetStartup(server);
+      if (running && canPower) await power('restart');
+      else pushToast({ title: 'Java version changed', description: 'It applies on the next start.', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: 'Java version not changed', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      fixingJava = false;
+    }
   }
 
   const startupCommand = $derived.by(() => {
@@ -656,6 +702,7 @@
 
   const startupDirty = $derived.by(() => {
     if (!server) return false;
+    if (image !== currentImage) return true;
     if (canSelectNode && (preferredNode !== (server.preferredNode ?? '') || schedulingMode !== server.schedulingMode)) {
       return true;
     }
@@ -677,6 +724,7 @@
     try {
       server = await api.patch<Server>(`/servers/${serverId}`, {
         ...(canSelectNode ? { preferredNode, schedulingMode } : {}),
+        ...(image !== currentImage ? { image } : {}),
         envVars: Object.fromEntries(variables.filter((v) => v.key).map((v) => [v.key, v.value]))
       });
       resetStartup(server);
@@ -1346,6 +1394,14 @@
     </PageHeader>
   {/snippet}
     {#if error}<Callout tone="danger" word="Error">{error}</Callout>{/if}
+    {#if javaProblem}
+      <Callout tone="danger" word="Wrong Java version">
+        This version of the game needs Java {javaProblem.needs}; the server runs Java {javaProblem.has}.
+        {#snippet action()}
+          {#if javaProblem?.fix && canEditConfig}<Button size="sm" loading={fixingJava} onclick={() => void fixJava()}>{running && canPower ? `Switch to Java ${javaProblem.fix.java} and restart` : `Switch to Java ${javaProblem.fix.java}`}</Button>{/if}
+        {/snippet}
+      </Callout>
+    {/if}
     {#if server?.clusterWarning}<Callout tone="warning" word="Cluster">{server.clusterWarning}</Callout>{/if}
     {#if sched && server}
       <section class="sd-wait" aria-labelledby="sd-wait-title">
@@ -1542,6 +1598,11 @@
         <Card title="Startup command" description="Variables are filled in when the container starts.">
           <pre class="sd-cmd u-mono">{startupCommand || 'The template has no startup command.'}</pre>
         </Card>
+        {#if imageOptions.length > 1}
+          <Card title="Runtime" description="The version the game runs on; a change applies on the next start.">
+            <div class="sd-grid-2"><Select bind:value={image} label={imageOptions.every((o) => javaOf(o.value)) ? 'Java version' : 'Image'} options={imageOptions} hint={image} disabled={!canEditConfig} /></div>
+          </Card>
+        {/if}
         <Card title="Variables" description="Set by the template; changes apply on the next start.">
           {#snippet aside()}
             {#if canEditConfig}<Button size="sm" disabled={!running} loading={applyingConfig} onclick={() => void applyConfig()}>Write config files</Button>{/if}

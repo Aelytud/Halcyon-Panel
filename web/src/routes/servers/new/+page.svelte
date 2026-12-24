@@ -18,6 +18,7 @@
     SectionDisclosure,
     Segmented,
     Select,
+    StartCard,
     Steps,
     Switch,
     Textarea,
@@ -132,6 +133,22 @@
   let chosen = $state<string | null>(null);
   const chosenTpl = $derived(templates.find((t) => t.slug === chosen) ?? null);
   const chosenFamily = $derived(chosenTpl ? families.find((f) => f.key === familyOf(chosenTpl)) ?? null : null);
+
+  const gameChoices = $derived(
+    families.map((f) => {
+      const t = f.items[0]!;
+      const ports = [...new Set(t.spec.spec.ports.map((p) => p.port))].join(', ');
+      return {
+        id: f.key,
+        title: f.name,
+        description:
+          f.items.length > 1
+            ? `${f.items.length} editions · ${f.items.map(editionName).slice(0, 3).join(', ')}${f.items.length > 3 ? ', …' : ''}`
+            : `${t.category} · ${formatMi(parseMemoryBytes(t.spec.spec.resources.limits.memory) / 1024 ** 2)} · port ${ports}`,
+        badge: f.items.length === 1 && t.source && t.source !== 'native' ? t.source : undefined
+      };
+    })
+  );
 
   function chooseFamily(f: { items: TemplateRecord[] }): void {
     if (!f.items.some((t) => t.slug === chosen)) chosen = f.items[0]!.slug;
@@ -394,7 +411,6 @@
   }
   let server = $state<Server | null>(null);
   let since = $state(0);
-  let now = $state(Date.now());
   const willStart = $derived(page.url.searchParams.get('start') !== '0');
 
   const stages = $derived<Stage[]>([
@@ -431,11 +447,6 @@
     return stages.length - 1;
   });
 
-  function stamp(i: number): string {
-    const s = Math.min((now - since) / 1000, i * 0.9 + 0.4);
-    return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
-  }
-
   $effect(() => {
     const id = createdParam;
     if (!id) return;
@@ -448,7 +459,6 @@
         const s = await api.get<Server>(`/servers/${encodeURIComponent(id)}`);
         if (cancelled) return;
         server = s;
-        now = Date.now();
         const terminal = willStart
           ? s.status === 'running' || s.status === 'failed' || s.status === 'degraded'
           : true;
@@ -509,25 +519,9 @@
           {:else if !shownTemplates.length}
             <p class="nw-none">{templates.length ? `No game matches “${query}”. Check the spelling, or import an egg.` : 'Halcyon knows no games yet. Import a Pterodactyl egg to add one.'}</p>
           {:else}
-            <div class="nw-grid" role="group" aria-label="Game">
-              {#each families as f, i (f.key)}
-                {@const t = f.items[0]!}
-                {@const on = chosenFamily?.key === f.key}
-                <button type="button" style:--i={i} aria-pressed={on} class="nw-opt" class:is-on={on} onclick={() => chooseFamily(f)} ondblclick={() => f.items.length === 1 && pick(t)}>
-                  {@render cover(t)}
-                  <span class="nw-opt-text">
-                    <strong>{f.name}</strong>
-                    {#if f.items.length > 1}
-                      <span>{f.items.length} editions · {f.items.map(editionName).slice(0, 3).join(', ')}{f.items.length > 3 ? ', …' : ''}</span>
-                    {:else}
-                      <span>{t.category} · {formatMi(parseMemoryBytes(t.spec.spec.resources.limits.memory) / 1024 ** 2)} · port {[...new Set(t.spec.spec.ports.map((p) => p.port))].join(', ')}</span>
-                    {/if}
-                  </span>
-                  {#if f.items.length === 1 && t.source && t.source !== 'native'}<span class="nw-tag">{t.source}</span>{/if}
-                  <span class="nw-radio" aria-hidden="true"></span>
-                </button>
-              {/each}
-            </div>
+            <ChoiceGrid searchable={false} filterByCategory={false} items={gameChoices} value={chosenFamily?.key ?? ''} onchange={(key) => { const f = families.find((x) => x.key === key); if (f) chooseFamily(f); }} onconfirm={(key) => { const f = families.find((x) => x.key === key); if (f?.items.length === 1) pick(f.items[0]!); }}>
+              {#snippet art(c)}{@const t = families.find((f) => f.key === c.id)?.items[0]}{#if t}{@render cover(t)}{/if}{/snippet}
+            </ChoiceGrid>
             {#if chosenFamily && chosenFamily.items.length > 1}
               <ChoiceGrid label="Edition" columns={1} searchable={false} items={chosenFamily.items.map((e) => ({ id: e.slug, title: editionName(e), description: e.spec.metadata.description }))} value={chosen ?? ''} onchange={(slug) => (chosen = slug)} />
             {/if}
@@ -678,42 +672,28 @@
         </form>
       {/if}
     {:else}
-      <section in:slideIn class="u-flow-card" aria-live="polite">
-        <header class="u-flow-head">
-  {#if done}<div class="nw-done" aria-hidden="true"><span class="nw-done-ring"></span><Icon name="check" size={22} /></div>{/if}
-          <h1 class="u-flow-title">{done ? (willStart ? `${server?.name} is running` : `${server?.name} is created`) : failed ? `${server?.name} did not start` : `Setting up ${server?.name ?? '…'}`}</h1>
-          <p class="u-flow-lede">{done ? 'You can leave this page; the server keeps running.' : failed ? 'Open the server to read its console and fix the cause.' : 'This takes a few seconds. You can leave the page; setup carries on.'}</p>
-        </header>
-
-        <Steps
-          vertical
+      <div in:slideIn>
+        <StartCard
+          title={done ? (willStart ? `${server?.name} is running` : `${server?.name} is created`) : failed ? `${server?.name} did not start` : `Setting up ${server?.name ?? '…'}`}
+          sub={server ? [tplOf(server)?.name ?? server.templateSlug, server.activeNode].filter(Boolean).join(' · ') : undefined}
+          since={since || undefined}
+          state={done ? 'done' : failed ? 'failed' : 'running'}
+          word={done && !willStart ? 'Created' : undefined}
+          steps={stages.map((st, i) => ({ label: st.label, detail: i < current || (i === current && !done) ? st.detail : undefined }))}
           {current}
-          running={!done && !failed}
-          {failed}
-          items={stages.map((st, i) => {
-            const active = i < current || (i === current && !done);
-            return {
-              label: st.label,
-              hint: active ? stamp(i) : undefined,
-              detail: active ? st.detail : undefined
-            };
-          })}
-        />
-
-        {#if failed}
-          <Callout tone={server?.status === 'degraded' ? 'warning' : 'danger'} word={server?.status === 'degraded' ? 'Degraded' : 'Failed'}>{server?.statusMessage ?? server?.clusterWarning ?? 'The server failed to start.'}</Callout>
-        {/if}
-
-        {#if server && primaryAddress(server) && (done || failed)}
-          <div class="nw-addr"><span>Address</span> <CopyValue value={primaryAddress(server) ?? ''} /></div>
-        {/if}
-
-        <footer class="u-flow-foot">
-          <Button variant="ghost" href="/">All servers</Button>
-          <span class="u-flow-foot-spacer"></span>
-          {#if server}<Button variant="primary" href={`/servers/${server.id}`}>Open console</Button>{/if}
-        </footer>
-      </section>
+          problem={failed ? (server?.statusMessage ?? server?.clusterWarning ?? 'The server failed to start.') : undefined}
+          note={done ? 'You can leave this page; the server keeps running.' : failed ? 'Open the server to read its console and fix the cause.' : 'You can leave the page; setup carries on.'}
+        >
+          {#snippet mark()}{@const t = tplOf(server)}{#if t}{@render cover(t)}{:else}<span class="nw-cover"></span>{/if}{/snippet}
+          {#if server && primaryAddress(server) && (done || failed)}
+            <div class="nw-addr"><span>Address</span> <CopyValue value={primaryAddress(server) ?? ''} /></div>
+          {/if}
+          {#snippet actions()}
+            <Button size="sm" variant="ghost" href="/">All servers</Button>
+            {#if server}<Button size="sm" variant="primary" href={`/servers/${server.id}`}>Open console</Button>{/if}
+          {/snippet}
+        </StartCard>
+      </div>
     {/if}
   </div>
 </div>
@@ -726,17 +706,6 @@
   .nw-none, .nw-help { margin: 0; font-size: 13px; color: var(--ink-muted); }
   .nw-help em { font-style: normal; color: var(--ink); }
 
-  .nw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
-  .nw-opt { position: relative; display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2); border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: box-shadow 120ms ease, background-color 120ms ease; }
-  .nw-opt:hover { background: var(--bg-200); }
-  .nw-opt.is-on { box-shadow: inset 0 0 0 2px var(--ink); }
-  .nw-opt:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .nw-opt-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
-  .nw-opt-text strong { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .nw-opt-text span { font-size: 12px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .nw-radio { width: 16px; height: 16px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .nw-opt.is-on .nw-radio { box-shadow: inset 0 0 0 5px var(--ink); }
-  .nw-tag { padding: 1px var(--space-1); border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 11px; color: var(--ink-muted); }
   .nw-cover { display: block; width: 56px; height: 40px; flex: none; border-radius: 6px; overflow: hidden; }
   .nw-cover.is-big { width: 88px; height: 56px; border-radius: 8px; }
 
@@ -752,25 +721,14 @@
   .nw-addr { display: flex; align-items: center; gap: var(--space-2); font-size: 13px; color: var(--ink-muted); }
 
   /* Motion: short and light. */
-  .nw-opt { animation: nw-rise 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(min(var(--i, 0), 10) * 25ms); }
-  .nw-opt:active { scale: 0.985; }
-  .nw-opt .nw-cover { transition: scale 220ms cubic-bezier(0.34, 1.4, 0.64, 1); }
-  .nw-opt.is-on .nw-cover { scale: 1.05; }
-  .nw-radio { transition: box-shadow 220ms cubic-bezier(0.34, 1.6, 0.64, 1); }
   @keyframes nw-rise { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: none; } }
 
-  .nw-done { position: relative; display: grid; place-items: center; width: 44px; height: 44px; margin: 0 auto var(--space-2); border-radius: 50%; background: var(--success); color: var(--bg-000); animation: nw-pop 360ms cubic-bezier(0.34, 1.6, 0.64, 1) both; }
-  .nw-done-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 2px var(--success); animation: nw-ring 700ms 120ms ease-out both; }
-  @keyframes nw-pop { from { opacity: 0; scale: 0.4; } to { opacity: 1; scale: 1; } }
-  @keyframes nw-ring { from { opacity: 0.8; scale: 1; } to { opacity: 0; scale: 1.9; } }
   .nw-addr { animation: nw-rise 260ms 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
   @media (prefers-reduced-motion: reduce) {
-    .nw-opt, .u-flow-card, .nw-done, .nw-done-ring, .nw-addr { animation: none; }
-    .nw-opt .nw-cover { transition: none; }
   }
 
   @media (max-width: 720px) {
-    .nw-grid, .nw-2, .nw-3 { grid-template-columns: 1fr; }
+    .nw-2, .nw-3 { grid-template-columns: 1fr; }
   }
 </style>
