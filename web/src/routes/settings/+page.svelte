@@ -27,7 +27,7 @@
     type AccessGrantPayload,
     type AccessGrantRow,
     type TabItem,
-    type TableColumn
+    type TableColumn, Reveal, reveal
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { isAdmin } from '$lib/state/session.svelte.js';
@@ -655,7 +655,7 @@
           <NumberInput bind:value={netStart} label="First port" min={1024} max={65535} />
           <NumberInput bind:value={netEnd} label="Last port" min={1024} max={65535} />
         </div>
-        {#if rangeProblem(netStart, netEnd)}<p class="st-problem" role="alert">{rangeProblem(netStart, netEnd)}</p>{/if}
+        {#if rangeProblem(netStart, netEnd)}<p class="st-problem" role="alert" transition:reveal>{rangeProblem(netStart, netEnd)}</p>{/if}
       </Section>
 
       <Section title="Privacy">
@@ -724,7 +724,7 @@
       <NumberInput bind:value={lbStart} label="First port" min={1024} max={65535} />
       <NumberInput bind:value={lbEnd} label="Last port" min={1024} max={65535} />
     </div>
-    {#if rangeProblem(lbStart, lbEnd)}<p class="st-problem" role="alert">{rangeProblem(lbStart, lbEnd)}</p>{/if}
+    {#if rangeProblem(lbStart, lbEnd)}<p class="st-problem" role="alert" transition:reveal>{rangeProblem(lbStart, lbEnd)}</p>{/if}
     <Switch label="Default" description="New servers use it unless somebody picks another." checked={lbDefault} onchange={(v) => (lbDefault = v)} />
     <Switch label="Everyone may use it" description="Otherwise only the people and groups under Access." checked={lbAllUsers} onchange={(v) => (lbAllUsers = v)} />
     <Switch label="On" description="Off keeps it saved, but no server can pick it." checked={lbEnabled} onchange={(v) => (lbEnabled = v)} />
@@ -752,7 +752,7 @@
 
 <Drawer open={domDrawer} size="md" title={domEditId ? `Edit ${domZone}` : 'Add domain'} description="Servers get names under it, like survival.example.com." onclose={() => (domDrawer = false)}>
   <div class="st-stack">
-    {#if !domEditId && cfZones.length}
+    <Reveal when={!domEditId && cfZones.length}>
       <Select label="Cloudflare zone" value={domCfId}
         options={[{ value: '', label: 'Find automatically' }, ...cfZones.map((z) => ({ value: z.id, label: z.name }))]}
         onchange={(v) => {
@@ -761,7 +761,7 @@
           domApex = false;
         }} />
       <p class="u-muted">Use the zone itself or enter a subdomain below. Only the domain you save will be added.</p>
-    {/if}
+    </Reveal>
     <Input bind:value={domZone} label="Domain" placeholder="play.example.com" mono disabled={Boolean(domEditId)} />
     {#if domEditId || !cfZones.length}
       <Input bind:value={domCfId} label="Cloudflare zone ID" optional placeholder="Found automatically" mono />

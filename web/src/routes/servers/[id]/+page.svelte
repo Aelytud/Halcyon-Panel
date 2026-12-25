@@ -51,7 +51,7 @@
     type PermissionDef,
     type TabItem,
     type TableColumn,
-    Icon
+    Icon, Reveal, reveal
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
@@ -1531,18 +1531,18 @@
         {#snippet action()}<Button size="sm" variant="ghost" href="/">All servers</Button>{/snippet}
       </ErrorState>
     {:else}
-    {#if error}<Callout tone="danger" word="No connection">{error} The page shows the last known state and keeps trying.</Callout>{/if}
-    {#if javaProblem}
+    <Reveal when={error}><Callout tone="danger" word="No connection">{error} The page shows the last known state and keeps trying.</Callout></Reveal>
+    <Reveal when={javaProblem}>
       <Callout tone="danger" word="Wrong Java version">
-        This version of the game needs Java {javaProblem.needs}; the server runs Java {javaProblem.has}.
+        This version of the game needs Java {javaProblem?.needs}; the server runs Java {javaProblem?.has}.
         {#snippet action()}
           {#if javaProblem?.fix && canEditConfig}<Button size="sm" loading={fixingJava} onclick={() => void fixJava()}>{running && canPower ? `Switch to Java ${javaProblem.fix.java} and restart` : `Switch to Java ${javaProblem.fix.java}`}</Button>{/if}
         {/snippet}
       </Callout>
-    {/if}
-    {#if server?.clusterWarning}<Callout tone="warning" word="Cluster">{server.clusterWarning}</Callout>{/if}
+    </Reveal>
+    <Reveal when={server?.clusterWarning}><Callout tone="warning" word="Cluster">{server?.clusterWarning}</Callout></Reveal>
     {#if sched && server}
-      <section class="sd-wait" aria-labelledby="sd-wait-title">
+      <section class="sd-wait" transition:reveal aria-labelledby="sd-wait-title">
         <div class="sd-wait-text">
           <h2 id="sd-wait-title"><Icon name="clock" size={16} />Waiting for room on a node</h2>
           {#if (sched.blockers.includes('cpu') || sched.blockers.includes('memory')) && roomiest}
@@ -1559,7 +1559,7 @@
             <a href="/nodes">See what uses the nodes</a>
             <button type="button" class="sd-wait-raw-btn" aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}>{showRaw ? 'Hide' : 'Show'} the scheduler's message</button>
           </p>
-          {#if showRaw}<p class="sd-wait-raw">{sched.raw}</p>{/if}
+          {#if showRaw}<p class="sd-wait-raw" transition:reveal>{sched.raw}</p>{/if}
         </div>
         <div class="sd-wait-do">
           {#if sched.blockers.includes('cpu') || sched.blockers.includes('memory')}
@@ -1570,9 +1570,8 @@
           {#if canPower}<Button size="sm" loading={acting === 'stop'} onclick={() => void power('stop')}>Stop trying</Button>{/if}
         </div>
       </section>
-    {:else if stateCallout}
-      <Callout tone={stateCallout.tone} word={stateCallout.word}>{server?.statusMessage}</Callout>
     {/if}
+    <Reveal when={!sched && stateCallout}><Callout tone={stateCallout?.tone} word={stateCallout?.word}>{server?.statusMessage}</Callout></Reveal>
 
     {#if tab === 'console'}
       <div class="sd-console">
@@ -1643,7 +1642,7 @@
       {:else if server && !running}
         {@render offline('Files are inside the running container', 'Start the server to browse and edit them.')}
       {:else}
-        {#if filesError}<Callout tone="danger" word="Files">{filesError}</Callout>{/if}
+        <Reveal when={filesError}><Callout tone="danger" word="Files">{filesError}</Callout></Reveal>
         <input bind:this={uploadInput} type="file" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; void upload(el.files ? [...el.files] : []); el.value = ''; }} />
         <FileBrowser
           {path}
@@ -1809,7 +1808,7 @@
         {#snippet empty()}This server exposes no ports.{/snippet}
       </Table>
     {:else if tab === 'users'}
-      {#if loadErrors.users}<Callout tone="danger" word="Not loaded">{loadErrors.users}</Callout>{/if}
+      <Reveal when={loadErrors.users}><Callout tone="danger" word="Not loaded">{loadErrors.users}</Callout></Reveal>
       <ResourceAccess
         title="Server access"
         description={`${server?.ownerName ? `${server.ownerName} owns this server` : 'The owner'}${server?.ownerName ? ' and' : ''} may do everything.${canShare ? ' Others can do what you allow here.' : ' Only people with that right can add others.'}`}
@@ -1880,9 +1879,9 @@
         </Card>
         <Card title="Resources" description="What the server may use. Kubernetes reserves part of it on a node; a bigger server needs a node with that much free.">
           <div class="sd-card-body">
-          {#if server.quotaExempt && !isAdmin()}
+          <Reveal when={server.quotaExempt && !isAdmin()}>
             <Callout tone="info" word="Fixed size">This is an event server. An administrator sets its size.</Callout>
-          {/if}
+          </Reveal>
           <div class="sd-grid-2">
             <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
             <Input bind:value={resMem} label="Memory (GiB)" type="number" step="0.5" min="0.25" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
@@ -2017,7 +2016,7 @@
   <div class="sd-grant">
     <Input bind:value={schedName} label="Name" placeholder="Nightly backup" />
     <Select value={schedAction} label="What" options={ACTIONS} onchange={(v) => (schedAction = v as ScheduleRecord['action'])} />
-    {#if schedAction === 'command'}<Input bind:value={schedCommand} label="Command" placeholder="say Restarting in 5 minutes" mono />{/if}
+    <Reveal when={schedAction === 'command'}><Input bind:value={schedCommand} label="Command" placeholder="say Restarting in 5 minutes" mono /></Reveal>
     <CronInput bind:value={schedCron} label="When" />
     <Switch bind:checked={schedEnabled} label="On" description="Paused schedules stay saved but do not run." />
   </div>
@@ -2043,7 +2042,7 @@
         <Select value={portExposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer' }, { value: 'internal', label: 'Inside the cluster only' }]} onchange={(v) => (portExposure = v === 'internal' ? 'internal' : 'loadbalancer')} />
       {/if}
     </div>
-    {#if portExposure !== 'internal'}
+    <Reveal when={portExposure !== 'internal'}>
       <Input
         bind:value={portExternal}
         label="External port"
@@ -2054,7 +2053,7 @@
         error={!String(portExternal ?? '').trim() || portOk(portExternal, portMin, portMax) ? undefined : `From ${portMin} to ${portMax}.`}
         hint={`Leave empty for a free one from ${portMin} to ${portMax}`}
       />
-    {/if}
+    </Reveal>
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (portOpen = false)}>Cancel</Button>

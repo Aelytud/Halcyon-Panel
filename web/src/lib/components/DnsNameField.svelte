@@ -5,7 +5,7 @@
    * domains when allowed), verify live availability, and show the exact player join address
    * with the server's fixed external port — never exposing internal cluster IPs.
    */
-  import { Icon, Input, Select, Switch } from '@aelytud/kronos-ui';
+  import { Icon, Input, Select, Switch, Reveal } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import type { DnsDomain, DnsInfo, DnsNameCheck } from '$lib/types/halcyon.js';
 
@@ -163,14 +163,14 @@
     {/if}
   </p>
 
-  {#if (info.public || activeDomain?.publicEnabled) && (clean || apexAllowed)}
+  <Reveal when={(info.public || activeDomain?.publicEnabled) && (clean || apexAllowed)}>
     <Switch
       label="Reachable from the internet"
       description="Otherwise the name only works in the home network."
       checked={isPublic}
       onchange={(v) => (isPublic = v)}
     />
-  {/if}
+  </Reveal>
 </div>
 
 <style>

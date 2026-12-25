@@ -26,7 +26,7 @@
     errorMessage,
     pushToast,
     type KeyValueRow,
-    AsciiLayer
+    AsciiLayer, Reveal, Swap
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import DnsNameField from '$lib/components/DnsNameField.svelte';
@@ -76,7 +76,7 @@
   function loadAll(): void {
     loadError = null;
     loaded = false;
-    void api.get<DnsInfo>('/dns').then((d) => (dnsInfo = d.enabled ? d : null)).catch(() => (dnsInfo = null));
+    void api.get<DnsInfo>('/dns').then((d) => (dnsInfo = d)).catch(() => (dnsInfo = null));
     void api.get<LoadBalancer[]>('/load-balancers').then((lbs) => (loadBalancers = lbs)).catch(() => (loadBalancers = []));
     void api.get<MyQuotasResponse>('/quotas/me').then((q) => (myQuotas = q)).catch(() => (myQuotas = null));
     void Promise.all([
@@ -362,7 +362,8 @@
   const diskProblem = $derived(num(disk) >= 1 ? undefined : 'At least 1 GiB.');
   const sizeProblem = $derived(cpuProblem || memoryProblem || diskProblem ? 'Check the size: CPU, memory and disk need a number.' : null);
   /** Only a server behind the load balancer gets a name. */
-  const useDns = $derived(Boolean(dnsInfo && exposure === 'loadbalancer' && port));
+  const takesName = $derived(Boolean(dnsInfo && exposure === 'loadbalancer' && port));
+  const useDns = $derived(Boolean(takesName && dnsInfo?.enabled));
 
   /** The template's default image and the alternatives it allows (e.g. other Java versions). */
   const imageOptions = $derived.by(() => {
@@ -544,6 +545,7 @@
           <Segmented bind:value={sourceTab} items={[{ value: 'game', label: 'Start from a game' }, { value: 'egg', label: 'Import a Pterodactyl egg' }]} />
         {/if}
 
+        <Swap key={sourceTab}>
         {#if sourceTab === 'game'}
           <Input bind:value={query} icon="search" placeholder="Find a game" aria-label="Find a game" />
           {#if loadError}
@@ -556,9 +558,11 @@
             <ChoiceGrid searchable={false} filterByCategory={false} items={gameChoices} value={chosenFamily?.key ?? ''} onchange={(key) => { const f = families.find((x) => x.key === key); if (f) chooseFamily(f); }} onconfirm={(key) => { const f = families.find((x) => x.key === key); if (f?.items.length === 1) pick(f.items[0]!); }}>
               {#snippet art(c)}{@const t = families.find((f) => f.key === c.id)?.items[0]}{#if t}{@render cover(t)}{/if}{/snippet}
             </ChoiceGrid>
-            {#if chosenFamily && chosenFamily.items.length > 1}
-              <ChoiceGrid label="Edition" columns={1} searchable={false} items={chosenFamily.items.map((e) => ({ id: e.slug, title: editionName(e), description: e.spec.metadata.description }))} value={chosen ?? ''} onchange={(slug) => (chosen = slug)} />
-            {/if}
+            <Reveal when={chosenFamily && chosenFamily.items.length > 1}>
+              <Swap key={chosenFamily?.key}>
+              <ChoiceGrid label="Edition" columns={1} searchable={false} items={(chosenFamily?.items ?? []).map((e) => ({ id: e.slug, title: editionName(e), description: e.spec.metadata.description }))} value={chosen ?? ''} onchange={(slug) => (chosen = slug)} />
+              </Swap>
+            </Reveal>
           {/if}
           <footer class="u-flow-foot">
             <a class="u-flow-link" href="/">Cancel</a>
@@ -576,13 +580,14 @@
           />
           <Textarea bind:value={eggJson} label="Egg JSON" rows={8} placeholder={'{ "name": "Paper", "docker_images": { … } }'} />
           <Checkbox bind:checked={eggOverwrite} label="Replace a template with the same ID" />
-          {#if eggError}<Callout tone="danger" word="Not imported">{eggError}</Callout>{/if}
+          <Reveal when={eggError}><Callout tone="danger" word="Not imported">{eggError}</Callout></Reveal>
           <footer class="u-flow-foot">
             <Button variant="ghost" icon="chevron-left" onclick={() => (sourceTab = 'game')}>Back</Button>
             <span class="u-flow-foot-spacer"></span>
             <Button variant="primary" loading={importing} disabled={!eggJson.trim()} onclick={() => void importEgg()}>Import and continue</Button>
           </footer>
         {/if}
+        </Swap>
       </section>
     {:else if phase === 'setup'}
       {#if !tpl && loaded && loadError}
@@ -619,12 +624,19 @@
               oninput={() => (nameTouched = true)}
               error={(nameTouched && nameProblem) || fieldErrors.name || undefined}
             />
-            {#if dnsInfo && useDns && port}
+            <Reveal when={dnsInfo && takesName}>
+              {#if dnsInfo?.enabled && port}
               <div oninput={() => (dnsTouched = true)}>
                 <DnsNameField info={dnsInfo} bind:domainId={dnsDomainId} bind:name={dnsName} bind:isPublic={dnsPublic} bind:valid={dnsValid} srv={srvGame} port={port.port} error={fieldErrors.dnsName} />
               </div>
-            {/if}
-            {#if loadBalancers.length > 1 && exposure === 'loadbalancer'}
+              {:else}
+                <div>
+                  <span class="u-field-label">Domain</span>
+                  <p class="nw-help">Players connect with the address and port. {#if isAdmin()}<a href="/settings?tab=network">Add a domain</a> to give servers a name like survival.example.com.{:else}There is no domain you may use yet.{/if}</p>
+                </div>
+              {/if}
+            </Reveal>
+            <Reveal when={loadBalancers.length > 1 && exposure === 'loadbalancer'}>
               <Select
                 bind:value={loadBalancerId}
                 label="Load balancer"
@@ -633,7 +645,7 @@
                   label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''}, ports ${lb.portRangeStart} to ${lb.portRangeEnd}`
                 }))}
               />
-            {/if}
+            </Reveal>
             <div class="nw-2">
               <Select value={ownerType} label="Owner" options={[{ value: 'user', label: 'A person' }, { value: 'group', label: 'A group' }]} onchange={(v) => { ownerTouched = true; ownerType = v === 'group' ? 'group' : 'user'; }} />
               {#if ownerType === 'user'}
@@ -642,9 +654,9 @@
                 <Select bind:value={ownerGroupId} label="Group" onchange={() => (ownerTouched = true)} options={groups.map((g) => ({ value: g.id, label: g.displayName }))} />
               {/if}
             </div>
-            {#if activeQuota && !activeQuota.quotaDisabled}
+            <Reveal when={activeQuota && !activeQuota.quotaDisabled && quotaText}>
               <p class="nw-help">{quotaText}</p>
-            {/if}
+            </Reveal>
             {#if isAdmin()}
               <Switch
                 label="Event server"
@@ -696,7 +708,7 @@
             </div>
           </SectionDisclosure>
 
-          {#if submitError}<Callout tone="danger" word="Not created">{submitError}</Callout>{/if}
+          <Reveal when={submitError}><Callout tone="danger" word="Not created">{submitError}</Callout></Reveal>
 
           <footer class="u-flow-foot">
             <Button variant="ghost" icon="chevron-left" href="/servers/new">Back</Button>
@@ -739,6 +751,7 @@
   .nw-page { position: relative; isolation: isolate; display: flex; flex: 1; min-width: 0; min-height: 0; }
   .nw-bg { position: absolute; inset: 0; z-index: -1; pointer-events: none; mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, transparent 35%, black 85%); }
   .nw-none, .nw-help { margin: 0; font-size: 13px; color: var(--ink-muted); }
+  .nw-help a { color: var(--ink); text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
   .nw-help em { font-style: normal; color: var(--ink); }
 
   .nw-cover { display: block; width: 56px; height: 40px; flex: none; border-radius: 6px; overflow: hidden; }

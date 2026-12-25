@@ -24,7 +24,7 @@
     type ActiveFilter,
     type MenuItem,
     Segmented,
-    Skeleton
+    Skeleton, Reveal
   } from '@aelytud/kronos-ui';
   import GameArt from '$lib/components/GameArt.svelte';
   import { BLOCKER_TEXT, parseScheduling } from '$lib/scheduling.js';
@@ -453,9 +453,9 @@
       <FilterBar {fields} bind:filters bind:search searchPlaceholder="Search name, template or owner" summary={`${filtered.length} of ${servers.length}`} />
     {/if}
 
-    {#if error && arrived}
+    <Reveal when={error && arrived}>
       <Callout tone="danger" word="No connection">{error} This is the last known state; Halcyon keeps trying.</Callout>
-    {/if}
+    </Reveal>
 
     {#if loading && view === 'list'}
       <ListSkeleton rows={4} />

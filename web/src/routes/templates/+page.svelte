@@ -24,7 +24,7 @@
     errorMessage,
     pushToast,
     type IconName,
-    type TableColumn
+    type TableColumn, Reveal
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { hasPerm } from '$lib/state/session.svelte.js';
@@ -245,9 +245,9 @@
     </PageHeader>
   {/snippet}
 
-  {#if error && loaded}
+  <Reveal when={error && loaded}>
     <Callout tone="danger" word="No connection">{error}</Callout>
-  {/if}
+  </Reveal>
 
   {#if !loaded && error}
     <ErrorState title="The templates could not be loaded" description={error} onretry={() => void loadTemplates()} />
@@ -343,9 +343,9 @@
 
     <Checkbox bind:checked={eggOverwrite} label="Replace a template with the same ID" />
 
-    {#if eggError}
+    <Reveal when={eggError}>
       <Callout tone="danger" word="Import failed">{eggError}</Callout>
-    {/if}
+    </Reveal>
   </div>
 
   {#snippet footer()}
@@ -370,9 +370,9 @@
 >
   <div class="h-drawer-stack">
     <CodeEditor bind:value={yamlInput} label="GameTemplate YAML" language="yaml" height="320px" />
-    {#if yamlError}
+    <Reveal when={yamlError}>
       <Callout tone="danger" word="Invalid YAML">{yamlError}</Callout>
-    {/if}
+    </Reveal>
   </div>
 
   {#snippet footer()}

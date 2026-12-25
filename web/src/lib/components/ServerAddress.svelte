@@ -3,7 +3,7 @@
    * Server join address in the Network tab: copyable FQDN[:port] (no raw internal IPs),
    * editable domain/subdomain picker, and Cloudflare + UniFi DNS record overview.
    */
-  import { Button, Callout, CopyValue, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { Button, Callout, CopyValue, errorMessage, pushToast, Reveal, Swap } from '@aelytud/kronos-ui';
   import { tick } from 'svelte';
   import { api } from '$lib/api/client.js';
   import { gamePort, primaryAddress, type DnsInfo, type Server } from '$lib/types/halcyon.js';
@@ -89,7 +89,8 @@
     {/if}
   </header>
 
-  {#if server.dnsWarning}<Callout tone="warning" word="DNS">{server.dnsWarning}</Callout>{/if}
+  <Reveal when={server.dnsWarning}><Callout tone="warning" word="DNS">{server.dnsWarning}</Callout></Reveal>
+  <Swap key={editing}>
   {#if editing}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="sa-edit" onkeydown={(e) => { if (e.key === 'Escape') editing = false; else if (e.key === 'Enter' && valid) void save(); }}>
@@ -100,7 +101,7 @@
       </div>
     </div>
   {:else if server.dns}
-    {#if server.dns.problem}<Callout tone="warning" word="Not published">{server.dns.problem}</Callout>{/if}
+    <Reveal when={server.dns.problem}><Callout tone="warning" word="Not published">{server.dns.problem}</Callout></Reveal>
     <div class="sa-scopes">
       {#each scopes as g (g.scope)}
         <div class="sa-scope">
@@ -117,6 +118,7 @@
       {/each}
     </div>
   {/if}
+  </Swap>
 </section>
 
 <style>
