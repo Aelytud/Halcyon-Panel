@@ -408,7 +408,7 @@ const crud = (path: string, list: () => any[], set: (l: any[]) => void, fresh: (
 };
 crud('domains', () => domains, (l) => (domains = l), () => ({ canUseApex: true, reservedNames: [] }));
 crud('load-balancers', () => balancers, (l) => (balancers = l), () => ({ allocatedPorts: 0 }));
-r.get('/api/v1/admin/cloudflare/zones', () => [{ id: 'z1', name: 'example.com' }, { id: 'z2', name: 'example.org' }, { id: 'z3', name: 'games.example' }, { id: 'z4', name: 'example.test' }]);
+r.get('/api/v1/admin/cloudflare/zones', () => [{ id: 'z1', name: 'example.com' }, { id: 'z2', name: 'example.org' }, { id: 'z3', name: 'games.example' }, { id: 'z4', name: 'example.test' }, { id: 'z5', name: 'andefy.test' }]);
 
 // Nodes with what runs on them: game servers by their limits, plus some system pods.
 const GiB = 1024 ** 3;

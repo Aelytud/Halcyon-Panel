@@ -416,6 +416,12 @@
     return isAdded(domFull) ? `${domFull} is already added.` : undefined;
   });
   const isAdded = (zone: string): boolean => domains.some((d) => d.zone === zone);
+  /** Why a zone cannot be picked any more: it is added itself, or a name under it is. */
+  function takenBy(zone: string): string | undefined {
+    if (isAdded(zone)) return 'Already added';
+    const below = domains.filter((d) => d.zone.endsWith(`.${zone}`));
+    return below.length ? `${below.map((d) => d.zone).join(', ')} added` : undefined;
+  }
   let deleteDomTarget = $state<DnsDomain | null>(null);
 
   function openDomDrawer(d: DnsDomain | null): void {
@@ -464,7 +470,7 @@
     zonesProblem = null;
     try {
       cfZones = await api.get<{ id: string; name: string }[]>('/admin/cloudflare/zones');
-      domPick = cfZones.find((z) => !isAdded(z.name))?.id ?? OTHER;
+      domPick = cfZones.find((z) => !takenBy(z.name))?.id ?? OTHER;
     } catch (err) {
       cfZones = [];
       domPick = OTHER;
@@ -776,7 +782,7 @@
     {#if !domEditId && netSettings?.cloudflareEnabled}
       <Select label="Domain" value={domPick} disabled={loadingZones}
         placeholder={loadingZones ? 'Reading from Cloudflare' : 'Choose a domain'}
-        options={[...cfZones.map((z) => ({ value: z.id, label: z.name, disabled: isAdded(z.name), hint: isAdded(z.name) ? 'Already added' : undefined })), { value: OTHER, label: 'Another domain' }]}
+        options={[...cfZones.map((z) => ({ value: z.id, label: z.name, disabled: Boolean(takenBy(z.name)), hint: takenBy(z.name) })), { value: OTHER, label: 'Another domain' }]}
         onchange={(v) => (domPick = v)} />
       <Reveal when={zonesProblem}>
         <Callout tone="danger" word="Cloudflare did not answer">{zonesProblem} <button type="button" class="u-link-btn" onclick={() => void loadZones()}>Try again</button></Callout>
