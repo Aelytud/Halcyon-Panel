@@ -65,14 +65,16 @@ dns:
 
 #### Managed domains
 
-Under **Settings → Domains & load balancers**, choose **Read from Cloudflare** to list active zones.
-Select a zone and optionally narrow it to a subdomain such as `play.example.com`. Saving grants
+Under **Settings → Domains & load balancers**, choose **Add domain**. With Cloudflare connected it lists
+every active zone the token can read. Pick one and optionally enter a subdomain, for example `play` for
+`play.example.com`. Saving grants
 no general access by default. Use **Access** to add people or groups. Enable apex access separately
 to let a server use the domain itself. A nested managed domain has its own access rules.
 
 For direct publication enable `dns.cloudflare.enabled`, set `dns.public.target` and supply
 `HALCYON_DNS__CLOUDFLARE__API_TOKEN` through a Secret with zone read and DNS edit permissions
 for the selected zones. Halcyon marks records it creates with the comment `Managed by Halcyon`.
+Names for the home network still go through external-dns unless `dns.unifi.enabled` is set.
 Check the Network tab for sync errors. Games without SRV support still require a port.
 
 To provision groups, set `authentik.enabled` and `authentik.url` and supply

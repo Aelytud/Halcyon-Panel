@@ -222,7 +222,12 @@ impl DnsSyncService {
                 .map_err(|e| format!("Cloudflare request failed: {e}"))?;
             let batch: Vec<CloudflareZone> = cf_result(resp).await?;
             let last = batch.len() < CF_PAGE;
-            zones.extend(batch);
+            // Zones for reverse lookups hold no names a player could type.
+            zones.extend(
+                batch
+                    .into_iter()
+                    .filter(|z| z.name.rsplit('.').next() != Some("arpa")),
+            );
             if last {
                 break;
             }

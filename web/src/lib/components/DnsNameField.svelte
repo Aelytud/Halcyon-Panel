@@ -163,7 +163,7 @@
     {/if}
   </p>
 
-  <Reveal when={(info.public || activeDomain?.publicEnabled) && (clean || apexAllowed)}>
+  <Reveal when={info.public && (activeDomain?.publicEnabled ?? true) && (clean || apexAllowed)}>
     <Switch
       label="Reachable from the internet"
       description="Otherwise the name only works in the home network."

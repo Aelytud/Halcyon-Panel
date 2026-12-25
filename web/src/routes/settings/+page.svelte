@@ -27,7 +27,7 @@
     type AccessGrantPayload,
     type AccessGrantRow,
     type TabItem,
-    type TableColumn, Reveal, reveal
+    type TableColumn, Callout, Reveal, reveal
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { isAdmin } from '$lib/state/session.svelte.js';
@@ -395,12 +395,31 @@
   let domInternal = $state(true);
   let savingDom = $state(false);
   let cfZones = $state<{ id: string; name: string }[]>([]);
-  let syncingCf = $state(false);
+  let loadingZones = $state(false);
+  let zonesProblem = $state<string | null>(null);
+  let domSub = $state('');
+  const OTHER = 'other';
+  let domPick = $state('');
+  const pickedZone = $derived(cfZones.find((z) => z.id === domPick) ?? null);
+  const domSubClean = $derived(domSub.trim().toLowerCase().replace(/^\.+|\.+$/g, ''));
+  /** The domain that is saved: a name under a picked zone, the zone itself, or what was typed. */
+  const domFull = $derived(
+    !domEditId && pickedZone
+      ? (domSubClean ? `${domSubClean}.${pickedZone.name}` : pickedZone.name)
+      : domZone.trim().toLowerCase().replace(/\.$/, '')
+  );
+  const domProblem = $derived.by(() => {
+    if (domEditId || !domFull) return undefined;
+    if (!domFull.split('.').every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return 'Use letters, digits, hyphens and dots.';
+    return domains.some((d) => d.zone === domFull) ? `${domFull} is already added.` : undefined;
+  });
   let deleteDomTarget = $state<DnsDomain | null>(null);
 
   function openDomDrawer(d: DnsDomain | null): void {
     domEditId = d?.id ?? null;
     domZone = d?.zone ?? '';
+    domSub = '';
+    domPick = '';
     domCfId = d?.cloudflareZoneId ?? '';
     domDefault = d?.isDefault ?? domains.length === 0;
     domApex = d?.allowApex ?? false;
@@ -408,20 +427,16 @@
     domPublic = d?.publicEnabled ?? true;
     domInternal = d?.internalEnabled ?? true;
     domDrawer = true;
+    if (!d && netSettings?.cloudflareEnabled) void loadZones();
   }
 
   async function saveDomain(): Promise<void> {
-    const zone = domZone.trim().toLowerCase().replace(/\.$/, '');
-    const parent = cfZones.find((z) => z.id === domCfId)?.name;
-    if (!domEditId && parent && zone !== parent && !zone.endsWith('.' + parent)) {
-      pushToast({ title: 'Choose a domain under ' + parent, tone: 'danger' });
-      return;
-    }
+    if (!domFull || domProblem) return;
     savingDom = true;
     try {
       const payload = {
-        ...(domEditId ? {} : { zone }),
-        cloudflareZoneId: domCfId.trim() || undefined,
+        ...(domEditId ? {} : { zone: domFull }),
+        cloudflareZoneId: (domEditId ? domCfId.trim() : pickedZone?.id) || undefined,
         isDefault: domDefault,
         allowApex: domApex,
         allowAllUsers: domAllUsers,
@@ -440,16 +455,19 @@
     }
   }
 
-  async function syncCloudflare(): Promise<void> {
-    syncingCf = true;
+  /** The domains of the connected Cloudflare account, to pick from. */
+  async function loadZones(): Promise<void> {
+    loadingZones = true;
+    zonesProblem = null;
     try {
       cfZones = await api.get<{ id: string; name: string }[]>('/admin/cloudflare/zones');
-      if (cfZones.length) openDomDrawer(null);
-      else pushToast({ title: 'No zones found in Cloudflare', tone: 'danger' });
+      domPick = cfZones[0]?.id ?? OTHER;
     } catch (err) {
-      pushToast({ title: 'Could not read the domains from Cloudflare', description: errorMessage(err), tone: 'danger' });
+      cfZones = [];
+      domPick = OTHER;
+      zonesProblem = errorMessage(err);
     } finally {
-      syncingCf = false;
+      loadingZones = false;
     }
   }
 
@@ -587,9 +605,6 @@
       <Section title="Domains">
         {#snippet aside()}
           <div class="st-cell">
-            {#if netSettings?.cloudflareEnabled}
-              <Button size="sm" icon="refresh" loading={syncingCf} onclick={() => void syncCloudflare()}>Read from Cloudflare</Button>
-            {/if}
             <Button size="sm" icon="plus" onclick={() => openDomDrawer(null)}>Add domain</Button>
           </div>
         {/snippet}
@@ -752,18 +767,23 @@
 
 <Drawer open={domDrawer} size="md" title={domEditId ? `Edit ${domZone}` : 'Add domain'} description="Servers get names under it, like survival.example.com." onclose={() => (domDrawer = false)}>
   <div class="st-stack">
-    <Reveal when={!domEditId && cfZones.length}>
-      <Select label="Cloudflare zone" value={domCfId}
-        options={[{ value: '', label: 'Find automatically' }, ...cfZones.map((z) => ({ value: z.id, label: z.name }))]}
-        onchange={(v) => {
-          domCfId = v;
-          domZone = cfZones.find((z) => z.id === v)?.name ?? '';
-          domApex = false;
-        }} />
-      <p class="u-muted">Use the zone itself or enter a subdomain below. Only the domain you save will be added.</p>
+    {#if !domEditId && netSettings?.cloudflareEnabled}
+      <Select label="Domain" value={domPick} disabled={loadingZones}
+        placeholder={loadingZones ? 'Reading from Cloudflare' : 'Choose a domain'}
+        options={[...cfZones.map((z) => ({ value: z.id, label: z.name })), { value: OTHER, label: 'Another domain' }]}
+        onchange={(v) => (domPick = v)} />
+      <Reveal when={zonesProblem}>
+        <Callout tone="danger" word="Cloudflare did not answer">{zonesProblem} <button type="button" class="u-link-btn" onclick={() => void loadZones()}>Try again</button></Callout>
+      </Reveal>
+      <Reveal when={pickedZone}>
+        <Input bind:value={domSub} label="Subdomain" optional placeholder="play" suffix={`.${pickedZone?.name ?? ''}`} mono autocomplete="off" spellcheck={false}
+          error={domProblem} hint={`Servers get names like survival.${domFull}`} />
+      </Reveal>
+    {/if}
+    <Reveal when={domEditId || !netSettings?.cloudflareEnabled || domPick === OTHER}>
+      <Input bind:value={domZone} label={!domEditId && netSettings?.cloudflareEnabled ? 'Its name' : 'Domain'} placeholder="play.example.com" mono disabled={Boolean(domEditId)} error={domProblem} />
     </Reveal>
-    <Input bind:value={domZone} label="Domain" placeholder="play.example.com" mono disabled={Boolean(domEditId)} />
-    {#if domEditId || !cfZones.length}
+    {#if domEditId}
       <Input bind:value={domCfId} label="Cloudflare zone ID" optional placeholder="Found automatically" mono />
     {/if}
     <Switch label="Default" description="New servers get their name under this domain." checked={domDefault} onchange={(v) => (domDefault = v)} />
@@ -774,7 +794,7 @@
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (domDrawer = false)}>Cancel</Button>
-    <Button variant="primary" loading={savingDom} disabled={!domZone.trim()} onclick={() => void saveDomain()}>Save domain</Button>
+    <Button variant="primary" loading={savingDom} disabled={!domFull || Boolean(domProblem) || loadingZones} onclick={() => void saveDomain()}>Save domain</Button>
   {/snippet}
 </Drawer>
 

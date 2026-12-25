@@ -76,9 +76,6 @@ impl K8sPodDriver {
     /// Publish server names (see `halcyon_core::dns`).
     #[must_use]
     pub fn with_dns(mut self, dns: DnsConfig) -> Self {
-        if dns.cloudflare.enabled || dns.unifi.enabled {
-            self.use_external_dns_crds = false;
-        }
         self.dns = dns;
         self
     }
@@ -114,6 +111,14 @@ impl K8sPodDriver {
             (DnsScope::Internal, "dns-in"),
             (DnsScope::Public, "dns-pub"),
         ] {
+            // Halcyon writes this scope itself; the other one still goes through external-dns.
+            let direct = match scope {
+                DnsScope::Internal => self.dns.unifi.enabled,
+                DnsScope::Public => self.dns.cloudflare.enabled,
+            };
+            if direct {
+                continue;
+            }
             let endpoints: Vec<serde_json::Value> = plan
                 .records
                 .iter()
@@ -1021,7 +1026,7 @@ impl WorkloadDriver for K8sPodDriver {
             build_services_with_lb(server, template, self.shared_load_balancer_ip.as_deref());
         if self.use_external_dns_crds {
             let internal_name = halcyon_core::dns::plan(server, &self.dns)
-                .filter(|p| p.problem.is_none() && self.dns.internal)
+                .filter(|p| p.problem.is_none() && self.dns.internal && !self.dns.unifi.enabled)
                 .map(|p| p.hostname);
             if let Some(hostname) = internal_name
                 && let Some(svc) = desired_services.iter_mut().find(|s| {
@@ -2681,6 +2686,43 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[test]
+    fn cloudflare_leaves_the_home_names_to_external_dns() {
+        let (mut server, _) = test_server(SchedulingMode::Preferred, None);
+        server.dns_fqdn = Some("pioneers.play.example.com".to_string());
+        server.dns_public = true;
+        server.dns_srv_service = Some("game".to_string());
+        for p in &mut server.ports {
+            p.exposure = PortExposure::LoadBalancer;
+        }
+        let mut dns = DnsConfig {
+            enabled: true,
+            zone: "play.example.com".to_string(),
+            ..DnsConfig::default()
+        };
+        dns.public.enabled = true;
+        dns.public.target = "home.example.net".to_string();
+        let scopes = |dns: &DnsConfig| -> Vec<String> {
+            K8sPodDriver::new("games".to_string())
+                .with_dns(dns.clone())
+                .dns_endpoints(&server)
+                .iter()
+                .filter_map(|o| {
+                    o.metadata
+                        .annotations
+                        .as_ref()?
+                        .get(DNS_SCOPE_ANNOTATION)
+                        .cloned()
+                })
+                .collect()
+        };
+        assert_eq!(scopes(&dns), ["internal", "public"]);
+        dns.cloudflare.enabled = true;
+        assert_eq!(scopes(&dns), ["internal"]);
+        dns.unifi.enabled = true;
+        assert_eq!(scopes(&dns), Vec::<String>::new());
+    }
 
     fn test_server(mode: SchedulingMode, node: Option<&str>) -> (Server, GameTemplate) {
         let tpl = GameTemplate::from_yaml(include_str!(
