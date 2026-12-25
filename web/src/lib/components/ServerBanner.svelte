@@ -29,7 +29,7 @@
     }
     return server.bannerRevision ? `/api/v1/servers/${server.id}/banner?v=${server.bannerRevision}` : null;
   });
-  const FIELD: Record<Scene, AsciiStyleId> = { blocks: 'hill', fjord: 'wind', industry: 'contours', desert: 'sand', night: 'constellation' };
+  const FIELD: Record<Scene, AsciiStyleId> = { blocks: 'life', fjord: 'wind', industry: 'contours', desert: 'grain', night: 'constellation' };
 </script>
 
 <div class="sb-field" aria-hidden="true"><AsciiLayer variant={FIELD[game.scene]} strength={0.18} speed={0.5} /></div>
