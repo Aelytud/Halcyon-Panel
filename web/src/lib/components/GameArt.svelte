@@ -27,6 +27,13 @@
   let artFailed = $state(false);
   let steamFailed = $state(false);
 
+  /** Minecraft has six pictures, one per server, each in one size only: they carry no logo. */
+  const artSrc = $derived(
+    art === 'minecraft'
+      ? `/images/games/minecraft-${1 + Math.floor(seeded('hero:' + seed)() * 6)}-hero.jpg`
+      : `/images/games/${art}${large ? '-hero' : ''}.jpg`
+  );
+
   const W = 1600;
   const H = 900;
 
@@ -66,7 +73,7 @@
 <img
   class="ga"
   class:is-dim={dim}
-  src={`/images/games/${art === 'minecraft' ? 'minecraft-' + (1 + Math.floor(seeded('hero:' + seed)() * 6)) : art}${large ? '-hero' : ''}.jpg`}
+  src={artSrc}
   alt={label ?? ''}
   loading={large ? 'eager' : 'lazy'}
   decoding="async"

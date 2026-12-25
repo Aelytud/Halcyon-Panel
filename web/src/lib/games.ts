@@ -1,6 +1,6 @@
 // What players call a template, and which picture suits it. GameArt shows the game's own
 // banner from Steam's CDN when the game is on Steam (loaded from Steam, not shipped with
-// Halcyon), and otherwise a stock landscape photo for the scene, varied per server.
+// Halcyon), and otherwise draws one in the colours of the scene.
 
 export type Scene = 'blocks' | 'fjord' | 'industry' | 'desert' | 'night';
 
