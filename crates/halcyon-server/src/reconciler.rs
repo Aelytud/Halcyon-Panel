@@ -180,6 +180,23 @@ fn match_runtime_port<'a>(
 }
 
 /// Spawns a background task every 30s to evaluate enabled cron schedules and execute them.
+/// Keeps groups and names in step with what is set: new domains get their group, and records that
+/// failed, or whose load balancer address came later, are written again.
+pub fn spawn_dns_reconciler(state: AppState, shutdown: CancellationToken) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(600));
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                _ = interval.tick() => {
+                    crate::authentik::ensure_domain_groups(&state).await;
+                    crate::routes::servers::sync_all_dns(&state, None).await;
+                }
+            }
+        }
+    });
+}
+
 pub fn spawn_schedule_runner(state: AppState, shutdown: CancellationToken) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));

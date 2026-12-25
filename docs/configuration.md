@@ -63,7 +63,26 @@ dns:
     target: home.example.net  # your public IP or a DynDNS name pointing at it
 ```
 
-Run two external-dns instances in the game namespace, one per scope:
+#### Managed domains
+
+Under **Settings → Domains & load balancers**, choose **Read from Cloudflare** to list active zones.
+Select a zone and optionally narrow it to a subdomain such as `play.example.com`. Saving grants
+no general access by default. Use **Access** to add people or groups. Enable apex access separately
+to let a server use the domain itself. A nested managed domain has its own access rules.
+
+For direct publication enable `dns.cloudflare.enabled`, set `dns.public.target` and supply
+`HALCYON_DNS__CLOUDFLARE__API_TOKEN` through a Secret with zone read and DNS edit permissions
+for the selected zones. Halcyon marks records it creates with the comment `Managed by Halcyon`.
+Check the Network tab for sync errors. Games without SRV support still require a port.
+
+To provision groups, set `authentik.enabled` and `authentik.url` and supply
+`HALCYON_AUTHENTIK__TOKEN` through a Secret with permission to read and create groups.
+The default group name is `grp-halcyon-domain-<zone>`. Manage membership in authentik.
+Existing groups are reused and remain in authentik after a domain is removed.
+
+#### External DNS
+
+When using external-dns, run two instances in the game namespace, one per scope:
 
 | Scope | Records | external-dns flags |
 | --- | --- | --- |

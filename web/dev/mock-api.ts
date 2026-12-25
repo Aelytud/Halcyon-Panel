@@ -231,6 +231,7 @@ const SERVER_PERMS = ['server.view', 'server.create', 'server.delete', 'server.p
 const MEMBER_PERMS = ['server.view', 'server.console.read', 'server.files.read'];
 
 const banners = new Map<string, { image: string; revision: string }>();
+const icons = new Map<string, { image: string; revision: string }>();
 const isSrv = (s: MockServer) => s.templateSlug.includes('minecraft');
 const ZONE = 'play.andefy.test';
 function toDto(s: MockServer, member = false) {
@@ -293,6 +294,7 @@ function toDto(s: MockServer, member = false) {
     createdAt: iso(12 * DAY),
     updatedAt: iso(HOUR),
     bannerRevision: banners.get(s.id)?.revision ?? null,
+    iconRevision: icons.get(s.id)?.revision ?? null,
     myPermissions: member ? MEMBER_PERMS : SERVER_PERMS,
     canManageAccess: !member
   };
@@ -406,7 +408,7 @@ const crud = (path: string, list: () => any[], set: (l: any[]) => void, fresh: (
 };
 crud('domains', () => domains, (l) => (domains = l), () => ({ canUseApex: true }));
 crud('load-balancers', () => balancers, (l) => (balancers = l), () => ({ allocatedPorts: 0 }));
-r.post('/api/v1/admin/domains/sync-cloudflare', () => domains);
+r.get('/api/v1/admin/cloudflare/zones', () => [{ id: 'example', name: 'example.com' }]);
 
 // Nodes with what runs on them: game servers by their limits, plus some system pods.
 const GiB = 1024 ** 3;
@@ -521,6 +523,14 @@ r.put('/api/v1/servers/:id/banner', ({ params, body }) => {
   return revision;
 });
 r.get('/api/v1/servers/:id/banner', ({ params }) => Buffer.from(banners.get(params.id!)?.image ?? '', 'base64'));
+r.put('/api/v1/servers/:id/icon', ({ params, body }) => {
+  const id = find(params.id!).id;
+  if (!body.image) { icons.delete(id); return null; }
+  const revision = String(Date.now());
+  icons.set(id, { image: body.image, revision });
+  return revision;
+});
+r.get('/api/v1/servers/:id/icon', ({ params }) => Buffer.from(icons.get(params.id!)?.image ?? '', 'base64'));
 r.get('/api/v1/servers/:id/stats', ({ params }) => {
   const s = find(params.id!);
   if (s.status !== 'running') return { available: false, message: 'Server is not running', restartCount: 0 };

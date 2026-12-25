@@ -113,8 +113,8 @@ pub fn openapi_document(public_url: Option<&str>) -> Value {
                 "get": { "tags": ["Admin"], "operationId": "listAdminDomains", "summary": "List connected DNS domains", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Domains" } } },
                 "post": { "tags": ["Admin"], "operationId": "createAdminDomain", "summary": "Add a connected DNS domain", "x-required-permissions": ["admin.cluster"], "responses": { "201": { "description": "Created domain" } } }
             },
-            "/api/v1/admin/domains/sync-cloudflare": {
-                "post": { "tags": ["Admin"], "operationId": "syncCloudflareDomains", "summary": "Discover active Cloudflare zones into Halcyon", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Updated domain list" } } }
+            "/api/v1/admin/cloudflare/zones": {
+                "get": { "tags": ["Admin"], "operationId": "listCloudflareZones", "summary": "List the domains in the connected Cloudflare account", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Zones (id, name)" }, "503": { "description": "Cloudflare is not connected or did not answer" } } }
             },
             "/api/v1/admin/domains/{id}": {
                 "patch": { "tags": ["Admin"], "operationId": "updateAdminDomain", "summary": "Update domain settings and default flags", "x-required-permissions": ["admin.cluster"], "responses": { "200": { "description": "Updated domain" } } },
@@ -191,6 +191,14 @@ pub fn openapi_document(public_url: Option<&str>) -> Value {
                 "get": { "tags": ["Servers"], "operationId": "getServer", "summary": "Get server details and live status", "x-required-permissions": ["server.view"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Server response" } } },
                 "patch": { "tags": ["Servers"], "operationId": "updateServer", "summary": "Update server configuration, env, resources, or ownership", "x-required-permissions": ["server.config.edit"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated server" } } },
                 "delete": { "tags": ["Servers"], "operationId": "deleteServer", "summary": "Delete server and its Kubernetes workload/PVC", "x-required-permissions": ["server.delete"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Deleted" } } }
+            },
+            "/api/v1/servers/{id}/banner": {
+                "get": { "tags": ["Servers"], "operationId": "getServerBanner", "summary": "Read the server's own banner (WebP)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Image" }, "404": { "description": "The server has no own banner" } } },
+                "put": { "tags": ["Servers"], "operationId": "putServerBanner", "summary": "Set the server's own banner: base64 WebP up to 640 KiB, empty to go back to the game's", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "New revision, null without one" } } }
+            },
+            "/api/v1/servers/{id}/icon": {
+                "get": { "tags": ["Servers"], "operationId": "getServerIcon", "summary": "Read the server's own icon (WebP)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Image" }, "404": { "description": "The server has no own icon" } } },
+                "put": { "tags": ["Servers"], "operationId": "putServerIcon", "summary": "Set the server's own icon: base64 WebP up to 256 KiB, empty to go back to the game's", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "New revision, null without one" } } }
             },
             "/api/v1/servers/{id}/power": {
                 "post": {

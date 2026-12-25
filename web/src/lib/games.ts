@@ -9,6 +9,7 @@ interface Game {
   scene: Scene;
   /** Steam app id: without a shipped banner, the official one loads from Steam's CDN. */
   steam?: number;
+  icon?: string;
   /** Name of the game's own banner in static/images/games (`{art}.jpg`, `{art}-hero.jpg`). */
   art?: string;
 }
@@ -31,19 +32,19 @@ const GAMES: Record<string, Game> = {
   rust: { name: 'Rust', scene: 'desert', art: 'rust' },
   arma3: { name: 'Arma 3', scene: 'desert', art: 'arma3' },
   terraria: { name: 'Terraria', scene: 'night', art: 'terraria' },
-  '7dtd': { name: '7 Days to Die', scene: 'night', steam: 251570 },
-  sdtd: { name: '7 Days to Die', scene: 'night', steam: 251570 },
-  palworld: { name: 'Palworld', scene: 'fjord', steam: 1623730 },
-  projectzomboid: { name: 'Project Zomboid', scene: 'night', steam: 108600 },
-  zomboid: { name: 'Project Zomboid', scene: 'night', steam: 108600 },
-  garrysmod: { name: "Garry's Mod", scene: 'industry', steam: 4000 },
-  gmod: { name: "Garry's Mod", scene: 'industry', steam: 4000 },
-  vrising: { name: 'V Rising', scene: 'night', steam: 1604030 },
-  corekeeper: { name: 'Core Keeper', scene: 'night', steam: 1621690 },
-  ark: { name: 'ARK: Survival Evolved', scene: 'fjord', steam: 346110 },
-  conanexiles: { name: 'Conan Exiles', scene: 'desert', steam: 440900 },
-  dontstarve: { name: "Don't Starve Together", scene: 'night', steam: 322330 },
-  soulmask: { name: 'Soulmask', scene: 'fjord', steam: 2646460 }
+  '7dtd': { name: '7 Days to Die', scene: 'night', steam: 251570, icon: '7dtd' },
+  sdtd: { name: '7 Days to Die', scene: 'night', steam: 251570, icon: '7dtd' },
+  palworld: { name: 'Palworld', scene: 'fjord', steam: 1623730, icon: 'palworld' },
+  projectzomboid: { name: 'Project Zomboid', scene: 'night', steam: 108600, icon: 'projectzomboid' },
+  zomboid: { name: 'Project Zomboid', scene: 'night', steam: 108600, icon: 'projectzomboid' },
+  garrysmod: { name: "Garry's Mod", scene: 'industry', steam: 4000, icon: 'gmod' },
+  gmod: { name: "Garry's Mod", scene: 'industry', steam: 4000, icon: 'gmod' },
+  vrising: { name: 'V Rising', scene: 'night', steam: 1604030, icon: 'vrising' },
+  corekeeper: { name: 'Core Keeper', scene: 'night', steam: 1621690, icon: 'corekeeper' },
+  ark: { name: 'ARK: Survival Evolved', scene: 'fjord', steam: 346110, icon: 'ark' },
+  conanexiles: { name: 'Conan Exiles', scene: 'desert', steam: 440900, icon: 'conanexiles' },
+  dontstarve: { name: "Don't Starve Together", scene: 'night', steam: 322330, icon: 'dontstarve' },
+  soulmask: { name: 'Soulmask', scene: 'fjord', steam: 2646460, icon: 'soulmask' }
 };
 
 export function gameOf(templateSlug: string): Game {

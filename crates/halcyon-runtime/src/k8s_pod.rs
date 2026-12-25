@@ -2709,6 +2709,7 @@ mod tests {
             status: ServerStatus::Running,
             status_message: None,
             banner_revision: None,
+            icon_revision: None,
             image: None,
             active_node: None,
             ports: vec![

@@ -61,6 +61,16 @@
         }
       }
     },
+    "authentik": {
+      "description": "Groups Halcyon creates in authentik by itself, one per domain.",
+      "$ref": "#/$defs/AuthentikConfig",
+      "default": {
+        "domain_group_prefix": "grp-halcyon-domain-",
+        "enabled": false,
+        "token": null,
+        "url": ""
+      }
+    },
     "database": {
       "$ref": "#/$defs/DatabaseConfig",
       "default": {
@@ -245,6 +255,36 @@
             "secure": true,
             "ttl_secs": 28800
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "AuthentikConfig": {
+      "description": "Access to the authentik API. Halcyon only looks for groups and creates them; the token needs\n`authentik_core.view_group` and `authentik_core.add_group`.",
+      "type": "object",
+      "properties": {
+        "domain_group_prefix": {
+          "description": "Group name in front of the domain.",
+          "type": "string",
+          "default": "grp-halcyon-domain-"
+        },
+        "enabled": {
+          "description": "Create a group for every domain and let its members use the domain.",
+          "type": "boolean",
+          "default": false
+        },
+        "token": {
+          "description": "API token. Prefer env `HALCYON_AUTHENTIK__TOKEN`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "url": {
+          "description": "Address of authentik, e.g. `https://auth.example.com`.",
+          "type": "string",
+          "default": ""
         }
       },
       "additionalProperties": false

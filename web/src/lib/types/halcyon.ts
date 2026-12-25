@@ -62,6 +62,7 @@ export interface DnsDomainPermission {
 }
 
 export interface DnsDomain {
+  directoryGroup?: string | null;
   id: string;
   zone: string;
   cloudflareZoneId?: string | null;
@@ -120,6 +121,7 @@ export interface ResourceLimits {
 
 export interface Server {
   bannerRevision?: string | null;
+  iconRevision?: string | null;
   id: string;
   name: string;
   slug: string;
@@ -158,6 +160,8 @@ export interface Server {
   dns?: ServerDns | null;
   createdAt: string;
   updatedAt: string;
+  publicTarget?: string | null;
+  dnsWarning?: string | null;
   clusterWarning?: string | null;
   myPermissions?: string[];
   canManageAccess?: boolean;
@@ -428,14 +432,20 @@ export function statusTone(status: string): Tone | undefined {
   }
 }
 
+export function gamePort(srv: Server): ServerPort | undefined {
+  const ports = srv.ports.filter((p) => p.exposure !== "internal");
+  return ports.find((p) => p.name === srv.dnsSrvPort)
+    ?? ports.find((p) => p.exposure === "loadbalancer") ?? ports[0];
+}
+
 export function primaryAddress(srv: Server): string | null {
-  if (srv.dns?.address && !srv.dns.problem) return srv.dns.address;
-  if (srv.dnsFqdn) {
-    const pub = srv.ports.find((p) => p.exposure !== "internal");
-    const extPort = pub?.allocatedPort ?? pub?.externalPort ?? pub?.port;
-    return !srv.dnsSrvService && extPort ? `${srv.dnsFqdn}:${extPort}` : srv.dnsFqdn;
+  const pub = gamePort(srv);
+  const port = pub?.allocatedPort ?? pub?.externalPort ?? pub?.port;
+  if (!srv.dnsWarning && !srv.dns?.problem) {
+    if (srv.dns?.address) return srv.dns.address;
+    if (srv.dnsFqdn) return !srv.dnsSrvService && port ? `${srv.dnsFqdn}:${port}` : srv.dnsFqdn;
   }
-  return null;
+  return srv.publicTarget && port ? `${srv.publicTarget}:${port}` : null;
 }
 
 export function formatMi(mi: number): string {

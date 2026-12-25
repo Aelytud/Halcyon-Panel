@@ -7,6 +7,7 @@
 
 pub mod actor;
 pub mod audit;
+pub mod authentik;
 pub mod directory;
 pub mod dns_sync;
 pub mod domains;

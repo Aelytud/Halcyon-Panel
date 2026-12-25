@@ -28,6 +28,8 @@ pub struct Config {
     pub dns: crate::dns::DnsConfig,
     /// Multi-Load-Balancer endpoints, fixed external port pool, and internal IP privacy.
     pub networking: NetworkingConfig,
+    /// Groups Halcyon creates in authentik by itself, one per domain.
+    pub authentik: AuthentikConfig,
 }
 
 impl Default for Config {
@@ -46,6 +48,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             dns: crate::dns::DnsConfig::default(),
             networking: NetworkingConfig::default(),
+            authentik: AuthentikConfig::default(),
         }
     }
 }
@@ -163,6 +166,32 @@ impl Default for NetworkingConfig {
     }
 }
 
+/// Access to the authentik API. Halcyon only looks for groups and creates them; the token needs
+/// `authentik_core.view_group` and `authentik_core.add_group`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthentikConfig {
+    /// Create a group for every domain and let its members use the domain.
+    pub enabled: bool,
+    /// Address of authentik, e.g. `https://auth.example.com`.
+    pub url: String,
+    /// API token. Prefer env `HALCYON_AUTHENTIK__TOKEN`.
+    pub token: Option<String>,
+    /// Group name in front of the domain.
+    pub domain_group_prefix: String,
+}
+
+impl Default for AuthentikConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            token: None,
+            domain_group_prefix: "grp-halcyon-domain-".to_string(),
+        }
+    }
+}
+
 impl kronos_config::AppConfig for Config {
     const APP: &'static str = "halcyon";
 
@@ -245,6 +274,24 @@ impl kronos_config::AppConfig for Config {
                     lb.port_range_start >= 1024 && lb.port_range_start <= lb.port_range_end,
                     &format!("load_balancers[{idx}].port_range"),
                     "port_range_start must be >= 1024 and <= port_range_end",
+                );
+            }
+        });
+        v.section("authentik", |v| {
+            if self.authentik.enabled {
+                let url = self.authentik.url.trim();
+                v.check(
+                    url.starts_with("https://") || url.starts_with("http://"),
+                    "url",
+                    "must start with http:// or https://",
+                );
+                v.check(
+                    self.authentik
+                        .token
+                        .as_deref()
+                        .is_some_and(|t| !t.trim().is_empty()),
+                    "token",
+                    "is required (env HALCYON_AUTHENTIK__TOKEN)",
                 );
             }
         });

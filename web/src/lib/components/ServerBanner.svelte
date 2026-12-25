@@ -1,13 +1,14 @@
 <script lang="ts">
+  import ServerIcon from '$lib/components/ServerIcon.svelte';
   /*
    * The top of a server's page: the picture of its game (or its own banner), the game's cover as
    * its icon, the name, and the state as large as the facts around it. Behind the whole page runs
    * a faint ASCII field that suits the game.
    */
   import type { Snippet } from 'svelte';
-  import { AsciiLayer, CopyValue, Icon, type AsciiStyleId } from '@aelytud/kronos-ui';
+  import { AsciiLayer, CopyValue, type AsciiStyleId } from '@aelytud/kronos-ui';
   import GameArt from './GameArt.svelte';
-  import { gameOf, steamArt, type Scene } from '$lib/games.js';
+  import { gameOf, type Scene } from '$lib/games.js';
   import { STATUS_WORD, formatUptime, isTransitioning, type Server } from '$lib/types/halcyon.js';
 
   interface Props {
@@ -28,9 +29,6 @@
     }
     return server.bannerRevision ? `/api/v1/servers/${server.id}/banner?v=${server.bannerRevision}` : null;
   });
-  const cover = $derived(game.art ? `/images/games/${game.art}.jpg` : game.steam ? steamArt(game.steam, false) : null);
-  let coverFailed = $state(false);
-
   const FIELD: Record<Scene, AsciiStyleId> = { blocks: 'hill', fjord: 'wind', industry: 'contours', desert: 'sand', night: 'constellation' };
 </script>
 
@@ -41,9 +39,7 @@
     {#if banner}<img src={banner} alt="" />{:else}<GameArt name={game.name} scene={game.scene} art={game.art} steam={game.steam} seed={server.id} dim={server.status === 'stopped'} large />{/if}
   </div>
   <div class="sb-main">
-    <span class="sb-cover" class:is-plain={!cover || coverFailed} title={game.name}>
-      {#if cover && !coverFailed}<img src={cover} alt={game.name} referrerpolicy="no-referrer" onerror={() => (coverFailed = true)} />{:else}<Icon name="server" size={28} />{/if}
-    </span>
+    <span class="sb-cover" title={game.name}><ServerIcon {server} /></span>
     <div class="sb-text">
       <h1>{server.name}</h1>
       <p>
@@ -63,14 +59,11 @@
 <style>
   .sb-field { position: absolute; inset: 0; z-index: -1; color: var(--ink); pointer-events: none; }
   .sb { position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--space-5); min-height: 232px; margin: 0 var(--s-gutter); padding: var(--space-6); border-radius: 18px; overflow: hidden; color: white; }
-  .sb::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line-strong); pointer-events: none; }
   .sb-art { position: absolute; inset: 0; z-index: -1; background: black; }
   .sb-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
   .sb-art::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, rgb(0 0 0 / 0.6), transparent 60%), linear-gradient(0deg, rgb(0 0 0 / 0.82), rgb(0 0 0 / 0.36) 62%, rgb(0 0 0 / 0.2)); }
   .sb-main { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
-  .sb-cover { flex: none; display: grid; place-items: center; width: 138px; height: 64px; border-radius: 10px; overflow: hidden; background: rgb(10 12 16 / 0.7); }
-  .sb-cover.is-plain { width: 64px; }
-  .sb-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .sb-cover { flex: none; display: grid; place-items: center; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; background: rgb(10 12 16 / 0.7); }
   .sb-text { min-width: 0; }
   .sb h1 { margin: 0; font-size: 32px; line-height: 38px; font-weight: 650; letter-spacing: -0.025em; overflow-wrap: anywhere; }
   .sb p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); margin: 2px 0 0; font-size: 16px; line-height: 24px; color: rgb(255 255 255 / 0.86); }
@@ -86,5 +79,5 @@
   .sb-acts :global(.u-btn:not(.u-btn-primary):not(.u-btn-danger)) { background: rgb(10 12 16 / 0.72); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28); }
   .sb-acts :global(.u-btn:not(.u-btn-primary):not(.u-btn-danger):hover:not(:disabled)) { background: rgb(10 12 16 / 0.92); }
   .sb-acts :global(.u-btn-danger) { background: rgb(10 12 16 / 0.72); color: color-mix(in srgb, var(--danger) 45%, white); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 60%, white); }
-  @media (max-width: 640px) { .sb { padding: var(--space-4); } .sb-cover:not(.is-plain) { display: none; } .sb-cover.is-plain { width: 40px; height: 40px; border-radius: 8px; } .sb h1 { font-size: 24px; line-height: 30px; } }
+  @media (max-width: 640px) { .sb { padding: var(--space-4); } .sb-cover { width: 40px; height: 40px; border-radius: 8px; } .sb h1 { font-size: 24px; line-height: 30px; } }
 </style>

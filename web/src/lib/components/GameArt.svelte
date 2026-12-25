@@ -66,7 +66,7 @@
 <img
   class="ga"
   class:is-dim={dim}
-  src={`/images/games/${art}${large ? '-hero' : ''}.jpg`}
+  src={`/images/games/${art === 'minecraft' ? 'minecraft-' + (1 + Math.floor(seeded('hero:' + seed)() * 6)) : art}${large ? '-hero' : ''}.jpg`}
   alt={label ?? ''}
   loading={large ? 'eager' : 'lazy'}
   decoding="async"

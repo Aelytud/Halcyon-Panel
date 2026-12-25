@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { gamePort } from '$lib/types/halcyon.js';
+  import ServerIcon from '$lib/components/ServerIcon.svelte';
   import { untrack } from 'svelte';
   import { pollVisible } from '$lib/poll.js';
   import { goto } from '$app/navigation';
@@ -128,10 +130,12 @@
 
   const serverId = $derived(String(page.params.id ?? ''));
   let server = $state<Server | null>(null);
+  let showInternal = $state(false);
+  let iconPicker = $state<HTMLInputElement>();
   let bannerPicker = $state<HTMLInputElement>();
   let savingBanner = $state(false);
 
-  async function saveBanner(file: File | null) {
+  async function savePicture(file: File | null, kind: 'banner' | 'icon' = 'banner') {
     if (!canEditConfig || savingBanner) return;
     const id = serverId;
     savingBanner = true;
@@ -142,25 +146,29 @@
           throw new Error('Choose a PNG, JPEG or WebP file under 12 MB.');
         const bitmap = await createImageBitmap(file);
         const canvas = document.createElement('canvas');
-        const scale = Math.min(1, 1920 / bitmap.width, 1080 / bitmap.height);
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const side = Math.min(bitmap.width, bitmap.height);
+        const width = kind === 'icon' ? side : bitmap.width;
+        const height = kind === 'icon' ? side : bitmap.height;
+        const scale = kind === 'icon' ? Math.min(1, 384 / side) : Math.min(1, 1920 / width, 1080 / height);
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        canvas.getContext('2d')!.drawImage(bitmap, (bitmap.width - width) / 2, (bitmap.height - height) / 2, width, height, 0, 0, canvas.width, canvas.height);
         bitmap.close();
+        const limit = kind === 'icon' ? 349528 : 873812;
         for (const quality of [0.88, 0.75, 0.55, 0.36]) {
           const data = canvas.toDataURL('image/webp', quality);
           if (!data.startsWith('data:image/webp;base64,')) throw new Error('WebP export is unavailable in this browser.');
           image = data.split(',')[1]!;
-          if (image.length <= 873812) break;
+          if (image.length <= limit) break;
         }
-        if (image.length > 873812) throw new Error('Please choose a smaller image.');
+        if (image.length > limit) throw new Error('Please choose a smaller image.');
       }
-      const revision = await api.put<string | null>('/servers/' + id + '/banner', { image });
-      if (server?.id === id) server.bannerRevision = revision;
-      try { localStorage.removeItem('halcyon:banner:' + id); } catch { /* Storage disabled */ }
-      pushToast({ title: file ? 'Server banner saved' : 'Default banner restored', tone: 'success' });
+      const revision = await api.put<string | null>('/servers/' + id + '/' + kind, { image });
+      if (server?.id === id) server[kind === 'icon' ? 'iconRevision' : 'bannerRevision'] = revision;
+      try { if (kind === 'banner') localStorage.removeItem('halcyon:banner:' + id); } catch { /* Storage disabled */ }
+      pushToast({ title: file ? `Server ${kind} saved` : `Default ${kind} restored`, tone: 'success' });
     } catch (err) {
-      pushToast({ title: 'Could not update banner', description: errorMessage(err), tone: 'danger' });
+      pushToast({ title: `Could not update ${kind}`, description: errorMessage(err), tone: 'danger' });
     } finally { savingBanner = false; }
   }
   let template = $state<TemplateRecord | null>(null);
@@ -1323,7 +1331,7 @@
     ...(canSchedules || !server ? [{ value: 'schedules', label: 'Schedules', count: schedules.length || undefined }] : []),
     { value: 'mods', label: 'Mods', count: mods.length || undefined },
     { value: 'startup', label: 'Startup' },
-    { value: 'network', label: 'Network', count: server?.ports.length },
+    { value: 'network', label: 'Network', count: server?.ports.filter((p) => p.exposure !== 'internal').length },
     { value: 'users', label: 'Users', count: grants.length || undefined },
     { value: 'activity', label: 'Activity' },
     { value: 'settings', label: 'Settings' }
@@ -1476,10 +1484,13 @@
 
 {#snippet endpointCell(p: ServerPort)}
   {@const extPort = p.allocatedPort ?? p.externalPort ?? p.port}
+  {@const host = (!server?.dnsWarning && !server?.dns?.problem && (server?.dns?.hostname || server?.dnsFqdn)) || server?.publicTarget || serverLb?.publicTarget}
   {#if p.exposure === 'internal'}
     <span class="u-muted">Not from outside</span>
-  {:else if server?.dns?.hostname}
-    <CopyValue value={`${server.dns.hostname}:${extPort}`} />
+  {:else if address && server && gamePort(server)?.id === p.id}
+    <CopyValue value={address} />
+  {:else if host}
+    <CopyValue value={`${host}:${extPort}`} />
   {:else}
     <span class="u-mono">{extPort}</span>
   {/if}
@@ -1788,7 +1799,10 @@
         <p class="u-muted">Ports of this server. They stay the same when it restarts{serverLb?.publicTarget ? `, and lead to ${serverLb.publicTarget}` : ''}.</p>
         {#if canEditConfig}<Button size="sm" variant="primary" icon="plus" onclick={openPort}>Add port</Button>{/if}
       </div>
-      <Table columns={portColumns} rows={server.ports} rowKey={(p) => p.id}>
+      {#if server.ports.some((p) => p.exposure === 'internal')}
+        <Switch label="Show internal ports" checked={showInternal} onchange={(v) => (showInternal = v)} />
+      {/if}
+      <Table columns={portColumns} rows={server.ports.filter((p) => showInternal || p.exposure !== 'internal')} rowKey={(p) => p.id}>
         {#snippet rowActions(p)}
           {#if canEditConfig}<Button size="sm" variant="ghost" onclick={() => (deletePort = p)}>Remove</Button>{/if}
         {/snippet}
@@ -1831,6 +1845,18 @@
         <Card title="Name and picture" description="The picture shows on Home and on this page for everyone who can see the server.">
           <div class="sd-card-body">
             <Input bind:value={rename} label="Name" disabled={!canEditConfig} />
+            {#if canEditConfig}
+              <div class="sd-inline">
+                <span class="sd-icon"><ServerIcon {server} /></span>
+                <input hidden type="file" bind:this={iconPicker} accept="image/jpeg,image/png,image/webp" onchange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = '';
+                  if (file) void savePicture(file, 'icon');
+                }} />
+                <Button icon="upload" disabled={savingBanner} onclick={() => iconPicker?.click()}>Change icon</Button>
+                {#if server.iconRevision}<Button variant="ghost" disabled={savingBanner} onclick={() => void savePicture(null, 'icon')}>Reset icon</Button>{/if}
+              </div>
+            {/if}
             {#if server.bannerRevision || canEditConfig}
             <div class="sd-picture">
               {#if server.bannerRevision}
@@ -1840,11 +1866,11 @@
                 <input hidden type="file" bind:this={bannerPicker} accept="image/jpeg,image/png,image/webp" onchange={(e) => {
                   const file = e.currentTarget.files?.[0];
                   e.currentTarget.value = '';
-                  if (file) void saveBanner(file);
+                  if (file) void savePicture(file);
                 }} />
                 <div class="sd-inline">
-                  <Button icon="upload" loading={savingBanner} onclick={() => bannerPicker?.click()}>{server.bannerRevision ? 'Change picture' : 'Use my own picture'}</Button>
-                  {#if server.bannerRevision}<Button variant="ghost" disabled={savingBanner} onclick={() => void saveBanner(null)}>Back to the game's picture</Button>{/if}
+                  <Button icon="upload" loading={savingBanner} onclick={() => bannerPicker?.click()}>Change banner</Button>
+                  {#if server.bannerRevision}<Button variant="ghost" disabled={savingBanner} onclick={() => void savePicture(null)}>Back to the game's picture</Button>{/if}
                   <span class="u-muted sd-hint">PNG, JPEG or WebP up to 12 MB</span>
                 </div>
               {/if}
@@ -2128,6 +2154,7 @@
   .sd-crumbs :global(nav), .sd-tabs, .sd-users-head p, .sd-drop { background: var(--bg-000); box-shadow: 0 0 0 6px var(--bg-000); }
   /* The ASCII field of the banner lies behind the whole page. */
   :global(.sd-page) { position: relative; isolation: isolate; }
+  .sd-icon { display: block; width: 48px; height: 48px; overflow: hidden; border-radius: var(--radius-sm); }
   .sd-banner { display: block; width: 100%; height: clamp(120px, 14vw, 200px); object-fit: cover; border-radius: var(--radius-sm); }
   .sd-picture { display: flex; flex-direction: column; gap: var(--space-3); }
   .sd-card-body { margin-top: var(--space-3); }

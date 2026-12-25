@@ -6,6 +6,7 @@ use halcyon_core::Config;
 use halcyon_runtime::DriverRegistry;
 use sqlx::PgPool;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 use crate::actor::ActorCache;
 use crate::dns_sync::DnsSyncService;
@@ -19,6 +20,8 @@ pub struct AppState {
     pub actors: ActorCache,
     pub rbac: kronos_rbac::RbacService,
     pub dns_sync: DnsSyncService,
+    /// Why the name of a server is not (fully) published, from the last sync.
+    pub dns_problems: Arc<dashmap::DashMap<Uuid, String>>,
     rate_limits: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
 }
 
@@ -43,6 +46,7 @@ impl AppState {
             actors: ActorCache::default(),
             rbac,
             dns_sync,
+            dns_problems: Arc::default(),
             rate_limits: Arc::new(Mutex::new(HashMap::new())),
         }
     }

@@ -5,6 +5,13 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+/// Comment on every Cloudflare record Halcyon writes. Records without it belong to someone else
+/// and are neither changed nor deleted.
+const CF_MARK: &str = "Managed by Halcyon";
+const CF_API: &str = "https://api.cloudflare.com/client/v4";
+const CF_PAGE: usize = 50;
+const UNIFI_PAGE: usize = 200;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudflareZone {
@@ -13,6 +20,7 @@ pub struct CloudflareZone {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
 struct CfListResponse<T> {
     success: bool,
     #[serde(default)]
@@ -25,12 +33,33 @@ struct CfListResponse<T> {
 struct CfRecord {
     id: String,
     name: String,
+    #[serde(rename = "type")]
+    kind: String,
     content: Option<String>,
     ttl: Option<u32>,
     data: Option<serde_json::Value>,
+    comment: Option<String>,
+}
+
+impl CfRecord {
+    fn is_ours(&self) -> bool {
+        self.comment.as_deref() == Some(CF_MARK)
+    }
+
+    /// An existing SRV record already says `port` at `target`.
+    fn srv_matches(&self, port: u16, target: &str) -> bool {
+        let Some(data) = self.data.as_ref() else {
+            return false;
+        };
+        data["port"].as_u64() == Some(u64::from(port))
+            && data["target"]
+                .as_str()
+                .is_some_and(|t| t.trim_end_matches('.').eq_ignore_ascii_case(target))
+    }
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
 struct UnifiListResponse<T> {
     #[serde(default)]
     data: Vec<T>,
@@ -55,6 +84,56 @@ struct UnifiDnsPolicy {
     target: Option<String>,
     port: Option<i32>,
     ttl_seconds: Option<u32>,
+}
+
+impl UnifiDnsPolicy {
+    /// The address of an A or AAAA record.
+    fn address(&self) -> Option<&str> {
+        match self.kind.as_str() {
+            "A_RECORD" => self.ipv4_address.as_deref(),
+            "AAAA_RECORD" => self.ipv6_address.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// What came of a sync: `problems` are sentences for the person who set the name.
+#[derive(Debug, Default)]
+pub struct DnsSyncOutcome {
+    pub problems: Vec<String>,
+    /// The home records are as planned, so the planned address is now Halcyon's own.
+    pub home_written: bool,
+}
+
+/// Reads a Cloudflare answer; its error texts go to the caller.
+async fn cf_result<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+) -> Result<Vec<T>, String> {
+    let status = resp.status();
+    let body: CfListResponse<T> = resp
+        .json()
+        .await
+        .map_err(|e| format!("invalid Cloudflare response ({status}): {e}"))?;
+    if body.success {
+        Ok(body.result)
+    } else {
+        Err(format!(
+            "Cloudflare refused ({status}): {}",
+            cf_errors(&body.errors)
+        ))
+    }
+}
+
+fn cf_errors(errors: &[serde_json::Value]) -> String {
+    let texts: Vec<&str> = errors
+        .iter()
+        .filter_map(|e| e["message"].as_str())
+        .collect();
+    if texts.is_empty() {
+        "no reason given".to_string()
+    } else {
+        texts.join("; ")
+    }
 }
 
 /// Synchronizes server DNS records directly with Cloudflare (public) and `UniFi` (internal).
@@ -130,22 +209,25 @@ impl DnsSyncService {
         if !self.cfg.cloudflare.enabled {
             return Err("Cloudflare DNS integration is disabled".to_string());
         }
-        let resp = self
-            .http
-            .get("https://api.cloudflare.com/client/v4/zones?status=active&per_page=50")
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| format!("Cloudflare request failed: {e}"))?;
-        let status = resp.status();
-        let body: CfListResponse<CloudflareZone> = resp
-            .json()
-            .await
-            .map_err(|e| format!("invalid Cloudflare response ({status}): {e}"))?;
-        if !body.success {
-            return Err(format!("Cloudflare API returned errors: {:?}", body.errors));
+        let mut zones = Vec::new();
+        for page in 1.. {
+            let resp = self
+                .http
+                .get(format!(
+                    "{CF_API}/zones?status=active&order=name&per_page={CF_PAGE}&page={page}"
+                ))
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|e| format!("Cloudflare request failed: {e}"))?;
+            let batch: Vec<CloudflareZone> = cf_result(resp).await?;
+            let last = batch.len() < CF_PAGE;
+            zones.extend(batch);
+            if last {
+                break;
+            }
         }
-        Ok(body.result)
+        Ok(zones)
     }
 
     pub async fn resolve_cloudflare_zone_id(&self, name: &str) -> Result<Option<String>, String> {
@@ -161,35 +243,43 @@ impl DnsSyncService {
         Ok(matched.map(|z| z.id))
     }
 
-    /// Synchronizes both Cloudflare (public) and `UniFi` (internal) records for a server,
-    /// returning any non-fatal provider warning strings.
+    /// Brings the records of a server at Cloudflare (public) and `UniFi` (home network) in line
+    /// with its plan. `home_ip` is the address Halcyon last wrote at `UniFi` for this server: only
+    /// a record with that address is its own.
     pub async fn sync_server(
         &self,
         old_fqdn: Option<&str>,
         old_srv_name: Option<&str>,
         plan: Option<&ServerDns>,
         cloudflare_zone_id: Option<&str>,
-        sync_public: bool,
-        sync_internal: bool,
-    ) -> Vec<String> {
-        let mut warnings = Vec::new();
-        if sync_public
-            && self.cloudflare_configured()
-            && let Err(err) = self
-                .sync_cloudflare(old_fqdn, old_srv_name, plan, cloudflare_zone_id)
+        home_ip: Option<&str>,
+    ) -> DnsSyncOutcome {
+        let public = async {
+            if !self.cloudflare_configured() {
+                return None;
+            }
+            self.sync_cloudflare(old_fqdn, old_srv_name, plan, cloudflare_zone_id)
                 .await
-        {
-            warn!(error = %err, "Cloudflare DNS sync failed");
-            warnings.push(format!("Cloudflare DNS sync warning: {err}"));
+                .inspect_err(|err| warn!(error = %err, "Cloudflare DNS sync failed"))
+                .err()
+        };
+        let home = async {
+            if !self.unifi_configured() {
+                return (None, false);
+            }
+            match self.sync_unifi(old_fqdn, old_srv_name, plan, home_ip).await {
+                Ok(()) => (None, true),
+                Err(err) => {
+                    warn!(error = %err, "UniFi DNS sync failed");
+                    (Some(err), false)
+                }
+            }
+        };
+        let (public, (home, home_written)) = tokio::join!(public, home);
+        DnsSyncOutcome {
+            problems: public.into_iter().chain(home).collect(),
+            home_written,
         }
-        if sync_internal
-            && self.unifi_configured()
-            && let Err(err) = self.sync_unifi(old_fqdn, old_srv_name, plan).await
-        {
-            warn!(error = %err, "UniFi DNS sync failed");
-            warnings.push(format!("UniFi DNS sync warning: {err}"));
-        }
-        warnings
     }
 
     async fn sync_cloudflare(
@@ -217,7 +307,7 @@ impl DnsSyncService {
                 || plan.is_none_or(|p| !p.records.iter().any(|r| r.scope == DnsScope::Public))
         }) && let Some(zid) = self.resolve_zone_for(old, explicit_zone_id).await?
         {
-            self.cf_delete_by_name(token, &zid, old, &["A", "CNAME"])
+            self.cf_delete_by_name(token, &zid, old, &["A", "AAAA", "CNAME"])
                 .await?;
         }
         if let Some(old_srv) = old_srv_name.filter(|o| {
@@ -257,44 +347,84 @@ impl DnsSyncService {
             ));
         };
 
-        for rec in pub_records {
-            let Some(val) = rec.value.as_deref() else {
-                continue;
-            };
-            if rec.kind == "A" || rec.kind == "CNAME" {
-                let other = if rec.kind == "A" { "CNAME" } else { "A" };
-                self.cf_delete_by_name(token, &zone_id, &rec.name, &[other])
+        let srv = pub_records.iter().find(|r| r.kind == "SRV");
+        let Some(address) = pub_records.iter().find(|r| r.kind != "SRV") else {
+            return Ok(());
+        };
+        let target = address.value.as_deref().unwrap_or_default();
+
+        // The name may already have an address, for example of a website. That record stays; a game
+        // with SRV lookup only needs the SRV record beside it.
+        let existing = self
+            .cf_list_records(token, &zone_id, &address.name)
+            .await?
+            .into_iter()
+            .filter(|r| matches!(r.kind.as_str(), "A" | "AAAA" | "CNAME"))
+            .collect::<Vec<_>>();
+        let foreign = existing.iter().find(|r| !r.is_ours());
+        let mut srv_target = plan.hostname.as_str();
+        if let Some(foreign) = foreign {
+            if srv.is_none() || target.parse::<std::net::IpAddr>().is_ok() {
+                return Err(format!(
+                    "{} already has a {} record in Cloudflare that Halcyon did not create. Pick another name or delete that record.",
+                    address.name, foreign.kind
+                ));
+            }
+            srv_target = target;
+        } else {
+            let (same, other): (Vec<_>, Vec<_>) =
+                existing.iter().partition(|r| r.kind == address.kind);
+            for rec in other.iter().chain(same.iter().skip(1)) {
+                self.cf_delete(token, &zone_id, &rec.id).await?;
+            }
+            let current = same.first();
+            if current
+                .is_none_or(|r| r.content.as_deref() != Some(target) || r.ttl != Some(address.ttl))
+            {
+                let payload = serde_json::json!({
+                    "type": address.kind,
+                    "name": address.name,
+                    "content": target,
+                    "ttl": address.ttl,
+                    "proxied": false,
+                    "comment": CF_MARK,
+                });
+                self.cf_write(token, &zone_id, current.map(|r| r.id.as_str()), &payload)
                     .await?;
-                self.cf_upsert_address(token, &zone_id, &rec.kind, &rec.name, val, rec.ttl)
+            }
+        }
+
+        // SRV value: "0 5 <port> <hostname>."
+        if let Some(srv) = srv
+            && let Some(port) = srv
+                .value
+                .as_deref()
+                .and_then(|v| v.split_whitespace().nth(2))
+                .and_then(|p| p.parse::<u16>().ok())
+        {
+            let existing = self
+                .cf_list_records(token, &zone_id, &srv.name)
+                .await?
+                .into_iter()
+                .filter(|r| r.kind == "SRV")
+                .collect::<Vec<_>>();
+            if existing.iter().any(|r| !r.is_ours()) {
+                return Err(format!(
+                    "{} already has an SRV record in Cloudflare that Halcyon did not create. Pick another name or delete that record.",
+                    srv.name
+                ));
+            }
+            let current = existing.first();
+            if current.is_none_or(|r| !r.srv_matches(port, srv_target) || r.ttl != Some(srv.ttl)) {
+                let payload = serde_json::json!({
+                    "type": "SRV",
+                    "name": srv.name,
+                    "ttl": srv.ttl,
+                    "comment": CF_MARK,
+                    "data": { "priority": 0, "weight": 5, "port": port, "target": srv_target },
+                });
+                self.cf_write(token, &zone_id, current.map(|r| r.id.as_str()), &payload)
                     .await?;
-            } else if rec.kind == "SRV" {
-                // val format: "0 5 <port> <hostname>."
-                let parts: Vec<&str> = val.split_whitespace().collect();
-                let labels: Vec<&str> = rec.name.split('.').collect();
-                if parts.len() >= 4
-                    && labels.len() >= 3
-                    && let Ok(port) = parts[2].parse::<u16>()
-                {
-                    let service = labels[0];
-                    let proto = labels[1];
-                    let payload = serde_json::json!({
-                        "type": "SRV",
-                        "name": rec.name,
-                        "ttl": rec.ttl,
-                        "proxied": false,
-                        "data": {
-                            "service": service,
-                            "proto": proto,
-                            "name": plan.hostname,
-                            "priority": 0,
-                            "weight": 5,
-                            "port": port,
-                            "target": plan.hostname,
-                        }
-                    });
-                    self.cf_upsert_srv(token, &zone_id, &rec.name, port, payload)
-                        .await?;
-                }
             }
         }
         Ok(())
@@ -316,28 +446,21 @@ impl DnsSyncService {
         token: &str,
         zone_id: &str,
         name: &str,
-        kind: &str,
     ) -> Result<Vec<CfRecord>, String> {
-        let url = format!(
-            "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?name={name}&type={kind}"
-        );
         let resp = self
             .http
-            .get(url)
+            .get(format!("{CF_API}/zones/{zone_id}/dns_records"))
+            .query(&[("name", name), ("per_page", "100")])
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|e| format!("Cloudflare list failed: {e}"))?;
-        let body: CfListResponse<CfRecord> = resp
-            .json()
-            .await
-            .map_err(|e| format!("Cloudflare list parse failed: {e}"))?;
-        if !body.success {
-            return Err(format!("Cloudflare list failed: {:?}", body.errors));
-        }
-        Ok(body.result)
+            .map_err(|e| format!("Cloudflare request failed: {e}"))?;
+        let mut records: Vec<CfRecord> = cf_result(resp).await?;
+        records.retain(|r| r.name.eq_ignore_ascii_case(name));
+        Ok(records)
     }
 
+    /// Deletes Halcyon's own records of these kinds; others with the same name stay.
     async fn cf_delete_by_name(
         &self,
         token: &str,
@@ -345,122 +468,58 @@ impl DnsSyncService {
         name: &str,
         kinds: &[&str],
     ) -> Result<(), String> {
-        for kind in kinds {
-            for rec in self.cf_list_records(token, zone_id, name, kind).await? {
-                if rec.name.eq_ignore_ascii_case(name) {
-                    let url = format!(
-                        "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{}",
-                        rec.id
-                    );
-                    let _ = self.http.delete(url).bearer_auth(token).send().await;
-                }
+        for rec in self.cf_list_records(token, zone_id, name).await? {
+            if rec.is_ours() && kinds.contains(&rec.kind.as_str()) {
+                self.cf_delete(token, zone_id, &rec.id).await?;
             }
         }
         Ok(())
     }
 
-    async fn cf_upsert_address(
-        &self,
-        token: &str,
-        zone_id: &str,
-        kind: &str,
-        name: &str,
-        content: &str,
-        ttl: u32,
-    ) -> Result<(), String> {
-        let existing = self.cf_list_records(token, zone_id, name, kind).await?;
-        let payload = serde_json::json!({
-            "type": kind,
-            "name": name,
-            "content": content,
-            "ttl": ttl,
-            "proxied": false
-        });
-        if let Some(first) = existing.first() {
-            if first.content.as_deref() == Some(content) && first.ttl == Some(ttl) {
-                return Ok(());
-            }
-            let url = format!(
-                "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{}",
-                first.id
-            );
-            let resp = self
-                .http
-                .put(url)
-                .bearer_auth(token)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| format!("Cloudflare update failed: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("Cloudflare update returned {}", resp.status()));
-            }
+    async fn cf_delete(&self, token: &str, zone_id: &str, id: &str) -> Result<(), String> {
+        let resp = self
+            .http
+            .delete(format!("{CF_API}/zones/{zone_id}/dns_records/{id}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| format!("Cloudflare request failed: {e}"))?;
+        let status = resp.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            Ok(())
         } else {
-            let url = format!("https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records");
-            let resp = self
-                .http
-                .post(url)
-                .bearer_auth(token)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| format!("Cloudflare create failed: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("Cloudflare create returned {}", resp.status()));
-            }
+            Err(format!("Cloudflare did not delete a record ({status})"))
         }
-        Ok(())
     }
 
-    async fn cf_upsert_srv(
+    /// Creates a record, or replaces the one with this id.
+    async fn cf_write(
         &self,
         token: &str,
         zone_id: &str,
-        name: &str,
-        port: u16,
-        payload: serde_json::Value,
+        id: Option<&str>,
+        payload: &serde_json::Value,
     ) -> Result<(), String> {
-        let existing = self.cf_list_records(token, zone_id, name, "SRV").await?;
-        if let Some(first) = existing.first() {
-            let current_port = first
-                .data
-                .as_ref()
-                .and_then(|d| d.get("port"))
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok());
-            if current_port == Some(port) {
-                return Ok(());
-            }
-            let url = format!(
-                "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{}",
-                first.id
-            );
-            let resp = self
-                .http
-                .put(url)
-                .bearer_auth(token)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| format!("Cloudflare SRV update failed: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("Cloudflare SRV update returned {}", resp.status()));
-            }
-        } else {
-            let url = format!("https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records");
-            let resp = self
-                .http
-                .post(url)
-                .bearer_auth(token)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| format!("Cloudflare SRV create failed: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("Cloudflare SRV create returned {}", resp.status()));
-            }
+        let base = format!("{CF_API}/zones/{zone_id}/dns_records");
+        let req = match id {
+            Some(id) => self.http.put(format!("{base}/{id}")),
+            None => self.http.post(base),
+        };
+        let resp = req
+            .bearer_auth(token)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|e| format!("Cloudflare request failed: {e}"))?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
         }
-        Ok(())
+        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        Err(format!(
+            "Cloudflare did not accept the record ({status}): {}",
+            cf_errors(body["errors"].as_array().map_or(&[], Vec::as_slice))
+        ))
     }
 
     async fn sync_unifi(
@@ -468,6 +527,7 @@ impl DnsSyncService {
         old_fqdn: Option<&str>,
         old_srv_name: Option<&str>,
         plan: Option<&ServerDns>,
+        home_ip: Option<&str>,
     ) -> Result<(), String> {
         let key = self
             .unifi_key()
@@ -476,37 +536,15 @@ impl DnsSyncService {
             "{}/proxy/network/integration/v1",
             self.cfg.unifi.url.trim().trim_end_matches('/')
         );
-
-        let sites_resp = self
-            .unifi_http
-            .get(format!("{base}/v1/sites?limit=200"))
-            .header("X-API-KEY", key)
-            .send()
-            .await
-            .map_err(|e| format!("UniFi sites request failed: {e}"))?;
-        let sites: UnifiListResponse<UnifiSite> = sites_resp
-            .json()
-            .await
-            .map_err(|e| format!("invalid UniFi sites response: {e}"))?;
-        let site_id = sites
-            .data
+        let site_id = self
+            .unifi_list::<UnifiSite>(&format!("{base}/sites"), key)
+            .await?
             .into_iter()
             .find(|s| s.internal_reference == self.cfg.unifi.site)
             .map(|s| s.id)
             .ok_or_else(|| format!("UniFi site '{}' not found", self.cfg.unifi.site))?;
-
-        let policies_url = format!("{base}/v1/sites/{site_id}/dns/policies");
-        let existing_resp = self
-            .unifi_http
-            .get(format!("{policies_url}?limit=200"))
-            .header("X-API-KEY", key)
-            .send()
-            .await
-            .map_err(|e| format!("UniFi policies request failed: {e}"))?;
-        let existing: UnifiListResponse<UnifiDnsPolicy> = existing_resp
-            .json()
-            .await
-            .map_err(|e| format!("invalid UniFi policies response: {e}"))?;
+        let policies_url = format!("{base}/sites/{site_id}/dns/policies");
+        let existing: Vec<UnifiDnsPolicy> = self.unifi_list(&policies_url, key).await?;
 
         let new_fqdn = plan.map(|p| p.hostname.as_str());
         let new_srv_name = plan.and_then(|p| {
@@ -516,10 +554,11 @@ impl DnsSyncService {
                 .map(|r| r.name.as_str())
         });
 
-        for pol in &existing.data {
+        for pol in &existing {
             let remove_addr = old_fqdn.is_some_and(|old| {
                 pol.domain.eq_ignore_ascii_case(old)
-                    && (pol.kind == "A_RECORD" || pol.kind == "AAAA_RECORD")
+                    && pol.address().is_some()
+                    && pol.address() == home_ip
                     && (Some(old) != new_fqdn
                         || plan.is_none_or(|p| {
                             !p.records
@@ -530,6 +569,7 @@ impl DnsSyncService {
             let remove_srv = old_srv_name.is_some_and(|old| {
                 pol.domain.eq_ignore_ascii_case(old)
                     && pol.kind == "SRV_RECORD"
+                    && pol.target.as_deref() == old_fqdn
                     && (Some(old) != new_srv_name
                         || plan.is_none_or(|p| {
                             !p.records
@@ -538,12 +578,16 @@ impl DnsSyncService {
                         }))
             });
             if remove_addr || remove_srv {
-                let _ = self
+                let resp = self
                     .unifi_http
                     .delete(format!("{policies_url}/{}", pol.id))
                     .header("X-API-KEY", key)
                     .send()
-                    .await;
+                    .await
+                    .map_err(|e| format!("UniFi request failed: {e}"))?;
+                if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
+                    return Err(format!("UniFi did not delete a record ({})", resp.status()));
+                }
             }
         }
 
@@ -577,14 +621,16 @@ impl DnsSyncService {
                     "ttlSeconds": rec.ttl,
                 });
                 let current = existing
-                    .data
                     .iter()
                     .find(|p| p.kind == "SRV_RECORD" && p.domain.eq_ignore_ascii_case(&rec.name));
                 if let Some(cur) = current {
-                    if cur.target.as_deref() == Some(plan.hostname.as_str())
-                        && cur.port == Some(port)
-                        && cur.ttl_seconds == Some(rec.ttl)
-                    {
+                    if cur.target.as_deref() != Some(plan.hostname.as_str()) {
+                        return Err(format!(
+                            "{} already has a record in the home network that Halcyon did not create. Pick another name or delete that record.",
+                            rec.name
+                        ));
+                    }
+                    if cur.port == Some(port) && cur.ttl_seconds == Some(rec.ttl) {
                         continue;
                     }
                     self.unifi_upsert(&policies_url, key, Some(&cur.id), &body)
@@ -606,15 +652,16 @@ impl DnsSyncService {
                 let body = serde_json::Value::Object(body);
 
                 let current = existing
-                    .data
                     .iter()
                     .find(|p| p.kind == kind && p.domain.eq_ignore_ascii_case(&rec.name));
                 if let Some(cur) = current {
-                    let cur_ip = if kind == "A_RECORD" {
-                        cur.ipv4_address.as_deref()
-                    } else {
-                        cur.ipv6_address.as_deref()
-                    };
+                    let cur_ip = cur.address();
+                    if cur_ip != Some(val) && cur_ip != home_ip {
+                        return Err(format!(
+                            "{} already has a record in the home network that Halcyon did not create. Pick another name or delete that record.",
+                            rec.name
+                        ));
+                    }
                     if cur_ip == Some(val) && cur.ttl_seconds == Some(rec.ttl) {
                         continue;
                     }
@@ -626,6 +673,34 @@ impl DnsSyncService {
             }
         }
         Ok(())
+    }
+
+    async fn unifi_list<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        key: &str,
+    ) -> Result<Vec<T>, String> {
+        let mut all = Vec::new();
+        loop {
+            let resp = self
+                .unifi_http
+                .get(format!("{url}?offset={}&limit={UNIFI_PAGE}", all.len()))
+                .header("X-API-KEY", key)
+                .send()
+                .await
+                .map_err(|e| format!("UniFi request failed: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("UniFi refused: {}", e.without_url()))?;
+            let batch: UnifiListResponse<T> = resp
+                .json()
+                .await
+                .map_err(|e| format!("invalid UniFi response: {e}"))?;
+            let last = batch.data.len() < UNIFI_PAGE;
+            all.extend(batch.data);
+            if last {
+                return Ok(all);
+            }
+        }
     }
 
     async fn unifi_upsert(

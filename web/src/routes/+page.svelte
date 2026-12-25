@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ServerIcon from '$lib/components/ServerIcon.svelte';
   import { pollVisible } from '$lib/poll.js';
   import { goto } from '$app/navigation';
   import { fade } from 'svelte/transition';
@@ -526,7 +527,7 @@
           {@const addr = primaryAddress(srv)}
           <li class="sv-row" data-key-scope data-status={srv.status}>
             <a class="sv-main" href={`/servers/${srv.id}`}>
-              <span class="sv-glyph"><GameArt name={gameOf(srv.templateSlug).name} scene={gameOf(srv.templateSlug).scene} art={gameOf(srv.templateSlug).art} steam={gameOf(srv.templateSlug).steam} seed={srv.id} dim={srv.status === 'stopped'} /></span>
+              <span class="sv-glyph"><ServerIcon server={srv} /></span>
               <span class="sv-title">
                 <strong>{srv.name}</strong>
                 <span class="u-muted">{gameOf(srv.templateSlug).name} · {srv.activeNode || srv.preferredNode || 'auto'}{srv.ownerName ? ` · ${srv.ownerName}` : ''}</span>
@@ -580,7 +581,7 @@
   .sv-body { display: flex; flex-direction: column; gap: var(--space-4); }
 
   /* Featured server */
-  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr; align-items: end; row-gap: var(--space-6); column-gap: var(--space-6); min-height: 300px; padding: var(--space-6) var(--space-8) var(--space-8); border-radius: 18px; overflow: hidden; color: white; isolation: isolate; box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr; align-items: end; row-gap: var(--space-6); column-gap: var(--space-6); min-height: 300px; padding: var(--space-6) var(--space-8) var(--space-8); border-radius: 18px; overflow: hidden; color: white; isolation: isolate; background: black; }
   .hl-hero-art { position: absolute; inset: 0; z-index: -2; }
   .hl-hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(0 0 0 / 0.36), transparent 34%), linear-gradient(90deg, rgb(0 0 0 / 0.78), rgb(0 0 0 / 0.3) 62%, rgb(0 0 0 / 0.52)), linear-gradient(0deg, rgb(0 0 0 / 0.68), transparent 58%); }
   .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; overflow-wrap: anywhere; }

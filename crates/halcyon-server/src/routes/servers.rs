@@ -145,6 +145,12 @@ pub struct ServerResponse {
     /// The server's name and records, when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dns: Option<ServerDns>,
+    /// Why the records of the name could not be written, from the last attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_warning: Option<String>,
+    /// Address and port players use while the server has no name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_target: Option<String>,
     /// Effective permissions the signed-in user holds on this server.
     pub my_permissions: Vec<String>,
     /// Whether the signed-in user may share/revoke per-server access grants.
@@ -221,61 +227,91 @@ pub async fn sync_dns_for_server(
     old_fqdn: Option<&str>,
     old_srv_name: Option<&str>,
 ) -> Option<String> {
-    let (cf_zone_id, domain_pub, domain_int) = if let Some(did) = server.dns_domain_id {
-        sqlx::query(
-            "SELECT cloudflare_zone_id, public_enabled, internal_enabled FROM dns_domains WHERE id = $1",
-        )
-        .bind(did)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()
-        .map_or((None, true, true), |r| {
-            (
-                r.get::<Option<String>, _>("cloudflare_zone_id"),
-                r.get::<bool, _>("public_enabled"),
-                r.get::<bool, _>("internal_enabled"),
-            )
-        })
-    } else {
-        (None, true, true)
+    let row = sqlx::query(
+        r"
+        SELECT s.dns_home_ip, d.cloudflare_zone_id,
+               COALESCE(d.public_enabled, TRUE) AS public_enabled,
+               COALESCE(d.internal_enabled, TRUE) AS internal_enabled,
+               lb.public_target
+        FROM servers s
+        LEFT JOIN dns_domains d ON d.id = s.dns_domain_id
+        LEFT JOIN load_balancers lb ON lb.id = s.load_balancer_id
+        WHERE s.id = $1
+        ",
+    )
+    .bind(server.id)
+    .fetch_one(&state.db)
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(err) => return Some(format!("could not read the domain: {err}")),
     };
-
-    let lb_pub_target = if let Some(lb_id) = server.load_balancer_id {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT public_target FROM load_balancers WHERE id = $1",
-        )
-        .bind(lb_id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-    } else {
-        None
-    };
-
+    let home_ip: Option<String> = row.get("dns_home_ip");
     let ctx = DnsRenderContext {
-        public_target: lb_pub_target,
-        domain_public: domain_pub,
-        domain_internal: domain_int,
+        public_target: row.get("public_target"),
+        domain_public: row.get("public_enabled"),
+        domain_internal: row.get("internal_enabled"),
     };
     let plan = build_dns_plan(state, server, &ctx);
-    let warnings = state
+    let outcome = state
         .dns_sync
         .sync_server(
             old_fqdn,
             old_srv_name,
             plan.as_ref(),
-            cf_zone_id.as_deref(),
-            domain_pub,
-            domain_int,
+            row.get::<Option<String>, _>("cloudflare_zone_id")
+                .as_deref(),
+            home_ip.as_deref(),
         )
         .await;
-    if warnings.is_empty() {
+    if outcome.home_written {
+        let written = plan
+            .as_ref()
+            .filter(|p| p.problem.is_none())
+            .and_then(|p| {
+                p.records
+                    .iter()
+                    .find(|r| r.scope == halcyon_core::DnsScope::Internal && r.kind != "SRV")
+            })
+            .and_then(|r| r.value.clone());
+        if written != home_ip
+            && let Err(err) = sqlx::query("UPDATE servers SET dns_home_ip = $2 WHERE id = $1")
+                .bind(server.id)
+                .bind(&written)
+                .execute(&state.db)
+                .await
+        {
+            tracing::warn!(error = %err, "could not store the address written to the home DNS");
+        }
+    }
+    if outcome.problems.is_empty() {
+        state.dns_problems.remove(&server.id);
         None
     } else {
-        Some(warnings.join("; "))
+        let text = outcome.problems.join(" ");
+        state.dns_problems.insert(server.id, text.clone());
+        Some(text)
+    }
+}
+
+/// Writes the records of all servers with a name again, or of those under one domain.
+pub async fn sync_all_dns(state: &AppState, domain_id: Option<Uuid>) {
+    if !state.dns_sync.cloudflare_configured() && !state.dns_sync.unifi_configured() {
+        return;
+    }
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM servers WHERE dns_fqdn IS NOT NULL AND ($1::uuid IS NULL OR dns_domain_id = $1)",
+    )
+    .bind(domain_id)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    for id in ids {
+        if let Ok(server) = load_server_record(&state.db, id).await {
+            let fqdn = server.dns_fqdn.clone();
+            let srv = srv_record_name(&server, fqdn.as_deref());
+            sync_dns_for_server(state, &server, fqdn.as_deref(), srv.as_deref()).await;
+        }
     }
 }
 
@@ -308,10 +344,17 @@ impl ServerResponse {
             .map(|perm| (*perm).to_string())
             .collect();
         let can_manage_access = can_manage_server_access(principal, &server, grants);
+        let dns_warning = state.dns_problems.get(&server.id).map(|p| p.clone());
+        let public_target = Some(ctx.public_target.as_deref().unwrap_or_default().trim())
+            .filter(|t| !t.is_empty())
+            .or_else(|| Some(state.config.dns.public.target.trim()).filter(|t| !t.is_empty()))
+            .map(ToString::to_string);
         Self {
             server,
             cluster_warning,
             dns,
+            dns_warning,
+            public_target,
             my_permissions,
             can_manage_access,
         }
@@ -583,6 +626,7 @@ async fn load_server_with_ctx(
     let row = sqlx::query(
         r"
         SELECT s.*, (SELECT revision FROM server_banners WHERE server_id=s.id) AS banner_revision,
+               (SELECT revision FROM server_icons WHERE server_id=s.id) AS icon_revision,
                t.slug AS template_slug,
                COALESCE(u.username, g.authentik_group_name) AS owner_name,
                lb.name AS lb_name,
@@ -648,6 +692,7 @@ fn row_to_server_with_ctx(
         resource_limits,
         status: status_from_str(&status_str),
         banner_revision: row.get("banner_revision"),
+        icon_revision: row.get("icon_revision"),
         status_message: row.try_get("status_message").ok().flatten(),
         image: row.try_get("image").ok().flatten(),
         active_node: row.try_get("active_node").ok().flatten(),
@@ -743,6 +788,7 @@ pub async fn list_servers(
     let rows = sqlx::query(
         r"
         SELECT s.*, (SELECT revision FROM server_banners WHERE server_id=s.id) AS banner_revision,
+               (SELECT revision FROM server_icons WHERE server_id=s.id) AS icon_revision,
                t.slug AS template_slug,
                COALESCE(u.username, g.authentik_group_name) AS owner_name,
                lb.name AS lb_name,
@@ -814,21 +860,55 @@ pub async fn list_servers(
     ))
 }
 
-pub async fn get_banner(
-    CurrentUser(principal): CurrentUser,
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> Result<impl axum::response::IntoResponse, AppError> {
+/// The two pictures a server can have of its own.
+#[derive(Clone, Copy)]
+enum Picture {
+    Banner,
+    Icon,
+}
+
+impl Picture {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Banner => "banner",
+            Self::Icon => "icon",
+        }
+    }
+
+    fn max_bytes(self) -> usize {
+        match self {
+            Self::Banner => 640 * 1024,
+            Self::Icon => 256 * 1024,
+        }
+    }
+}
+
+fn is_webp(data: &[u8]) -> bool {
+    data.len() >= 20
+        && data.starts_with(b"RIFF")
+        && &data[8..12] == b"WEBP"
+        && matches!(&data[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+}
+
+async fn read_picture(
+    state: &AppState,
+    principal: &Actor,
+    id: Uuid,
+    picture: Picture,
+) -> Result<impl axum::response::IntoResponse + use<>, AppError> {
     let server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
-    if !can_access_server(&principal, &server, "server.view", &grants) {
+    if !can_access_server(principal, &server, "server.view", &grants) {
         return Err(AppError::Forbidden("cannot view this server".into()));
     }
-    let bytes: Vec<u8> = sqlx::query_scalar("SELECT image FROM server_banners WHERE server_id=$1")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::NotFound("No banner set".into()))?;
+    let bytes: Vec<u8> = sqlx::query_scalar(match picture {
+        Picture::Banner => "SELECT image FROM server_banners WHERE server_id = $1",
+        Picture::Icon => "SELECT image FROM server_icons WHERE server_id = $1",
+    })
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("this server has no own {}", picture.name())))?;
     Ok((
         [
             ("content-type", "image/webp"),
@@ -839,56 +919,109 @@ pub async fn get_banner(
     ))
 }
 
+async fn write_picture(
+    state: &AppState,
+    principal: &Actor,
+    id: Uuid,
+    picture: Picture,
+    image: &str,
+) -> Result<Option<Uuid>, AppError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let server = load_server_record(&state.db, id).await?;
+    let grants = load_server_grants(&state.db, id).await?;
+    if !can_access_server(principal, &server, "server.config.edit", &grants) {
+        return Err(AppError::Forbidden(
+            "missing permission server.config.edit".into(),
+        ));
+    }
+    let revision = if image.is_empty() {
+        sqlx::query(match picture {
+            Picture::Banner => "DELETE FROM server_banners WHERE server_id = $1",
+            Picture::Icon => "DELETE FROM server_icons WHERE server_id = $1",
+        })
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+        None
+    } else {
+        let data = STANDARD
+            .decode(image)
+            .map_err(|_| AppError::BadRequest("invalid image encoding".into()))?;
+        if data.len() > picture.max_bytes() || !is_webp(&data) {
+            return Err(AppError::BadRequest(format!(
+                "expected a WebP {} up to {} KiB",
+                picture.name(),
+                picture.max_bytes() / 1024
+            )));
+        }
+        let revision = Uuid::new_v4();
+        sqlx::query(match picture {
+Picture::Banner => "INSERT INTO server_banners (server_id, revision, image) VALUES ($1, $2, $3)
+             ON CONFLICT (server_id) DO UPDATE SET revision = EXCLUDED.revision, image = EXCLUDED.image",
+Picture::Icon => "INSERT INTO server_icons (server_id, revision, image) VALUES ($1, $2, $3)
+             ON CONFLICT (server_id) DO UPDATE SET revision = EXCLUDED.revision, image = EXCLUDED.image",
+})
+        .bind(id)
+        .bind(revision)
+        .bind(data)
+        .execute(&state.db)
+        .await?;
+        Some(revision)
+    };
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        &format!("server.{}.update", picture.name()),
+        "server",
+        Some(&id.to_string()),
+        serde_json::json!({ "name": server.name, "own": revision.is_some() }),
+    )
+    .await;
+    Ok(revision)
+}
+
 #[derive(Deserialize)]
-pub struct BannerUpload {
+pub struct PictureUpload {
+    /// Base64 WebP; empty removes the own picture.
     image: String,
+}
+
+pub async fn get_banner(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<impl axum::response::IntoResponse, AppError> {
+    read_picture(&state, &principal, id, Picture::Banner).await
 }
 
 pub async fn put_banner(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(req): Json<BannerUpload>,
+    Json(req): Json<PictureUpload>,
 ) -> Result<Json<Option<Uuid>>, AppError> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let server = load_server_record(&state.db, id).await?;
-    let grants = load_server_grants(&state.db, id).await?;
-    if !can_access_server(&principal, &server, "server.config.edit", &grants) {
-        return Err(AppError::Forbidden(
-            "missing permission server.config.edit".into(),
-        ));
-    }
-    if req.image.is_empty() {
-        sqlx::query("DELETE FROM server_banners WHERE server_id=$1")
-            .bind(id)
-            .execute(&state.db)
-            .await?;
-        return Ok(Json(None));
-    }
-    let data = STANDARD
-        .decode(req.image)
-        .map_err(|_| AppError::BadRequest("Invalid image encoding".into()))?;
-    if data.len() > 655_360
-        || data.len() < 20
-        || !data.starts_with(b"RIFF")
-        || &data[8..12] != b"WEBP"
-        || !matches!(&data[12..16], b"VP8 " | b"VP8L" | b"VP8X")
-    {
-        return Err(AppError::BadRequest(
-            "Expected a WebP banner up to 640 KiB".into(),
-        ));
-    }
-    let rev = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO server_banners (server_id,revision,image) VALUES ($1,$2,$3)
-        ON CONFLICT(server_id) DO UPDATE SET revision=EXCLUDED.revision,image=EXCLUDED.image",
-    )
-    .bind(id)
-    .bind(rev)
-    .bind(data)
-    .execute(&state.db)
-    .await?;
-    Ok(Json(Some(rev)))
+    write_picture(&state, &principal, id, Picture::Banner, &req.image)
+        .await
+        .map(Json)
+}
+
+pub async fn get_icon(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<impl axum::response::IntoResponse, AppError> {
+    read_picture(&state, &principal, id, Picture::Icon).await
+}
+
+pub async fn put_icon(
+    CurrentUser(principal): CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PictureUpload>,
+) -> Result<Json<Option<Uuid>>, AppError> {
+    write_picture(&state, &principal, id, Picture::Icon, &req.image)
+        .await
+        .map(Json)
 }
 
 pub async fn get_server(
@@ -1482,6 +1615,8 @@ pub async fn update_server(
             dns_domain_id = $14,
             dns_fqdn = $15,
             quota_exempt = $16,
+            dns_srv_service = $17,
+            dns_srv_port = $18,
             updated_at = NOW()
         WHERE id = $1
         ",
@@ -1502,6 +1637,8 @@ pub async fn update_server(
     .bind(dns_domain_id)
     .bind(&dns_fqdn)
     .bind(quota_exempt)
+    .bind(tpl.spec.dns.srv.as_ref().map(|s| &s.service))
+    .bind(tpl.spec.dns.srv.as_ref().map(|s| &s.port))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1574,19 +1711,13 @@ pub async fn delete_server(
         })
     });
     let old_srv_name = srv_record_name(&server, old_fqdn.as_deref());
-    let cf_zone_id = if let Some(did) = server.dns_domain_id {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT cloudflare_zone_id FROM dns_domains WHERE id = $1",
-        )
-        .bind(did)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-    } else {
-        None
-    };
+    let (cf_zone_id, home_ip): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT d.cloudflare_zone_id, s.dns_home_ip FROM servers s LEFT JOIN dns_domains d ON d.id = s.dns_domain_id WHERE s.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .unwrap_or_default();
 
     if let Ok(driver) = state.drivers.get(server.runtime) {
         match driver.delete_server(&server).await {
@@ -1601,17 +1732,18 @@ pub async fn delete_server(
         .execute(&state.db)
         .await?;
 
-    let _ = state
+    // Problems are logged there; the server is gone either way.
+    state
         .dns_sync
         .sync_server(
             old_fqdn.as_deref(),
             old_srv_name.as_deref(),
             None,
             cf_zone_id.as_deref(),
-            true,
-            true,
+            home_ip.as_deref(),
         )
         .await;
+    state.dns_problems.remove(&id);
 
     record_audit(
         &state.db,

@@ -52,8 +52,8 @@ pub fn router(state: AppState) -> Router {
             get(domains::admin_list_domains).post(domains::admin_create_domain),
         )
         .route(
-            "/api/v1/admin/domains/sync-cloudflare",
-            post(domains::admin_sync_cloudflare_domains),
+            "/api/v1/admin/cloudflare/zones",
+            get(domains::admin_list_cloudflare_zones),
         )
         .route(
             "/api/v1/admin/domains/{id}",
@@ -109,6 +109,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/servers/{id}/banner",
             get(servers::get_banner).put(servers::put_banner),
+        )
+        .route(
+            "/api/v1/servers/{id}/icon",
+            get(servers::get_icon).put(servers::put_icon),
         )
         .route("/api/v1/servers/{id}/power", post(servers::power_server))
         .route(

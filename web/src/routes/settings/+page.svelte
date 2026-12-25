@@ -16,6 +16,7 @@
     PageLayout,
     ResourceAccess,
     Section,
+    Select,
     SettingRow,
     StickySaveBar,
     Switch,
@@ -393,6 +394,7 @@
   let domPublic = $state(true);
   let domInternal = $state(true);
   let savingDom = $state(false);
+  let cfZones = $state<{ id: string; name: string }[]>([]);
   let syncingCf = $state(false);
   let deleteDomTarget = $state<DnsDomain | null>(null);
 
@@ -401,7 +403,7 @@
     domZone = d?.zone ?? '';
     domCfId = d?.cloudflareZoneId ?? '';
     domDefault = d?.isDefault ?? domains.length === 0;
-    domApex = d?.allowApex ?? true;
+    domApex = d?.allowApex ?? false;
     domAllUsers = d?.allowAllUsers ?? false;
     domPublic = d?.publicEnabled ?? true;
     domInternal = d?.internalEnabled ?? true;
@@ -409,10 +411,16 @@
   }
 
   async function saveDomain(): Promise<void> {
+    const zone = domZone.trim().toLowerCase().replace(/\.$/, '');
+    const parent = cfZones.find((z) => z.id === domCfId)?.name;
+    if (!domEditId && parent && zone !== parent && !zone.endsWith('.' + parent)) {
+      pushToast({ title: 'Choose a domain under ' + parent, tone: 'danger' });
+      return;
+    }
     savingDom = true;
     try {
       const payload = {
-        ...(domEditId ? {} : { zone: domZone.trim().toLowerCase() }),
+        ...(domEditId ? {} : { zone }),
         cloudflareZoneId: domCfId.trim() || undefined,
         isDefault: domDefault,
         allowApex: domApex,
@@ -435,8 +443,9 @@
   async function syncCloudflare(): Promise<void> {
     syncingCf = true;
     try {
-      domains = await api.post<DnsDomain[]>('/admin/domains/sync-cloudflare', {});
-      pushToast({ title: 'Domains read from Cloudflare', description: domains.length === 1 ? '1 domain' : `${domains.length} domains`, tone: 'success' });
+      cfZones = await api.get<{ id: string; name: string }[]>('/admin/cloudflare/zones');
+      if (cfZones.length) openDomDrawer(null);
+      else pushToast({ title: 'No zones found in Cloudflare', tone: 'danger' });
     } catch (err) {
       pushToast({ title: 'Could not read the domains from Cloudflare', description: errorMessage(err), tone: 'danger' });
     } finally {
@@ -519,6 +528,7 @@
 {#snippet domZoneCell(d: DnsDomain)}
   <div class="st-cell">
     <strong class="u-mono">{d.zone}</strong>
+    {#if d.directoryGroup}<span class="u-muted">{d.directoryGroup}</span>{/if}
     {#if d.isDefault}<Badge>Default</Badge>{/if}
     {#if d.allowApex}<Badge>Usable without a name</Badge>{/if}
   </div>
@@ -742,8 +752,20 @@
 
 <Drawer open={domDrawer} size="md" title={domEditId ? `Edit ${domZone}` : 'Add domain'} description="Servers get names under it, like survival.example.com." onclose={() => (domDrawer = false)}>
   <div class="st-stack">
+    {#if !domEditId && cfZones.length}
+      <Select label="Cloudflare zone" value={domCfId}
+        options={[{ value: '', label: 'Find automatically' }, ...cfZones.map((z) => ({ value: z.id, label: z.name }))]}
+        onchange={(v) => {
+          domCfId = v;
+          domZone = cfZones.find((z) => z.id === v)?.name ?? '';
+          domApex = false;
+        }} />
+      <p class="u-muted">Use the zone itself or enter a subdomain below. Only the domain you save will be added.</p>
+    {/if}
     <Input bind:value={domZone} label="Domain" placeholder="play.example.com" mono disabled={Boolean(domEditId)} />
-    <Input bind:value={domCfId} label="Cloudflare zone ID" optional placeholder="Found automatically" mono />
+    {#if domEditId || !cfZones.length}
+      <Input bind:value={domCfId} label="Cloudflare zone ID" optional placeholder="Found automatically" mono />
+    {/if}
     <Switch label="Default" description="New servers get their name under this domain." checked={domDefault} onchange={(v) => (domDefault = v)} />
     <Switch label="Usable without a name in front" description="One server may answer at the domain itself." checked={domApex} onchange={(v) => (domApex = v)} />
     <Switch label="Everyone may use it" description="Otherwise only the people and groups under Access." checked={domAllUsers} onchange={(v) => (domAllUsers = v)} />

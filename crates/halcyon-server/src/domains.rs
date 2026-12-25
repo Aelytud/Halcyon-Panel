@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::actor::CurrentUser;
 use crate::audit::record_audit;
+use crate::dns_sync::CloudflareZone;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -38,6 +39,8 @@ pub struct DnsDomain {
     pub allow_all_users: bool,
     pub public_enabled: bool,
     pub internal_enabled: bool,
+    /// The group at the identity provider that Halcyon made for this domain.
+    pub directory_group: Option<String>,
     /// Computed for the signed-in caller.
     pub can_use_apex: bool,
     pub permissions: Vec<DnsDomainPermission>,
@@ -187,6 +190,7 @@ pub async fn load_all_domains(
                 allow_all_users,
                 public_enabled: r.get("public_enabled"),
                 internal_enabled: r.get("internal_enabled"),
+                directory_group: r.get("directory_group"),
                 can_use_apex,
                 permissions: perms,
                 created_at: r.get("created_at"),
@@ -221,6 +225,13 @@ pub struct ResolvedDnsSelection {
     pub domain: Option<DnsDomain>,
     pub dns_name: Option<String>,
     pub dns_fqdn: Option<String>,
+}
+
+fn belongs_to_zone(name: &str, zone: &str) -> bool {
+    name == zone
+        || name
+            .strip_suffix(zone)
+            .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
 /// Validates and resolves a domain + subdomain pair (or legacy `dns_name`) into an exact FQDN.
@@ -314,6 +325,20 @@ pub async fn resolve_dns_selection(
         } else {
             format!("{sub}.{}", domain.zone)
         };
+        if fqdn.len() > 253 {
+            return Err(AppError::BadRequestField(
+                "dnsName",
+                "address exceeds 253 characters".into(),
+            ));
+        }
+        // Nested zones have their own access and apex rules.
+        if all.iter().any(|other| {
+            other.zone.len() > domain.zone.len() && belongs_to_zone(&fqdn, &other.zone)
+        }) {
+            return Err(AppError::Forbidden(
+                "this name is managed under a separate domain".into(),
+            ));
+        }
         let taken: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM servers WHERE dns_fqdn = $1 AND ($2::uuid IS NULL OR id <> $2)",
         )
@@ -335,6 +360,11 @@ pub async fn resolve_dns_selection(
         });
     }
 
+    if !all.is_empty() {
+        return Err(AppError::Forbidden(
+            "no permitted domain for this name".into(),
+        ));
+    }
     // Fallback to legacy single zone from halcyon.yaml when no dns_domains row exists.
     if !halcyon_core::dns::is_valid_label(&sub) {
         return Err(AppError::BadRequestField(
@@ -399,6 +429,18 @@ pub async fn admin_create_domain(
         ));
     }
 
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dns_domains WHERE zone = $1)")
+            .bind(&zone)
+            .fetch_one(&state.db)
+            .await?;
+    if exists {
+        return Err(AppError::ConflictField(
+            "zone",
+            format!("{zone} is already added"),
+        ));
+    }
+
     let mut cf_zone_id = req
         .cloudflare_zone_id
         .as_deref()
@@ -448,6 +490,7 @@ pub async fn admin_create_domain(
         serde_json::json!({ "zone": zone }),
     )
     .await;
+    crate::authentik::ensure_domain_groups(&state).await;
 
     let created = load_all_domains(&state.db, Some(&principal))
         .await?
@@ -509,6 +552,19 @@ pub async fn admin_update_domain(
     .await?;
     tx.commit().await?;
 
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "domain.update",
+        "dns_domain",
+        Some(&id.to_string()),
+        serde_json::json!({ "zone": existing.zone }),
+    )
+    .await;
+    // Published or not is a property of the domain: its servers follow.
+    let background = state.clone();
+    tokio::spawn(async move { crate::routes::servers::sync_all_dns(&background, Some(id)).await });
+
     let updated = load_all_domains(&state.db, Some(&principal))
         .await?
         .into_iter()
@@ -534,47 +590,37 @@ pub async fn admin_delete_domain(
             "cannot delete domain while {in_use} server(s) still use it"
         )));
     }
-    let res = sqlx::query("DELETE FROM dns_domains WHERE id = $1")
+    let zone: String = sqlx::query_scalar("DELETE FROM dns_domains WHERE id = $1 RETURNING zone")
         .bind(id)
-        .execute(&state.db)
-        .await?;
-    if res.rows_affected() == 0 {
-        return Err(AppError::NotFound("domain not found".to_string()));
-    }
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("domain not found".to_string()))?;
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "domain.delete",
+        "dns_domain",
+        Some(&id.to_string()),
+        serde_json::json!({ "zone": zone }),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
-pub async fn admin_sync_cloudflare_domains(
+/// `GET /api/v1/admin/cloudflare/zones`: the domains in the connected Cloudflare account, to pick from.
+pub async fn admin_list_cloudflare_zones(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<DnsDomain>>, AppError> {
+) -> Result<Json<Vec<CloudflareZone>>, AppError> {
     if !principal.is_admin() {
         return Err(AppError::Forbidden("admin access required".to_string()));
     }
-    let zones = state
+    state
         .dns_sync
         .list_cloudflare_zones()
         .await
-        .map_err(AppError::BadRequest)?;
-    for z in zones {
-        let zone_name = z.name.trim().trim_end_matches('.').to_ascii_lowercase();
-        if !is_valid_zone(&zone_name) {
-            continue;
-        }
-        sqlx::query(
-            r"
-            INSERT INTO dns_domains (zone, cloudflare_zone_id, allow_apex, allow_all_users, public_enabled, internal_enabled)
-            VALUES ($1, $2, TRUE, FALSE, TRUE, TRUE)
-            ON CONFLICT (zone) DO UPDATE
-            SET cloudflare_zone_id = EXCLUDED.cloudflare_zone_id, updated_at = NOW()
-            ",
-        )
-        .bind(&zone_name)
-        .bind(&z.id)
-        .execute(&state.db)
-        .await?;
-    }
-    Ok(Json(load_all_domains(&state.db, Some(&principal)).await?))
+        .map(Json)
+        .map_err(AppError::ServiceUnavailable)
 }
 
 pub async fn admin_upsert_domain_permission(
@@ -601,6 +647,15 @@ pub async fn admin_upsert_domain_permission(
     .bind(req.allow_apex)
     .fetch_one(&state.db)
     .await?;
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "domain.access.grant",
+        "dns_domain",
+        Some(&id.to_string()),
+        serde_json::json!({ "principalType": req.principal_type.as_str(), "principalId": req.principal_id }),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({ "id": pid, "saved": true })))
 }
@@ -623,5 +678,28 @@ pub async fn admin_delete_domain_permission(
             "domain permission not found".to_string(),
         ));
     }
+    record_audit(
+        &state.db,
+        Some(principal.user_id),
+        "domain.access.revoke",
+        "dns_domain",
+        Some(&id.to_string()),
+        serde_json::json!({ "permissionId": perm_id }),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::belongs_to_zone;
+
+    #[test]
+    fn managed_zone_matches_only_at_label_boundaries() {
+        let zone = "play.example.com";
+        assert!(belongs_to_zone(zone, zone));
+        assert!(belongs_to_zone("one.two.play.example.com", zone));
+        assert!(!belongs_to_zone("replay.example.com", zone));
+        assert!(!belongs_to_zone("play.example.com.other.net", zone));
+    }
 }

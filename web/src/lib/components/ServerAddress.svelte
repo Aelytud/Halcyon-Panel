@@ -6,7 +6,7 @@
   import { Button, Callout, CopyValue, errorMessage, pushToast } from '@aelytud/kronos-ui';
   import { tick } from 'svelte';
   import { api } from '$lib/api/client.js';
-  import type { DnsInfo, Server } from '$lib/types/halcyon.js';
+  import { gamePort, primaryAddress, type DnsInfo, type Server } from '$lib/types/halcyon.js';
   import DnsNameField from './DnsNameField.svelte';
 
   interface Props {
@@ -24,10 +24,8 @@
   let valid = $state(true);
   let saving = $state(false);
 
-  const game = $derived(
-    server.ports.find((p) => p.name === server.dnsSrvPort)
-      ?? server.ports.find((p) => p.exposure === 'loadbalancer')
-  );
+  const game = $derived(gamePort(server));
+  const address = $derived(primaryAddress(server));
   const fixedPort = $derived(game ? (game.allocatedPort ?? game.externalPort ?? game.port) : null);
 
   function edit(): void {
@@ -78,8 +76,8 @@
   <header class="sa-head">
     <div class="sa-lead">
       <h2 id="sa-title">Join address</h2>
-      {#if server.dns && !editing}
-        <div class="sa-addr"><CopyValue value={server.dns.address} /></div>
+      {#if address && !editing}
+        <div class="sa-addr"><CopyValue value={address} /></div>
       {:else if !editing}
         <p class="sa-none">
           No name yet.{fixedPort ? ` Players connect with the IP address and port ${fixedPort}.` : ''}
@@ -91,6 +89,7 @@
     {/if}
   </header>
 
+  {#if server.dnsWarning}<Callout tone="warning" word="DNS">{server.dnsWarning}</Callout>{/if}
   {#if editing}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="sa-edit" onkeydown={(e) => { if (e.key === 'Escape') editing = false; else if (e.key === 'Enter' && valid) void save(); }}>
