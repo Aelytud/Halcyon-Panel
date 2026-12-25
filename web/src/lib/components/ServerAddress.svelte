@@ -39,7 +39,8 @@
   function edit(): void {
     domainId = server.dnsDomainId ?? first?.id ?? '';
     name = hostname ? (server.dnsName ?? '') : server.slug;
-    isPublic = server.dnsPublic ?? false;
+    // A first hostname is reachable from the internet unless switched off.
+    isPublic = hostname ? (server.dnsPublic ?? false) : true;
     editing = true;
     void tick().then(() => (document.querySelector('.sa-edit input') as HTMLInputElement | null)?.focus());
   }

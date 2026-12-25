@@ -26,7 +26,7 @@
     errorMessage,
     pushToast,
     type KeyValueRow,
-    AsciiLayer, Reveal, Swap
+    PageGround, Reveal, Swap
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import DnsNameField from '$lib/components/DnsNameField.svelte';
@@ -528,8 +528,7 @@
   <span class="nw-cover" class:is-big={big}><GameArt name={gameOf(t.slug).name} scene={gameOf(t.slug).scene} art={gameOf(t.slug).art} steam={gameOf(t.slug).steam} seed={t.slug} large={big} /></span>
 {/snippet}
 
-<div class="nw-page">
-<div class="nw-bg" aria-hidden="true"><AsciiLayer variant="contours" strength={0.20} drift /></div>
+<PageGround variant="contours" calm>
 <div class="u-main-col">
   <div class="u-flow">
     <Steps numbered items={STEPS} current={stepIndex} failed={phase === 'deploy' && failed && !waiting} onselect={(i) => { if (i === 0 && phase === 'setup') void goto('/servers/new'); }} />
@@ -744,12 +743,9 @@
     {/if}
   </div>
 </div>
-</div>
+</PageGround>
 
 <style>
-  /* A quiet moving field fills the empty space around the card; it fades out towards the card. */
-  .nw-page { position: relative; isolation: isolate; display: flex; flex: 1; min-width: 0; min-height: 0; }
-  .nw-bg { position: absolute; inset: 0; z-index: -1; pointer-events: none; mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, transparent 35%, black 85%); }
   .nw-none, .nw-help { margin: 0; font-size: 13px; color: var(--ink-muted); }
   .nw-help a { color: var(--ink); text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
   .nw-help em { font-style: normal; color: var(--ink); }

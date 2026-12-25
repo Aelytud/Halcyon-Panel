@@ -2,13 +2,12 @@
   import ServerIcon from '$lib/components/ServerIcon.svelte';
   /*
    * The top of a server's page: the picture of its game (or its own banner), the game's cover as
-   * its icon, the name, and the state as large as the facts around it. Behind the whole page runs
-   * a faint ASCII field that suits the game.
+   * its icon, the name, and the state as large as the facts around it.
    */
   import type { Snippet } from 'svelte';
-  import { AsciiLayer, CopyValue, type AsciiStyleId } from '@aelytud/kronos-ui';
+  import { CopyValue } from '@aelytud/kronos-ui';
   import GameArt from './GameArt.svelte';
-  import { gameOf, type Scene } from '$lib/games.js';
+  import { gameOf } from '$lib/games.js';
   import { STATUS_WORD, formatUptime, isTransitioning, type Server } from '$lib/types/halcyon.js';
 
   interface Props {
@@ -29,10 +28,7 @@
     }
     return server.bannerRevision ? `/api/v1/servers/${server.id}/banner?v=${server.bannerRevision}` : null;
   });
-  const FIELD: Record<Scene, AsciiStyleId> = { blocks: 'life', fjord: 'wind', industry: 'contours', desert: 'grain', night: 'constellation' };
 </script>
-
-<div class="sb-field" aria-hidden="true"><AsciiLayer variant={FIELD[game.scene]} strength={0.18} speed={0.5} /></div>
 
 <div class="sb">
   <div class="sb-art">
@@ -57,7 +53,6 @@
 </div>
 
 <style>
-  .sb-field { position: absolute; inset: 0; z-index: -1; color: var(--ink); pointer-events: none; }
   .sb { position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--space-5); min-height: 232px; margin: 0 var(--s-gutter); padding: var(--space-6); border-radius: 18px; overflow: hidden; color: white; }
   .sb-art { position: absolute; inset: 0; z-index: -1; background: black; }
   .sb-art img { display: block; width: 100%; height: 100%; object-fit: cover; }

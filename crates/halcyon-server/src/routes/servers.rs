@@ -58,8 +58,8 @@ pub struct CreateServerRequest {
     pub dns_subdomain: Option<String>,
     /// Legacy alias for `dnsSubdomain`.
     pub dns_name: Option<String>,
-    #[serde(default)]
-    pub dns_public: bool,
+    /// Reachable from the internet; without it, yes where the domain allows public records.
+    pub dns_public: Option<bool>,
     /// Admin-only: exclude server from owner's contingent & lock resource edits for non-admins.
     #[serde(default)]
     pub quota_exempt: bool,
@@ -1222,11 +1222,9 @@ pub async fn create_server(
     .await?;
     let dns_srv = tpl.spec.dns.srv.clone();
     let dns_public = dns_sel.dns_fqdn.is_some()
-        && (req.dns_public
-            || (req.dns_domain_id.is_none()
-                && req.dns_subdomain.is_none()
-                && req.dns_name.is_none()
-                && dns_sel.domain.as_ref().is_some_and(|d| d.public_enabled)));
+        && req
+            .dns_public
+            .unwrap_or_else(|| dns_sel.domain.as_ref().is_some_and(|d| d.public_enabled));
 
     let initial_status = if req.start_immediately {
         ServerStatus::Starting
@@ -1521,6 +1519,7 @@ pub async fn update_server(
     });
     let old_srv_name = srv_record_name(&existing, old_fqdn.as_deref());
 
+    let mut default_public = existing.dns_public;
     let (dns_domain_id, dns_name, dns_fqdn) =
         if req.dns_domain_id.is_some() || req.dns_subdomain.is_some() || req.dns_name.is_some() {
             let domain_to_use = req.dns_domain_id.or(existing.dns_domain_id);
@@ -1545,6 +1544,10 @@ pub async fn update_server(
                     &state.config.dns.zone,
                 )
                 .await?;
+                // A first hostname is public by default, a changed one stays as it was.
+                if existing.dns_fqdn.is_none() {
+                    default_public = res.domain.as_ref().is_some_and(|d| d.public_enabled);
+                }
                 (res.domain.map(|d| d.id), res.dns_name, res.dns_fqdn)
             }
         } else {
@@ -1554,7 +1557,7 @@ pub async fn update_server(
                 existing.dns_fqdn.clone(),
             )
         };
-    let dns_public = dns_fqdn.is_some() && req.dns_public.unwrap_or(existing.dns_public);
+    let dns_public = dns_fqdn.is_some() && req.dns_public.unwrap_or(default_public);
 
     let next_lb = if let Some(new_lb_id) = req.load_balancer_id
         && Some(new_lb_id) != existing.load_balancer_id

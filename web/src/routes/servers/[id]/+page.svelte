@@ -29,6 +29,7 @@
     KeyValueEditor,
     ListSkeleton,
     Card,
+    PageGround,
     PageLayout,
     Progress,
     ResourceAccess,
@@ -1507,6 +1508,7 @@
   <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={backupBusy(b)}>{BACKUP_WORD[b.status] ?? b.status}</Status>
 {/snippet}
 
+<PageGround variant="wind" strength={0.3}>
 <PageLayout variant={tab === 'settings' ? 'settings' : 'default'} class={tab === 'console' ? 'sd-page sd-console-page' : 'sd-page'}>
   {#snippet header()}
     <header class="sd-head">
@@ -1958,6 +1960,7 @@
     {/if}
   {/snippet}
 </PageLayout>
+</PageGround>
 
 <Drawer
   bind:open={() => Boolean(editing) && !discardEdit, (next) => { if (!next) closeEditor(); }}

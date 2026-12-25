@@ -16,6 +16,7 @@
     ErrorState,
     ListSkeleton,
     PageHeader,
+    PageGround,
     PageLayout,
     Status,
     applyFilters,
@@ -337,6 +338,7 @@
   <Progress {label} value={pct(used, limit)} meta={text} live />
 {/snippet}
 
+<PageGround variant="life" strength={0.16}>
 <PageLayout>
   {#snippet header()}
     <PageHeader
@@ -574,6 +576,7 @@
     onconfirm={() => killTarget && void power(killTarget, 'kill')}
   />
 </PageLayout>
+</PageGround>
 
 <style>
   .hl-cover img, .hl-hero-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
