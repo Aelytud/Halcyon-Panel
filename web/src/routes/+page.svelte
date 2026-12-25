@@ -22,10 +22,8 @@
     pushToast,
     type ActiveFilter,
     type MenuItem,
-    BrandMark,
     Segmented,
-    Skeleton,
-    matchBrandIcon
+    Skeleton
   } from '@aelytud/kronos-ui';
   import GameArt from '$lib/components/GameArt.svelte';
   import { BLOCKER_TEXT, parseScheduling } from '$lib/scheduling.js';
@@ -526,10 +524,9 @@
         {#each filtered as srv (srv.id)}
           {@const v = sv(srv)}
           {@const addr = primaryAddress(srv)}
-          {@const logo = matchBrandIcon({ name: srv.templateSlug, slug: srv.templateSlug })}
           <li class="sv-row" data-key-scope data-status={srv.status}>
             <a class="sv-main" href={`/servers/${srv.id}`}>
-              <span class="sv-glyph">{#if logo}<BrandMark icon={logo} size={18} />{:else}<GameArt name={gameOf(srv.templateSlug).name} scene={gameOf(srv.templateSlug).scene} art={gameOf(srv.templateSlug).art} steam={gameOf(srv.templateSlug).steam} seed={srv.id} />{/if}</span>
+              <span class="sv-glyph"><GameArt name={gameOf(srv.templateSlug).name} scene={gameOf(srv.templateSlug).scene} art={gameOf(srv.templateSlug).art} steam={gameOf(srv.templateSlug).steam} seed={srv.id} dim={srv.status === 'stopped'} /></span>
               <span class="sv-title">
                 <strong>{srv.name}</strong>
                 <span class="u-muted">{gameOf(srv.templateSlug).name} · {srv.activeNode || srv.preferredNode || 'auto'}{srv.ownerName ? ` · ${srv.ownerName}` : ''}</span>

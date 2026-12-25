@@ -7,7 +7,8 @@ COPY package.json package-lock.json ./
 # @aelytud/kronos-ui comes from the KronosUI GitHub release (public tarball URL, no token).
 RUN npm ci --no-audit --no-fund
 COPY . .
-RUN npm run build
+# nginx runs as another user: a picture saved with narrow rights would answer 403.
+RUN npm run build && chmod -R a+rX build
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
