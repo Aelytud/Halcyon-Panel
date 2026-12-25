@@ -4,6 +4,7 @@
     RefreshButton,
     Callout,
     ClusterNodes,
+    errorMessage,
     type ClusterNode as KronosClusterNode,
     type ClusterResourceSummary
   } from '@aelytud/kronos-ui';
@@ -26,9 +27,11 @@
   let connected = $state(false);
   let loaded = $state(false);
   let infoMessage = $state<string | null>(null);
+  /** The list itself did not come, as opposed to a cluster that is away. */
+  let failed = $state<string | null>(null);
   let selectedId = $state<string | null>(null);
 
-  async function loadNodes(): Promise<void> {
+  async function loadNodes(): Promise<boolean> {
     try {
       const [res, list] = await Promise.all([
         refreshNodes(),
@@ -36,19 +39,22 @@
       ]);
       connected = res.clusterConnected;
       infoMessage = res.message || null;
+      failed = null;
       nodes = res.nodes;
       if (list) {
         servers = list;
         syncServerAlerts(list);
       }
+      return true;
     } catch (err) {
-      infoMessage = err instanceof Error ? err.message : 'Failed loading nodes';
+      failed = errorMessage(err);
+      return false;
     } finally {
       loaded = true;
     }
   }
 
-  $effect(() => pollVisible(loadNodes, 15_000));
+  $effect(() => pollVisible(async () => void (await loadNodes()), 15_000));
 
   const byId = $derived(new Map(servers.map((s) => [s.id, s])));
 
@@ -311,22 +317,24 @@
   title="Nodes"
   description="Reservations and live usage across ready nodes"
   breadcrumbs={[{ label: 'Infrastructure' }]}
-  meta={connected ? [] : [{ value: 'Cluster not reachable', tone: 'warning' }]}
+  meta={connected || !loaded || failed ? [] : [{ value: 'Cluster not reachable', tone: 'warning' }]}
   loading={!loaded}
   primaryLabel={hasBreakdown ? 'Game servers' : undefined}
   otherLabel={hasBreakdown ? 'Everything else' : undefined}
   liveLabel={hasBreakdown ? 'In use now' : undefined}
   workloadsColumnLabel="Servers"
   primaryWorkloadsTitle="Game servers here"
-  emptyTitle="No Kubernetes nodes visible"
-  emptyDescription="Run Halcyon inside your cluster or give it a kubeconfig to see what each node has and what runs where."
+  emptyTitle={failed ? 'The nodes could not be loaded' : connected ? 'No nodes to see' : 'The cluster does not answer'}
+  emptyDescription={failed ?? (connected ? 'Halcyon needs permission to list nodes.' : 'Run Halcyon inside the cluster, or give it a kubeconfig. It keeps trying.')}
 >
   {#snippet actions()}
     <RefreshButton size="sm" variant="ghost" onrefresh={() => loadNodes()} />
   {/snippet}
 
   {#snippet before()}
-    {#if infoMessage}
+    {#if failed && nodes.length}
+      <Callout tone="danger" word="No connection">{failed} The figures are the last known ones.</Callout>
+    {:else if infoMessage}
       <Callout tone="warning" word="Cluster">{infoMessage}</Callout>
     {/if}
   {/snippet}

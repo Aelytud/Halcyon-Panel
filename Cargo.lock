@@ -1378,7 +1378,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-cli"
-version = "0.9.11"
+version = "0.9.12"
 dependencies = [
  "anyhow",
  "clap",
@@ -1400,9 +1400,10 @@ dependencies = [
 
 [[package]]
 name = "halcyon-core"
-version = "0.9.11"
+version = "0.9.12"
 dependencies = [
  "chrono",
+ "jiff 1.1.0",
  "kronos-auth",
  "kronos-config",
  "kronos-db",
@@ -1419,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-runtime"
-version = "0.9.11"
+version = "0.9.12"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1438,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-server"
-version = "0.9.11"
+version = "0.9.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1918,6 +1919,7 @@ checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
  "jiff-core 1.1.0",
  "jiff-static 1.1.0",
+ "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",

@@ -11,7 +11,6 @@
     keyboardActions, installKeyNav,
     kronosApps,
     pageTransition,
-    registerHotkey,
     type CommandGroup,
     type NavGroupDef,
     type NavItemDef,
@@ -53,35 +52,6 @@
     // The dashboard and node list supply both alert feeds themselves.
     if (page.url.pathname === '/' || page.url.pathname === '/nodes') return;
     return pollVisible(refreshShellAlerts, 30_000);
-  });
-
-  $effect(() => {
-    const unsubs = [
-      registerHotkey('g s', () => void goto('/'), { label: 'Servers', group: 'Navigation' }),
-      registerHotkey('g n', () => void goto('/servers/new'), {
-        label: 'Create server',
-        group: 'Navigation'
-      }),
-      registerHotkey('g t', () => void goto('/templates'), {
-        label: 'Templates & eggs',
-        group: 'Navigation'
-      }),
-      registerHotkey('g c', () => void goto('/nodes'), {
-        label: 'Cluster nodes',
-        group: 'Navigation'
-      }),
-      registerHotkey('g a', () => void goto('/access'), {
-        label: 'Access & groups',
-        group: 'Navigation'
-      }),
-      registerHotkey('g k', () => void goto('/tokens'), {
-        label: 'API tokens',
-        group: 'Navigation'
-      })
-    ];
-    return () => {
-      for (const off of unsubs) off();
-    };
   });
 
   const alertTimes = new SvelteMap<string, number>();
@@ -275,11 +245,11 @@
           <Callout tone="warning" word="No permissions assigned">
             Signed in as <strong>{session.user.displayName ?? session.user.username}</strong> with groups
             <code>{(session.user.groups ?? []).join(', ') || '(none)'}</code>.
-            Matching <code>grp-halcyon-*</code> Authentik groups are auto-discovered and start empty until an administrator grants permissions on the Access page.
+            None of them may use Halcyon yet.
           </Callout>
           <EmptyState
-            title="Waiting for server permissions"
-            description="Ask a Halcyon administrator to configure permissions for your group or share a server with you."
+            title="Nothing to see yet"
+            description="Ask an administrator to allow your group on the Access page, or a friend to share a server with you."
           />
         </div>
       </div>

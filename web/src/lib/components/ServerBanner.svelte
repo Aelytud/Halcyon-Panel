@@ -75,7 +75,7 @@
   .sb h1 { margin: 0; font-size: 32px; line-height: 38px; font-weight: 650; letter-spacing: -0.025em; overflow-wrap: anywhere; }
   .sb p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); margin: 2px 0 0; font-size: 16px; line-height: 24px; color: rgb(255 255 255 / 0.86); }
   .sb strong { font-weight: 600; color: color-mix(in srgb, var(--success) 35%, white); }
-  .sb strong[data-s='stopped'] { color: white; }
+  .sb strong[data-s='stopped'], .sb strong[data-s='unknown'] { color: white; }
   .sb strong[data-s='degraded'], .sb strong[data-s='starting'], .sb strong[data-s='stopping'] { color: color-mix(in srgb, var(--warning) 55%, white); }
   .sb strong[data-s='failed'] { color: color-mix(in srgb, var(--danger) 50%, white); }
   .sb-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
@@ -86,5 +86,5 @@
   .sb-acts :global(.u-btn:not(.u-btn-primary):not(.u-btn-danger)) { background: rgb(10 12 16 / 0.72); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28); }
   .sb-acts :global(.u-btn:not(.u-btn-primary):not(.u-btn-danger):hover:not(:disabled)) { background: rgb(10 12 16 / 0.92); }
   .sb-acts :global(.u-btn-danger) { background: rgb(10 12 16 / 0.72); color: color-mix(in srgb, var(--danger) 45%, white); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 60%, white); }
-  @media (max-width: 640px) { .sb { padding: var(--space-4); } .sb-cover { width: 86px; height: 40px; border-radius: 8px; } .sb-cover.is-plain { width: 40px; } .sb h1 { font-size: 24px; line-height: 30px; } }
+  @media (max-width: 640px) { .sb { padding: var(--space-4); } .sb-cover:not(.is-plain) { display: none; } .sb-cover.is-plain { width: 40px; height: 40px; border-radius: 8px; } .sb h1 { font-size: 24px; line-height: 30px; } }
 </style>

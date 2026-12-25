@@ -12,6 +12,7 @@
     Dropdown,
     EmptyState,
     FilterBar,
+    ErrorState,
     ListSkeleton,
     PageHeader,
     PageLayout,
@@ -23,6 +24,7 @@
     type MenuItem,
     BrandMark,
     Segmented,
+    Skeleton,
     matchBrandIcon
   } from '@aelytud/kronos-ui';
   import GameArt from '$lib/components/GameArt.svelte';
@@ -52,6 +54,8 @@
   let servers = $state<Server[]>([]);
   let stats = $state<Record<string, ServerStats>>({});
   let loading = $state(true);
+  /** The list came through at least once; before that an empty list means nothing. */
+  let arrived = $state(false);
   let error = $state<string | null>(null);
   let search = $state('');
   let filters = $state<ActiveFilter[]>([]);
@@ -70,7 +74,6 @@
   let expect = $state<Record<string, { from: string; shown: Server['status']; until: number }>>({});
 
   async function loadServers(): Promise<void> {
-    error = null;
     try {
       const next = await api.get<Server[]>('/servers');
       const now = Date.now();
@@ -82,6 +85,8 @@
         return s;
       });
       syncServerAlerts(servers);
+      error = null;
+      arrived = true;
     } catch (err) {
       error = errorMessage(err);
     } finally {
@@ -111,7 +116,7 @@
   const nodes = $derived([...new Set(servers.map((s) => s.activeNode || s.preferredNode).filter((n): n is string => Boolean(n)))]);
   const templates = $derived([...new Set(servers.map((s) => s.templateSlug))]);
   const fields = $derived([
-    { key: 'status', label: 'Status', options: ['running', 'starting', 'stopping', 'stopped', 'degraded', 'failed'].map((v) => ({ value: v, label: v })) },
+    { key: 'status', label: 'Status', options: ['running', 'starting', 'stopping', 'stopped', 'degraded', 'failed'].map((v) => ({ value: v, label: STATUS_WORD[v] ?? v })) },
     { key: 'templateSlug', label: 'Template', options: templates.map((v) => ({ value: v, label: v })) },
     { key: 'node', label: 'Node', options: nodes.map((v) => ({ value: v, label: v })) },
     { key: 'ownerName', label: 'Owner' }
@@ -126,14 +131,13 @@
     )
   );
 
-  const problems = $derived(servers.filter((s) => s.status === 'failed' || s.status === 'degraded').length);
-
   /** Power actions in flight: the button shows it at once, the status follows optimistically. */
   let pending = $state<Record<string, Power>>({});
   const VERB: Record<Power, string> = { start: 'Starting', stop: 'Stopping', restart: 'Restarting', kill: 'Killing' };
 
   async function power(srv: Server, action: Power): Promise<void> {
     killTarget = null;
+    if (pending[srv.id]) return;
     pending = { ...pending, [srv.id]: action };
     const optimistic = action === 'start' || action === 'restart' ? 'starting' : 'stopping';
     expect = { ...expect, [srv.id]: { from: action === 'restart' ? 'running' : srv.status, shown: optimistic, until: Date.now() + 20_000 } };
@@ -160,11 +164,16 @@
       clusterNodes = (await refreshNodes()).nodes;
     } catch {
       clusterNodes = [];
+    } finally {
+      nodesTried = true;
     }
   }
+  let nodesTried = $state(false);
+  const mayNodes = $derived(isAccessLoaded() && hasAnyPerm('server.view', 'server.create', 'node.select'));
+  // The cluster card keeps its place while it loads, so the banner beside it does not change size.
+  const showNodes = $derived(mayNodes && (!nodesTried || clusterNodes.length > 0));
   $effect(() => {
-    if (!isAccessLoaded() || !hasAnyPerm('server.view', 'server.create', 'node.select')) return;
-    return pollVisible(loadNodes, 20_000);
+    if (mayNodes) return pollVisible(loadNodes, 20_000);
   });
   function nodeLoad(n: ClusterNode) {
     const cpuTotal = n.cpuAllocatableMilli || parseCpuMillicores(n.cpuCapacity);
@@ -199,9 +208,9 @@
     return [
       { label: 'Open console', onSelect: () => void goto(`/servers/${srv.id}`) },
       { label: 'Files', onSelect: () => void goto(`/servers/${srv.id}?tab=files`) },
-      { label: 'Server banner', onSelect: () => void goto(`/servers/${srv.id}?tab=settings`) },
-      { label: 'Change banner on this device', onSelect: () => chooseBanner(srv.id) },
-      { label: 'Reset banner on this device', disabled: !readPreference(bannerKey(srv.id)), onSelect: () => {
+      { label: 'Name and picture', onSelect: () => void goto(`/servers/${srv.id}?tab=settings`) },
+      { label: 'Other picture on this device', onSelect: () => chooseBanner(srv.id) },
+      { label: 'Usual picture on this device', disabled: !readPreference(bannerKey(srv.id)), onSelect: () => {
         try { localStorage.removeItem(bannerKey(srv.id)); }
         catch (err) {
           pushToast({ title: 'Could not reset banner', description: errorMessage(err), tone: 'danger' });
@@ -291,6 +300,9 @@
     };
     picker.click();
   }
+  /** A short list needs no search; one that is on stays visible, so nothing is hidden silently. */
+  const showFilters = $derived(view === 'list' || servers.length > 6 || filters.length > 0 || search !== '');
+
   /** By name only: a card never moves because it was started or got busier. */
   const sorted = $derived(filtered.slice().sort((a, b) => a.name.localeCompare(b.name)));
   /** Status text for people: the scheduler's verdict becomes one plain sentence. */
@@ -332,17 +344,23 @@
       breadcrumbs={[{ label: 'Game servers' }]}
       title="Servers"
       description="Create, start, and monitor game servers on the cluster."
-      meta={[{ value: servers.length, label: servers.length === 1 ? 'server' : 'servers' }]}
+      loading={loading}
+      meta={arrived ? [{ value: servers.length, label: servers.length === 1 ? 'server' : 'servers' }] : []}
     >
       {#snippet actions()}
         <Segmented items={[{ value: 'cards', label: 'Covers' }, { value: 'list', label: 'List' }]} value={view} onchange={setView} />
-        {#if canCreate}<Button variant="primary" icon="plus" shortcut="g n" href="/servers/new">Create server</Button>{/if}
+        {#if canCreate && (loading || servers.length)}<Button variant="primary" icon="plus" shortcut="g n" href="/servers/new">Create server</Button>{/if}
       {/snippet}
     </PageHeader>
   {/snippet}
 
-  {#if featured && !loading}
-    <div class="hl-top" class:has-nodes={clusterNodes.length > 0}>
+  {#if loading}
+    <div class="hl-top" class:has-nodes={showNodes} aria-busy="true">
+      <div class="hl-skel is-hero"><Skeleton shape="block" height="100%" /></div>
+      {#if showNodes}<div class="hl-skel is-hero"><Skeleton shape="block" height="100%" /></div>{/if}
+    </div>
+  {:else if featured}
+    <div class="hl-top" class:has-nodes={showNodes}>
       <section class="hl-hero" aria-label={featured.name} data-key-scope
         onfocusin={(event) => focused = event.target instanceof Element && event.target.matches(':focus-visible')} onfocusout={() => focused = false}>
         <!-- The whole banner opens the server; the address and the buttons lie on top of it. -->
@@ -388,7 +406,9 @@
         {/key}
       </section>
 
-      {#if clusterNodes.length}
+      {#if showNodes && !clusterNodes.length}
+        <div class="hl-skel is-hero" aria-busy="true"><Skeleton shape="block" height="100%" /></div>
+      {:else if clusterNodes.length}
         <aside class="hl-nodes" aria-label="Cluster">
           <div class="hl-nodes-head">
             <h2>Cluster</h2>
@@ -430,23 +450,29 @@
   {/if}
 
   <div class="sv-body">
-    {#if view === 'list'}
+    {#if showFilters && arrived}
       <FilterBar {fields} bind:filters bind:search searchPlaceholder="Search name, template or owner" summary={`${filtered.length} of ${servers.length}`} />
     {/if}
 
-    {#if error}
-      <Callout tone="danger" word="Error">{error}</Callout>
+    {#if error && arrived}
+      <Callout tone="danger" word="No connection">{error} This is the last known state; Halcyon keeps trying.</Callout>
     {/if}
 
-    {#if loading}
+    {#if loading && view === 'list'}
       <ListSkeleton rows={4} />
+    {:else if loading}
+      <div class="hl-grid" aria-busy="true">{#each [1, 2, 3] as i (i)}<div class="hl-skel is-card"><Skeleton shape="block" height="100%" /></div>{/each}</div>
+    {:else if !arrived}
+      <ErrorState title="The servers could not be loaded" description={error ?? undefined} onretry={() => void loadServers()} />
     {:else if filtered.length === 0}
       <EmptyState
         title={servers.length ? 'No server matches' : 'No servers yet'}
-        description={servers.length ? 'Change the search or remove a filter.' : 'Create one from a template or an imported Pterodactyl egg.'}
+        description={servers.length ? 'Change the search or remove a filter.' : canCreate ? 'Pick a game, choose a size, and Halcyon sets it up.' : 'Servers that somebody shares with you show up here.'}
       >
         {#snippet action()}
-          {#if canCreate && !servers.length}
+          {#if servers.length}
+            <Button onclick={() => ((search = ''), (filters = []))}>Show all servers</Button>
+          {:else if canCreate}
             <Button variant="primary" icon="plus" href="/servers/new">Create server</Button>
           {/if}
         {/snippet}
@@ -579,6 +605,11 @@
   .sv-stats :global(.u-progress-head), .sv-stats :global(.u-progress-meta) { color: var(--ink); }
   .hl-hero-stats :global(.u-progress-track) { background: rgb(255 255 255 / 0.22); }
 
+  .hl-skel :global(.u-skel) { height: 100%; border-radius: 14px; }
+  .hl-skel.is-hero { height: 300px; }
+  .hl-skel.is-hero :global(.u-skel) { border-radius: 18px; }
+  .hl-skel.is-card { aspect-ratio: 1 / 1; }
+
   /* Banner and cluster side by side */
   .hl-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr) 300px; }
@@ -616,11 +647,12 @@
   @media (max-width: 1100px) { .hl-top.has-nodes { grid-template-columns: minmax(0, 1fr); } }
   /* Status as a coloured word: no capsule, no dot. */
   .hl-state { font: inherit; color: var(--success); }
-  .hl-state[data-s='stopped'] { color: var(--ink-muted); }
+  .hl-card-title .hl-state[data-s='running'] { color: var(--success); }
+  .hl-state[data-s='stopped'], .hl-state[data-s='unknown'] { color: var(--ink-muted); }
   .hl-state[data-s='degraded'], .hl-state[data-s='starting'], .hl-state[data-s='stopping'] { color: var(--warning); }
   .hl-state[data-s='failed'] { color: var(--danger); }
   .hl-hero .hl-state { font-weight: 600; color: color-mix(in srgb, var(--success) 35%, white); }
-  .hl-hero .hl-state[data-s='stopped'] { color: rgb(255 255 255 / 0.7); }
+  .hl-hero .hl-state[data-s='stopped'], .hl-hero .hl-state[data-s='unknown'] { color: rgb(255 255 255 / 0.7); }
   .hl-hero .hl-state[data-s='degraded'], .hl-hero .hl-state[data-s='starting'], .hl-hero .hl-state[data-s='stopping'] { color: color-mix(in srgb, var(--warning) 55%, white); }
   .hl-hero .hl-state[data-s='failed'] { color: color-mix(in srgb, var(--danger) 50%, white); }
   .hl-hero-note { margin: var(--space-2) 0 0; min-height: 18px; font-size: 13px; line-height: 18px; color: rgb(255 255 255 / 0.85); }
@@ -630,7 +662,7 @@
   .hl-mini { min-height: 18px; line-height: 18px; }
   .hl-note { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
-  .hl-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-4); }
+  .hl-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: var(--space-4); }
   /* Hover only sharpens the edge: nothing lifts or zooms. */
   .hl-card { display: flex; flex-direction: column; border-radius: 14px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; transition: box-shadow 140ms ease; }
   .hl-card:hover { box-shadow: inset 0 0 0 1px var(--ink-subtle); }
@@ -654,7 +686,8 @@
   }
   /* One grid for the whole list: every row uses the same fixed columns, so addresses, numbers,
      states and buttons line up from row to row. */
-  .sv-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(200px, 1fr) 210px minmax(200px, 280px) 110px 216px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-100); overflow: hidden; }
+  .sv-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(200px, 1fr) 210px minmax(200px, 320px) 110px 216px; position: relative; border-radius: var(--radius-md); background: var(--bg-100); overflow: hidden; }
+  .sv-list::after { content: ''; position: absolute; inset: 0; z-index: 2; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line-strong); pointer-events: none; }
   .sv-row {
     position: relative;
     display: grid;

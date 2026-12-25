@@ -13,7 +13,7 @@ pub use config::{
     NetworkingConfig, TemplatesConfig,
 };
 pub use config_patch::{apply_config_patch, build_template_vars, substitute_placeholders};
-pub use cron::CronSchedule;
+pub use cron::{CronSchedule, validate_timezone};
 pub use dns::{
     CloudflareDnsConfig, DnsConfig, DnsScope, PublicDnsConfig, ServerDns, UnifiDnsConfig,
     is_valid_subdomain, is_valid_zone, plan_with_targets,

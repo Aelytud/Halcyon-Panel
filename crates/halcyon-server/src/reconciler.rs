@@ -196,7 +196,7 @@ pub fn spawn_schedule_runner(state: AppState, shutdown: CancellationToken) {
 
 async fn run_due_schedules(state: &AppState) {
     let rows = match sqlx::query(
-        "SELECT id, server_id, name, cron_expr, action, payload, last_run_at FROM schedules WHERE enabled = TRUE",
+        "SELECT id, server_id, name, cron_expr, timezone, action, payload, last_run_at FROM schedules WHERE enabled = TRUE",
     )
     .fetch_all(&state.db)
     .await
@@ -214,6 +214,7 @@ async fn run_due_schedules(state: &AppState) {
         let server_id: Uuid = r.get("server_id");
         let sched_name: String = r.get("name");
         let cron_expr: String = r.get("cron_expr");
+        let timezone: String = r.get("timezone");
         let action: String = r.get("action");
         let payload: serde_json::Value = r.get("payload");
         let last_run_at: Option<chrono::DateTime<Utc>> = r.get("last_run_at");
@@ -231,7 +232,7 @@ async fn run_due_schedules(state: &AppState) {
         let Ok(cron) = CronSchedule::parse(&cron_expr) else {
             continue;
         };
-        if !cron.matches(now) {
+        if !cron.matches(now, &timezone) {
             continue;
         }
 
@@ -240,25 +241,29 @@ async fn run_due_schedules(state: &AppState) {
             .execute(&state.db)
             .await;
 
-        let res = execute_scheduled_action(state, server_id, &action, &payload).await;
-        let status_label = if res.is_ok() { "ok" } else { "error" };
-        if let Err(err) = &res {
-            warn!(schedule_id = %sched_id, server_id = %server_id, action, error = %err, "scheduled task failed");
-        }
-        record_audit(
-            &state.db,
-            None,
-            &format!("schedule.{action}"),
-            "schedule",
-            Some(&sched_id.to_string()),
-            serde_json::json!({
-                "serverId": server_id,
-                "name": sched_name,
-                "status": status_label,
-                "error": res.err(),
-            }),
-        )
-        .await;
+        // On its own, so a slow backup or restart cannot make other schedules miss their minute.
+        let state = state.clone();
+        tokio::spawn(async move {
+            let res = execute_scheduled_action(&state, server_id, &action, &payload).await;
+            let status_label = if res.is_ok() { "ok" } else { "error" };
+            if let Err(err) = &res {
+                warn!(schedule_id = %sched_id, server_id = %server_id, action, error = %err, "scheduled task failed");
+            }
+            record_audit(
+                &state.db,
+                None,
+                &format!("schedule.{action}"),
+                "schedule",
+                Some(&sched_id.to_string()),
+                serde_json::json!({
+                    "serverId": server_id,
+                    "name": sched_name,
+                    "status": status_label,
+                    "error": res.err(),
+                }),
+            )
+            .await;
+        });
     }
 }
 
@@ -351,12 +356,8 @@ async fn execute_scheduled_action(
             .map_err(|e| e.to_string())?;
             let backup_id: Uuid = row.get("id");
             match driver.create_volume_snapshot(&server, &snap_name).await {
-                Ok(()) => {
-                    let _ = sqlx::query("UPDATE backups SET status = 'completed' WHERE id = $1")
-                        .bind(backup_id)
-                        .execute(&state.db)
-                        .await;
-                }
+                // `list_backups` marks it completed once the snapshot can be restored.
+                Ok(()) => {}
                 Err(err) => {
                     let _ = sqlx::query("UPDATE backups SET status = 'failed' WHERE id = $1")
                         .bind(backup_id)

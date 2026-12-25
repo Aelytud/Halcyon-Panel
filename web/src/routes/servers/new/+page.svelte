@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { fly } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
@@ -31,6 +32,7 @@
   import DnsNameField from '$lib/components/DnsNameField.svelte';
   import GameArt from '$lib/components/GameArt.svelte';
   import { gameOf } from '$lib/games.js';
+  import { BLOCKER_TEXT, parseScheduling } from '$lib/scheduling.js';
   import { getAccess, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
   import {
     formatMi,
@@ -71,7 +73,9 @@
   let loadBalancers = $state<LoadBalancer[]>([]);
   let myQuotas = $state<MyQuotasResponse | null>(null);
 
-  $effect(() => {
+  function loadAll(): void {
+    loadError = null;
+    loaded = false;
     void api.get<DnsInfo>('/dns').then((d) => (dnsInfo = d.enabled ? d : null)).catch(() => (dnsInfo = null));
     void api.get<LoadBalancer[]>('/load-balancers').then((lbs) => (loadBalancers = lbs)).catch(() => (loadBalancers = []));
     void api.get<MyQuotasResponse>('/quotas/me').then((q) => (myQuotas = q)).catch(() => (myQuotas = null));
@@ -93,7 +97,8 @@
       })
       .catch((err) => (loadError = errorMessage(err)))
       .finally(() => (loaded = true));
-  });
+  }
+  $effect(() => untrack(loadAll));
 
   // --- 1. Source ----------------------------------------------------------------------------
   let query = $state('');
@@ -137,14 +142,13 @@
   const gameChoices = $derived(
     families.map((f) => {
       const t = f.items[0]!;
-      const ports = [...new Set(t.spec.spec.ports.map((p) => p.port))].join(', ');
       return {
         id: f.key,
         title: f.name,
         description:
           f.items.length > 1
-            ? `${f.items.length} editions · ${f.items.map(editionName).slice(0, 3).join(', ')}${f.items.length > 3 ? ', …' : ''}`
-            : `${t.category} · ${formatMi(parseMemoryBytes(t.spec.spec.resources.limits.memory) / 1024 ** 2)} · port ${ports}`,
+            ? `${f.items.length} editions`
+            : `${t.category.replace(/^\w/, (c) => c.toUpperCase())}, ${formatMi(parseMemoryBytes(t.spec.spec.resources.limits.memory) / 1024 ** 2).replace('.0 ', ' ')} memory`,
         badge: f.items.length === 1 && t.source && t.source !== 'native' ? t.source : undefined
       };
     })
@@ -323,6 +327,18 @@
     return myQuotas.user;
   });
 
+  /** What is left of the contingent, naming only what is limited. */
+  const quotaText = $derived.by(() => {
+    const q = activeQuota;
+    if (!q) return '';
+    const left = [
+      q.cpuMillicores != null ? cores(Math.max(0, q.cpuMillicores - q.usage.cpuMillicores)) : null,
+      q.memoryMib != null ? `${Math.round((Math.max(0, q.memoryMib - q.usage.memoryMib) / 1024) * 10) / 10} GiB memory` : null,
+      q.storageGi != null ? `${Math.max(0, q.storageGi - q.usage.storageGi)} GiB disk` : null
+    ].filter((x): x is string => x !== null);
+    return left.length ? `Left in the contingent: ${left.join(', ')}. CPU and memory count only while a server runs.` : '';
+  });
+
   // The address follows the server name until you type your own.
   $effect(() => {
     const n = hostName(name);
@@ -332,12 +348,21 @@
 
   const nameProblem = $derived(!name.trim() ? 'Give the server a name.' : name.trim().length > 60 ? 'At most 60 characters.' : null);
   const port = $derived(tpl?.spec.spec.ports[0]);
+  const cores = (m: number) => `${cpuText(m)} ${cpuText(m) === '1' ? 'core' : 'cores'}`;
   const sizeOptions = $derived([
-    { value: 'small', label: `Small · ${cpuText(presets.small.cpu)} cores, ${presets.small.mem} GiB` },
-    { value: 'recommended', label: `Recommended · ${cpuText(base.cpu)} cores, ${base.mem} GiB` },
-    { value: 'large', label: `Large · ${cpuText(presets.large.cpu)} cores, ${presets.large.mem} GiB` },
+    { value: 'small', label: `Small: ${cores(presets.small.cpu)}, ${presets.small.mem} GiB` },
+    { value: 'recommended', label: `Recommended: ${cores(base.cpu)}, ${base.mem} GiB` },
+    { value: 'large', label: `Large: ${cores(presets.large.cpu)}, ${presets.large.mem} GiB` },
     { value: 'custom', label: 'Custom' }
   ]);
+
+  const num = (text: unknown): number => Number(String(text ?? '').trim().replace(',', '.'));
+  const cpuProblem = $derived(num(cpu) >= 0.1 ? undefined : 'At least 0.1 cores.');
+  const memoryProblem = $derived(num(memory) >= 0.25 ? undefined : 'At least 0.25 GiB.');
+  const diskProblem = $derived(num(disk) >= 1 ? undefined : 'At least 1 GiB.');
+  const sizeProblem = $derived(cpuProblem || memoryProblem || diskProblem ? 'Check the size: CPU, memory and disk need a number.' : null);
+  /** Only a server behind the load balancer gets a name. */
+  const useDns = $derived(Boolean(dnsInfo && exposure === 'loadbalancer' && port));
 
   /** The template's default image and the alternatives it allows (e.g. other Java versions). */
   const imageOptions = $derived.by(() => {
@@ -350,14 +375,14 @@
   async function create(ev: Event): Promise<void> {
     ev.preventDefault();
     nameTouched = true;
-    if (nameProblem || !tpl || !dnsValid) return;
+    if (!tpl || submitting) return;
+    submitError = nameProblem ?? sizeProblem ?? (useDns && !dnsValid ? 'The address is not ready yet. Check the name above.' : null);
+    if (submitError) return;
     submitting = true;
     submitError = null;
     fieldErrors = {};
-    const parsedCpu = parseFloat(cpu.replace(',', '.'));
-    const cpuLimitM = Math.max(100, Math.round((Number.isFinite(parsedCpu) && parsedCpu > 0 ? parsedCpu : base.cpu / 1000) * 1000));
-    const parsedMem = parseFloat(memory.replace(',', '.'));
-    const memLimitMi = Math.max(128, Math.round((Number.isFinite(parsedMem) && parsedMem > 0 ? parsedMem : base.mem) * 1024));
+    const cpuLimitM = Math.max(100, Math.round(num(cpu) * 1000));
+    const memLimitMi = Math.max(128, Math.round(num(memory) * 1024));
     const tplCpuReqM = parseCpuMillicores(tpl.spec.spec.resources.requests.cpu) || 500;
     const tplMemReqMi = Math.round(parseMemoryBytes(tpl.spec.spec.resources.requests.memory) / 1024 ** 2) || 1024;
     const cpuRequestM = Math.max(1, Math.min(cpuLimitM, tplCpuReqM));
@@ -373,7 +398,7 @@
         preferredNode: canSelectNode ? preferredNode || null : null,
         schedulingMode,
         storageClass: storageClass.trim() || undefined,
-        storageSizeGi: Math.max(1, Number(disk) || 20),
+        storageSizeGi: Math.max(1, Math.round(num(disk))),
         portExposure: exposure,
         envVars: Object.fromEntries(variables.filter((v) => v.key).map((v) => [v.key, v.value])),
         resourceLimits: {
@@ -384,7 +409,7 @@
         },
         startImmediately: startNow,
         ...(loadBalancerId ? { loadBalancerId } : {}),
-        ...(dnsInfo
+        ...(useDns
           ? {
               ...(dnsDomainId ? { dnsDomainId } : {}),
               dnsSubdomain: dnsName.trim().toLowerCase(),
@@ -411,19 +436,28 @@
   }
   let server = $state<Server | null>(null);
   let since = $state(0);
+  let pollError = $state<string | null>(null);
   const willStart = $derived(page.url.searchParams.get('start') !== '0');
 
+  const waiting = $derived.by(() => (failed ? parseScheduling(server?.statusMessage) : null));
+  const waitText = $derived.by(() => waiting?.blockers.map((b) => BLOCKER_TEXT[b]).join(' '));
   const stages = $derived<Stage[]>([
     { label: 'Save the server', detail: server ? `${server.k8sNamespace}/${server.slug}` : undefined },
     { label: 'Create the volume', detail: server ? `${server.storageSizeGi} GiB on ${server.storageClass}` : undefined },
     ...(willStart
       ? [
-          { label: 'Schedule on a node', detail: server?.activeNode ?? server?.preferredNode ?? undefined },
+          { label: 'Schedule on a node', detail: waiting ? waitText : (server?.activeNode ?? server?.preferredNode ?? undefined) },
           { label: 'Pull the image', detail: tplOf(server)?.spec.spec.image.default },
           { label: 'Start the game', detail: server && primaryAddress(server) ? `listening on ${primaryAddress(server)}` : undefined }
         ]
       : [])
   ]);
+
+  const problem = $derived.by(() => {
+    if (!failed) return pollError ? `Halcyon does not answer: ${pollError}` : undefined;
+    if (waiting) return undefined;
+    return server?.statusMessage ?? server?.clusterWarning ?? 'The server failed to start.';
+  });
 
   function tplOf(s: Server | null): TemplateRecord | undefined {
     return s ? templates.find((t) => t.slug === s.templateSlug) : undefined;
@@ -459,12 +493,12 @@
         const s = await api.get<Server>(`/servers/${encodeURIComponent(id)}`);
         if (cancelled) return;
         server = s;
-        const terminal = willStart
-          ? s.status === 'running' || s.status === 'failed' || s.status === 'degraded'
-          : true;
-        if (terminal) return;
-      } catch {
-        // Retry transiently unless unmounted.
+        pollError = null;
+        // Also after a problem: a server that waits for room starts by itself later.
+        if (!willStart || s.status === 'running') return;
+      } catch (err) {
+        if (cancelled) return;
+        pollError = errorMessage(err);
       }
       if (!cancelled) {
         timer = setTimeout(() => void poll(), 2000);
@@ -497,7 +531,7 @@
 <div class="nw-bg" aria-hidden="true"><AsciiLayer variant="contours" strength={0.20} /></div>
 <div class="u-main-col">
   <div class="u-flow">
-    <Steps numbered items={STEPS} current={stepIndex} failed={failed} onselect={(i) => { if (i === 0 && phase === 'setup') void goto('/servers/new'); }} />
+    <Steps numbered items={STEPS} current={stepIndex} failed={phase === 'deploy' && failed && !waiting} onselect={(i) => { if (i === 0 && phase === 'setup') void goto('/servers/new'); }} />
 
     {#if phase === 'source'}
       <section in:slideIn class="u-flow-card" aria-labelledby="nw-title">
@@ -511,9 +545,9 @@
         {/if}
 
         {#if sourceTab === 'game'}
-          <Input bind:value={query} icon="search" placeholder="Find a game" label="Game" />
+          <Input bind:value={query} icon="search" placeholder="Find a game" aria-label="Find a game" />
           {#if loadError}
-            <Callout tone="danger" word="Error">Could not load the games: {loadError}</Callout>
+            <Callout tone="danger" word="Not loaded">{loadError}{#snippet action()}<Button size="sm" icon="refresh" onclick={loadAll}>Try again</Button>{/snippet}</Callout>
           {:else if !loaded}
             <ListSkeleton rows={4} icon />
           {:else if !shownTemplates.length}
@@ -534,14 +568,14 @@
         {:else}
           <p class="nw-help">In Pterodactyl or Pelican, open the egg and choose <em>Export</em>. Drop the JSON file here, or paste its contents.</p>
           <FileDrop
-            title="Drop Pterodactyl egg JSON or"
-            hint="Pterodactyl or Pelican .json export"
+            title="Drop the egg here or"
+            hint="A .json file"
             accept=".json,application/json"
             multiple={false}
             onfiles={(files) => void readEggFiles(files)}
           />
           <Textarea bind:value={eggJson} label="Egg JSON" rows={8} placeholder={'{ "name": "Paper", "docker_images": { … } }'} />
-          <Checkbox bind:checked={eggOverwrite} label="Overwrite existing template with the same ID" />
+          <Checkbox bind:checked={eggOverwrite} label="Replace a template with the same ID" />
           {#if eggError}<Callout tone="danger" word="Not imported">{eggError}</Callout>{/if}
           <footer class="u-flow-foot">
             <Button variant="ghost" icon="chevron-left" onclick={() => (sourceTab = 'game')}>Back</Button>
@@ -551,7 +585,12 @@
         {/if}
       </section>
     {:else if phase === 'setup'}
-      {#if !tpl && loaded}
+      {#if !tpl && loaded && loadError}
+        <section in:slideIn class="u-flow-card">
+          <Callout tone="danger" word="Not loaded">{loadError}</Callout>
+          <footer class="u-flow-foot"><Button variant="ghost" icon="chevron-left" href="/servers/new">Back</Button><span class="u-flow-foot-spacer"></span><Button icon="refresh" onclick={loadAll}>Try again</Button></footer>
+        </section>
+      {:else if !tpl && loaded}
         <section in:slideIn class="u-flow-card">
           <Callout tone="danger" word="Missing">There is no game called “{templateParam}”. It may have been removed.</Callout>
           <footer class="u-flow-foot"><Button variant="ghost" icon="chevron-left" href="/servers/new">Back</Button></footer>
@@ -580,7 +619,7 @@
               oninput={() => (nameTouched = true)}
               error={(nameTouched && nameProblem) || fieldErrors.name || undefined}
             />
-            {#if dnsInfo && exposure === 'loadbalancer' && port}
+            {#if dnsInfo && useDns && port}
               <div oninput={() => (dnsTouched = true)}>
                 <DnsNameField info={dnsInfo} bind:domainId={dnsDomainId} bind:name={dnsName} bind:isPublic={dnsPublic} bind:valid={dnsValid} srv={srvGame} port={port.port} error={fieldErrors.dnsName} />
               </div>
@@ -588,10 +627,10 @@
             {#if loadBalancers.length > 1 && exposure === 'loadbalancer'}
               <Select
                 bind:value={loadBalancerId}
-                label="Load balancer / route"
+                label="Load balancer"
                 options={loadBalancers.map((lb) => ({
                   value: lb.id,
-                  label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ports ${lb.portRangeStart} to ${lb.portRangeEnd}`
+                  label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''}, ports ${lb.portRangeStart} to ${lb.portRangeEnd}`
                 }))}
               />
             {/if}
@@ -604,16 +643,12 @@
               {/if}
             </div>
             {#if activeQuota && !activeQuota.quotaDisabled}
-              <Callout tone="info" word="Contingent">
-                CPU running: <strong>{(activeQuota.usage.cpuMillicores / 1000).toFixed(1)}</strong>{activeQuota.cpuMillicores != null ? ` / ${(activeQuota.cpuMillicores / 1000).toFixed(1)} cores` : ' (unlimited)'}
-                · Memory running: <strong>{(activeQuota.usage.memoryMib / 1024).toFixed(1)}</strong>{activeQuota.memoryMib != null ? ` / ${(activeQuota.memoryMib / 1024).toFixed(1)} GiB` : ' (unlimited)'}
-                · Storage: <strong>{activeQuota.usage.storageGi}</strong>{activeQuota.storageGi != null ? ` / ${activeQuota.storageGi} GiB` : ' (unlimited)'}
-              </Callout>
+              <p class="nw-help">{quotaText}</p>
             {/if}
             {#if isAdmin()}
               <Switch
-                label="Event / quota-exempt server"
-                description="Exclude this server from the owner's contingent and lock CPU, memory, and storage specs for non-admins."
+                label="Event server"
+                description="Does not count towards the contingent of its owner. Only administrators can change its size."
                 checked={quotaExempt}
                 onchange={(v) => (quotaExempt = v)}
               />
@@ -624,9 +659,9 @@
             <h2>Size</h2>
             <Select value={size} label="Preset" options={sizeOptions} onchange={(v) => applySize(v as typeof size)} />
             <div class="nw-3">
-              <Input bind:value={cpu} label="CPU (cores)" hint="0.5 is half a core" mono inputmode="decimal" error={fieldErrors.cpu || undefined} oninput={() => (size = 'custom')} />
-              <Input bind:value={memory} label="Memory (GiB)" mono inputmode="decimal" error={fieldErrors.memory || undefined} oninput={() => (size = 'custom')} />
-              <Input bind:value={disk} label="Disk (GiB)" type="number" mono error={fieldErrors.storageSizeGi || undefined} oninput={() => (size = 'custom')} />
+              <Input bind:value={cpu} label="CPU (cores)" hint="0.5 is half a core" mono inputmode="decimal" error={fieldErrors.cpu || cpuProblem} oninput={() => (size = 'custom')} />
+              <Input bind:value={memory} label="Memory (GiB)" mono inputmode="decimal" error={fieldErrors.memory || memoryProblem} oninput={() => (size = 'custom')} />
+              <Input bind:value={disk} label="Disk (GiB)" inputmode="numeric" mono error={fieldErrors.storageSizeGi || diskProblem} oninput={() => (size = 'custom')} />
             </div>
           </section>
 
@@ -674,15 +709,15 @@
     {:else}
       <div in:slideIn>
         <StartCard
-          title={done ? (willStart ? `${server?.name} is running` : `${server?.name} is created`) : failed ? `${server?.name} did not start` : `Setting up ${server?.name ?? '…'}`}
+          title={done ? (willStart ? `${server?.name} is running` : `${server?.name} is created`) : waiting ? `${server?.name} waits for a node` : failed ? `${server?.name} did not start` : `Setting up ${server?.name ?? '…'}`}
           sub={server ? [tplOf(server)?.name ?? server.templateSlug, server.activeNode].filter(Boolean).join(' · ') : undefined}
           since={since || undefined}
-          state={done ? 'done' : failed ? 'failed' : 'running'}
-          word={done && !willStart ? 'Created' : undefined}
+          state={done ? 'done' : failed && !waiting ? 'failed' : 'running'}
+          word={done && !willStart ? 'Created' : waiting ? 'Waiting' : undefined}
           steps={stages.map((st, i) => ({ label: st.label, detail: i < current || (i === current && !done) ? st.detail : undefined }))}
           {current}
-          problem={failed ? (server?.statusMessage ?? server?.clusterWarning ?? 'The server failed to start.') : undefined}
-          note={done ? 'You can leave this page; the server keeps running.' : failed ? 'Open the server to read its console and fix the cause.' : 'You can leave the page; setup carries on.'}
+          problem={problem}
+          note={done ? 'You can leave this page; the server keeps running.' : waiting ? 'It starts by itself once a node has room. You can leave this page.' : failed ? 'Open the server to read its console and fix the cause.' : 'You can leave the page; setup carries on.'}
         >
           {#snippet mark()}{@const t = tplOf(server)}{#if t}{@render cover(t)}{:else}<span class="nw-cover"></span>{/if}{/snippet}
           {#if server && primaryAddress(server) && (done || failed)}
@@ -726,6 +761,7 @@
   .nw-addr { animation: nw-rise 260ms 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
   @media (prefers-reduced-motion: reduce) {
+    .nw-addr { animation: none; }
   }
 
   @media (max-width: 720px) {

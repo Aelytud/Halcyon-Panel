@@ -7,9 +7,9 @@ use chrono::Utc;
 use halcyon_core::{
     AuditLogRecord, BackupRecord, CronSchedule, ModEntry, PortExposure, PortProtocol,
     ScheduleRecord, ServerPort, ServerStats, ServerStatus, apply_config_patch, build_template_vars,
-    can_access_server,
+    can_access_server, validate_timezone,
 };
-use halcyon_runtime::RuntimeError;
+use halcyon_runtime::{RuntimeError, VolumeSnapshotStatus};
 use serde::Deserialize;
 use sqlx::Row;
 use uuid::Uuid;
@@ -75,6 +75,8 @@ pub struct CreateScheduleRequest {
     #[serde(default)]
     pub name: String,
     pub cron_expr: String,
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
     pub action: String,
     #[serde(default)]
     pub payload: serde_json::Value,
@@ -87,6 +89,7 @@ pub struct CreateScheduleRequest {
 pub struct UpdateScheduleRequest {
     pub name: Option<String>,
     pub cron_expr: Option<String>,
+    pub timezone: Option<String>,
     pub action: Option<String>,
     pub payload: Option<serde_json::Value>,
     pub enabled: Option<bool>,
@@ -100,6 +103,10 @@ pub struct AuditQuery {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_timezone() -> String {
+    "UTC".to_string()
 }
 
 pub async fn reinstall_server(
@@ -607,6 +614,21 @@ pub async fn delete_mod(
     Err(AppError::NotFound(format!("mod '{name}' not found")))
 }
 
+/// What a backup is by now, from the snapshot the cluster reports for it. An order whose snapshot
+/// never showed up counts as failed after ten minutes instead of being "creating" for good.
+fn backup_status<'a>(
+    known: &'a str,
+    snap: Option<&VolumeSnapshotStatus>,
+    age: chrono::Duration,
+) -> &'a str {
+    match snap {
+        Some(s) if s.error.is_some() => "failed",
+        Some(s) if s.ready_to_use => "completed",
+        None if known == "creating" && age > chrono::Duration::minutes(10) => "failed",
+        _ => known,
+    }
+}
+
 pub async fn list_backups(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
@@ -651,17 +673,9 @@ pub async fn list_backups(
             let Some(snap_name) = rec.snapshot_name.as_deref() else {
                 continue;
             };
-            let Some(snap) = snaps.get(snap_name) else {
-                continue;
-            };
-            let next_status = if snap.error.is_some() {
-                "failed"
-            } else if snap.ready_to_use {
-                "completed"
-            } else {
-                rec.status.as_str()
-            };
-            let next_size = snap.restore_size_bytes.or(rec.size_bytes);
+            let snap = snaps.get(snap_name);
+            let next_status = backup_status(&rec.status, snap, Utc::now() - rec.created_at);
+            let next_size = snap.and_then(|s| s.restore_size_bytes).or(rec.size_bytes);
             if next_status != rec.status || next_size != rec.size_bytes {
                 let _ =
                     sqlx::query("UPDATE backups SET status = $2, size_bytes = $3 WHERE id = $1")
@@ -719,22 +733,15 @@ pub async fn create_backup(
     let backup_id: Uuid = row.get("id");
     let created_at = row.get("created_at");
 
-    let status = match driver.create_volume_snapshot(&server, &snap_name).await {
-        Ok(()) => "completed",
-        Err(err) => {
-            let _ = sqlx::query("UPDATE backups SET status = 'failed' WHERE id = $1")
-                .bind(backup_id)
-                .execute(&state.db)
-                .await;
-            return Err(AppError::from(err));
-        }
-    };
-
-    sqlx::query("UPDATE backups SET status = $2 WHERE id = $1")
-        .bind(backup_id)
-        .bind(status)
-        .execute(&state.db)
-        .await?;
+    // Kubernetes only took the order here. `list_backups` marks it completed once the snapshot can
+    // be restored, or failed when the storage reports an error.
+    if let Err(err) = driver.create_volume_snapshot(&server, &snap_name).await {
+        let _ = sqlx::query("UPDATE backups SET status = 'failed' WHERE id = $1")
+            .bind(backup_id)
+            .execute(&state.db)
+            .await;
+        return Err(AppError::from(err));
+    }
 
     record_audit(
         &state.db,
@@ -755,7 +762,7 @@ pub async fn create_backup(
             backend: "longhorn-snapshot".to_string(),
             snapshot_name: Some(snap_name),
             size_bytes: None,
-            status: status.to_string(),
+            status: "creating".to_string(),
             created_at,
         }),
     ))
@@ -834,7 +841,7 @@ pub async fn list_schedules(
         ));
     }
     let rows = sqlx::query(
-        "SELECT id, server_id, name, cron_expr, action, payload, enabled, last_run_at, created_at FROM schedules WHERE server_id = $1 ORDER BY created_at DESC",
+        "SELECT id, server_id, name, cron_expr, timezone, action, payload, enabled, last_run_at, created_at FROM schedules WHERE server_id = $1 ORDER BY created_at DESC",
     )
     .bind(id)
     .fetch_all(&state.db)
@@ -847,6 +854,7 @@ pub async fn list_schedules(
                 server_id: r.get("server_id"),
                 name: r.get("name"),
                 cron_expr: r.get("cron_expr"),
+                timezone: r.get("timezone"),
                 action: r.get("action"),
                 payload: r.get("payload"),
                 enabled: r.get("enabled"),
@@ -871,13 +879,14 @@ pub async fn create_schedule(
         ));
     }
     CronSchedule::parse(&req.cron_expr).map_err(AppError::BadRequest)?;
+    validate_timezone(&req.timezone).map_err(AppError::BadRequest)?;
     validate_schedule_action(&req.action)?;
 
     let row = sqlx::query(
         r"
-        INSERT INTO schedules (server_id, name, cron_expr, action, payload, enabled)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING id, server_id, name, cron_expr, action, payload, enabled, last_run_at, created_at
+        INSERT INTO schedules (server_id, name, cron_expr, action, payload, enabled, timezone)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id, server_id, name, cron_expr, timezone, action, payload, enabled, last_run_at, created_at
         ",
     )
     .bind(id)
@@ -886,6 +895,7 @@ pub async fn create_schedule(
     .bind(&req.action)
     .bind(&req.payload)
     .bind(req.enabled)
+    .bind(&req.timezone)
     .fetch_one(&state.db)
     .await?;
 
@@ -894,6 +904,7 @@ pub async fn create_schedule(
         server_id: row.get("server_id"),
         name: row.get("name"),
         cron_expr: row.get("cron_expr"),
+        timezone: row.get("timezone"),
         action: row.get("action"),
         payload: row.get("payload"),
         enabled: row.get("enabled"),
@@ -929,7 +940,7 @@ pub async fn update_schedule(
     }
 
     let existing = sqlx::query(
-        "SELECT id, server_id, name, cron_expr, action, payload, enabled, last_run_at, created_at FROM schedules WHERE id = $1 AND server_id = $2",
+        "SELECT id, server_id, name, cron_expr, timezone, action, payload, enabled, last_run_at, created_at FROM schedules WHERE id = $1 AND server_id = $2",
     )
     .bind(schedule_id)
     .bind(id)
@@ -947,6 +958,13 @@ pub async fn update_schedule(
         }
         None => existing.get("cron_expr"),
     };
+    let timezone: String = match req.timezone {
+        Some(tz) => {
+            validate_timezone(&tz).map_err(AppError::BadRequest)?;
+            tz
+        }
+        None => existing.get("timezone"),
+    };
     let action = match req.action {
         Some(a) => {
             validate_schedule_action(&a)?;
@@ -960,9 +978,9 @@ pub async fn update_schedule(
     let row = sqlx::query(
         r"
         UPDATE schedules
-        SET name = $3, cron_expr = $4, action = $5, payload = $6, enabled = $7
+        SET name = $3, cron_expr = $4, action = $5, payload = $6, enabled = $7, timezone = $8
         WHERE id = $1 AND server_id = $2
-        RETURNING id, server_id, name, cron_expr, action, payload, enabled, last_run_at, created_at
+        RETURNING id, server_id, name, cron_expr, timezone, action, payload, enabled, last_run_at, created_at
         ",
     )
     .bind(schedule_id)
@@ -972,6 +990,7 @@ pub async fn update_schedule(
     .bind(&action)
     .bind(&payload)
     .bind(enabled)
+    .bind(&timezone)
     .fetch_one(&state.db)
     .await?;
 
@@ -980,6 +999,7 @@ pub async fn update_schedule(
         server_id: row.get("server_id"),
         name: row.get("name"),
         cron_expr: row.get("cron_expr"),
+        timezone: row.get("timezone"),
         action: row.get("action"),
         payload: row.get("payload"),
         enabled: row.get("enabled"),
@@ -1084,4 +1104,32 @@ fn rows_to_audit_logs(rows: &[sqlx::postgres::PgRow]) -> Vec<AuditLogRecord> {
             created_at: r.get("created_at"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_backup_is_done_only_when_its_snapshot_is_usable() {
+        let snap = |ready_to_use, error: Option<&str>| VolumeSnapshotStatus {
+            ready_to_use,
+            error: error.map(str::to_string),
+            ..Default::default()
+        };
+        let fresh = Duration::seconds(5);
+        let status =
+            |snap: Option<&VolumeSnapshotStatus>, age| backup_status("creating", snap, age);
+        assert_eq!(status(Some(&snap(false, None)), fresh), "creating");
+        assert_eq!(status(Some(&snap(true, None)), fresh), "completed");
+        assert_eq!(status(Some(&snap(false, Some("full"))), fresh), "failed");
+        assert_eq!(status(None, fresh), "creating");
+        assert_eq!(status(None, Duration::hours(1)), "failed");
+        assert_eq!(
+            backup_status("completed", None, Duration::hours(1)),
+            "completed"
+        );
+    }
 }

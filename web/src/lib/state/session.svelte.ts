@@ -1,5 +1,6 @@
 import { createSession, type NotificationItem } from "@aelytud/kronos-ui";
 import { api } from "../api/client.js";
+import { BLOCKER_TEXT, parseScheduling } from "../scheduling.js";
 import type { Access, NodesResponse, Server } from "../types/halcyon.js";
 
 /** The signed-in user (`/api/v1/auth/*`, shared by every Kronos app). */
@@ -124,6 +125,12 @@ export async function loadShellState(): Promise<void> {
   }
 }
 
+/** A server's message for the menu: the scheduler's long verdict becomes one plain sentence. */
+function plainMessage(message: string | null | undefined): string | null {
+  const blocker = parseScheduling(message)?.blockers[0];
+  return blocker ? BLOCKER_TEXT[blocker] : (message ?? null);
+}
+
 export function getShellAlerts(): Omit<NotificationItem, "time" | "read">[] {
   const alerts: Omit<NotificationItem, "time" | "read">[] = [];
   if (nodesState && !nodesState.clusterConnected) {
@@ -143,7 +150,7 @@ export function getShellAlerts(): Omit<NotificationItem, "time" | "read">[] {
           title: `Node ${node.name} is not ready`,
           detail: "Servers scheduled on this node may fail to start.",
           tone: "warning",
-          status: "NotReady",
+          status: "Not ready",
           href: "/nodes",
         });
       }
@@ -156,11 +163,11 @@ export function getShellAlerts(): Omit<NotificationItem, "time" | "read">[] {
         id: `server:${srv.id}:${srv.status}`,
         title: srv.status === "failed" ? `${srv.name} failed` : `${srv.name} is unhealthy`,
         detail:
-          srv.statusMessage ||
+          plainMessage(srv.statusMessage) ||
           srv.clusterWarning ||
-          "Open the server to inspect its console and status.",
+          "Open the server to read its console.",
         tone: srv.status === "failed" ? "danger" : "warning",
-        status: srv.status === "failed" ? "Failed" : "Degraded",
+        status: srv.status === "failed" ? "Down" : "Unhealthy",
         href: `/servers/${srv.id}`,
       });
     }

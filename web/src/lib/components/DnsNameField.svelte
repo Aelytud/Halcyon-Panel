@@ -58,13 +58,13 @@
   const shape = $derived.by(() => {
     if (!clean) {
       if (hasDomains && apexAllowed) return null;
-      if (hasDomains && !allowClear) return 'Enter a subdomain (apex/root is disabled on this domain).';
+      if (hasDomains && !allowClear) return 'Enter a name.';
       return null;
     }
     if (hasDomains) {
       return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(clean)
         ? null
-        : 'Use lowercase letters, digits, hyphens, and optional dots.';
+        : 'Use letters, digits, hyphens and dots.';
     }
     return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(clean)
       ? null
@@ -89,7 +89,8 @@
         const result = await api.get<DnsNameCheck>(`/dns/check?${q}`);
         check = { key, result };
       } catch {
-        check = null;
+        // The check itself failed: saving decides, a name must not stay "checking" for good.
+        check = { key, result: { available: true } };
       }
     }, 260);
     return () => clearTimeout(timer);
@@ -121,10 +122,10 @@
     <div class="dn-grid">
       <Input
         bind:value={name}
-        label={apexAllowed ? 'Subdomain (optional)' : 'Subdomain'}
+        label="Address"
         optional={apexAllowed}
         mono
-        placeholder={apexAllowed ? 'Leave blank for root domain' : 'survival'}
+        placeholder={apexAllowed ? 'Empty for the domain itself' : 'survival'}
         autocomplete="off"
         spellcheck={false}
         error={shape ?? taken ?? error ?? undefined}
@@ -154,18 +155,18 @@
 
   <p class="dn-say" aria-live="polite">
     {#if !clean && !apexAllowed}
-      Choose a subdomain under <strong class="u-mono">{activeZone}</strong> (internal cluster IPs stay hidden).
+      <span>The name players type, under <strong class="u-mono">{activeZone}</strong>.</span>
     {:else if pending}
       <span class="dn-dot is-wait" aria-hidden="true"></span>Checking {fqdn}…
     {:else if !shape && !taken}
-      <span class="dn-dot is-ok" aria-hidden="true"><Icon name="check" size={10} /></span>Players join at <strong class="u-mono">{address}</strong>{srv ? ', no port needed (SRV)' : ''}.
+      <span class="dn-dot is-ok" aria-hidden="true"><Icon name="check" size={10} /></span><span>Players join at <strong class="u-mono">{address}</strong>{srv ? ', without a port' : ''}.</span>
     {/if}
   </p>
 
   {#if (info.public || activeDomain?.publicEnabled) && (clean || apexAllowed)}
     <Switch
-      label="Publish publicly (Cloudflare + internal UniFi DNS)"
-      description="Publishes public records on Cloudflare (DNS-only) and internal LAN records on UniFi."
+      label="Reachable from the internet"
+      description="Otherwise the name only works in the home network."
       checked={isPublic}
       onchange={(v) => (isPublic = v)}
     />

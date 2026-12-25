@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { pollVisible } from '$lib/poll.js';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -15,6 +16,7 @@
     CopyValue,
     Drawer,
     EmptyState,
+    ErrorState,
     FileBrowser,
     FilterBar,
     applyFilters,
@@ -22,14 +24,13 @@
     Input,
     KeyValue,
     KeyValueEditor,
-    NumberInput,
+    ListSkeleton,
     Card,
     PageLayout,
     Progress,
     ResourceAccess,
-    Section,
     Select,
-    SettingRow,
+    Skeleton,
     Sparkline,
     Status,
     StickySaveBar,
@@ -96,23 +97,17 @@
     permissions: string[];
   }
 
-  const ROLE_OPTIONS: { value: ServerRole; label: string }[] = [
-    { value: 'viewer', label: 'Viewer' },
-    { value: 'operator', label: 'Admin' },
-    { value: 'co_owner', label: 'Co-Owner' },
-    { value: 'custom', label: 'Custom' }
-  ];
   const ROLE_LABELS: Record<ServerRole, string> = {
-    viewer: 'Viewer (read-only)',
-    operator: 'Admin (operator)',
-    co_owner: 'Co-Owner (superuser)',
+    viewer: 'Viewer',
+    operator: 'Admin',
+    co_owner: 'Co-owner',
     custom: 'Custom'
   };
   const ROLE_DESCRIPTIONS: Record<ServerRole, string> = {
-    viewer: 'Read-only access: view status, live console logs, and browse files.',
-    operator: 'Day-to-day server administration: power, console commands, files, backups, schedules, mods, and settings.',
-    co_owner: 'Full server superuser: all operator controls plus deleting the server and managing user/group access.',
-    custom: 'Choose individual permissions manually below.'
+    viewer: 'Sees the status, reads the console and browses files.',
+    operator: 'Runs the server: power, commands, files, backups, schedules, mods and settings.',
+    co_owner: 'Everything an admin can do, and may delete the server and share it.',
+    custom: 'Pick each permission yourself.'
   };
 
   const GRANT_GROUPS: { title: string; perms: { key: string; label: string }[] }[] = [
@@ -191,7 +186,9 @@
   const canSelectNode = $derived(hasPerm('node.select'));
 
   // --- Tabs: ?tab= keeps the place on reload and makes tabs linkable ---------------
-  const tab = $derived(page.url.searchParams.get('tab') ?? 'console');
+  const wantedTab = $derived(page.url.searchParams.get('tab') ?? 'console');
+  // A link to a tab this person may not open leads to the console.
+  const tab = $derived.by(() => (tabs.some((t) => t.value === wantedTab) ? wantedTab : 'console'));
   function setTab(v: string): void {
     const url = new URL(page.url);
     if (v === 'console') url.searchParams.delete('tab');
@@ -224,6 +221,9 @@
     schedules = [];
     mods = [];
     entries = [];
+    audit = [];
+    loadErrors = {};
+    arrived = {};
     editing = null;
     cpuHistory = [];
     memHistory = [];
@@ -261,9 +261,10 @@
     };
   });
 
+  const templateSlug = $derived(server?.templateSlug);
   $effect(() => {
-    const slug = server?.templateSlug;
-    if (!slug || template?.slug === slug) return;
+    const slug = templateSlug;
+    if (!slug) return;
     void api
       .get<TemplateRecord[]>('/templates')
       .then((list) => {
@@ -274,16 +275,25 @@
       .catch(() => {});
   });
 
+  /** The power action on its way: its button spins and the others wait, so nothing is sent twice. */
+  let acting = $state<Power | null>(null);
+  const POWER_WORD: Record<Power, string> = { start: 'Starting', stop: 'Stopping', restart: 'Restarting', kill: 'Killing' };
   async function power(action: Power): Promise<void> {
+    if (acting) return;
+    acting = action;
+    const id = serverId;
     try {
-      server = await api.post<Server>(`/servers/${serverId}/power`, { action });
-      pushToast({ title: `${server.name}: ${action}`, tone: 'info' });
+      const next = await api.post<Server>(`/servers/${id}/power`, { action });
+      if (id !== serverId) return;
+      server = next;
+      pushToast({ title: `${POWER_WORD[action]} ${server.name}`, tone: 'info' });
       if ((action === 'start' || action === 'restart') && canConsoleRead && (!socket || socket.readyState !== WebSocket.OPEN)) {
         connect(false);
       }
     } catch (err) {
-      pushToast({ title: 'Power action failed', description: errorMessage(err), tone: 'danger' });
+      pushToast({ title: `Could not ${action} ${server?.name ?? 'the server'}`, description: errorMessage(err), tone: 'danger' });
     } finally {
+      acting = null;
       confirm = null;
     }
   }
@@ -297,6 +307,18 @@
     return m > 0 ? String(Math.round(m / 100) / 10) : 'n/a';
   });
   const memLimit = $derived(server ? formatMi(parseMemoryBytes(server.resourceLimits.memoryLimit) / 1024 ** 2) : 'n/a');
+
+  /** A dialog's own action is running: its button spins until the answer is there. */
+  let working = $state(false);
+  async function once(work: () => Promise<void>): Promise<void> {
+    if (working) return;
+    working = true;
+    try {
+      await work();
+    } finally {
+      working = false;
+    }
+  }
 
   async function reinstall(): Promise<void> {
     try {
@@ -452,19 +474,23 @@
     entries.map((e) => ({ name: e.name, dir: e.isDir, size: e.isDir ? undefined : e.size, modified: e.modified ?? undefined }))
   );
 
+  let filesGen = 0;
   async function loadFiles(p = path): Promise<void> {
+    // The last folder asked for wins, whichever answer comes first.
+    const gen = ++filesGen;
     filesLoading = true;
     filesError = null;
     try {
       const rel = p.replace(/^\/+/, '');
       const res = await api.get<{ path: string; entries: FileEntry[] }>(`/servers/${serverId}/files?path=${encodeURIComponent(rel)}`);
+      if (gen !== filesGen) return;
       path = '/' + res.path.replace(/^\/+/, '');
       entries = res.entries;
       selectedFiles = [];
     } catch (err) {
-      filesError = errorMessage(err);
+      if (gen === filesGen) filesError = errorMessage(err);
     } finally {
-      filesLoading = false;
+      if (gen === filesGen) filesLoading = false;
     }
   }
 
@@ -477,16 +503,30 @@
     }
   }
 
+  const editDirty = $derived(Boolean(editing && editing.content !== editing.original));
+  let savingFile = $state(false);
+  let discardEdit = $state(false);
   async function saveFile(): Promise<void> {
-    if (!editing) return;
+    if (!editing || !editDirty || !canWriteFiles || savingFile) return;
+    const { path: file, content } = editing;
+    savingFile = true;
     try {
-      await api.put(`/servers/${serverId}/files`, { path: editing.path.replace(/^\/+/, ''), content: editing.content });
-      editing = { ...editing, original: editing.content };
-      pushToast({ title: 'Saved', description: editing.path, tone: 'success' });
+      await api.put(`/servers/${serverId}/files`, { path: file.replace(/^\/+/, ''), content });
+      // Typing goes on while the file is saved: only what was sent counts as saved.
+      if (editing?.path === file) editing.original = content;
+      pushToast({ title: 'Saved', description: file, tone: 'success' });
       void loadFiles();
     } catch (err) {
       pushToast({ title: 'Save failed', description: errorMessage(err), tone: 'danger' });
+    } finally {
+      savingFile = false;
     }
+  }
+
+  /** The editor steps aside for the question and comes back with the text when the answer is no. */
+  function closeEditor(): void {
+    if (editDirty && canWriteFiles) discardEdit = true;
+    else editing = null;
   }
 
   async function deleteFiles(): Promise<void> {
@@ -494,11 +534,12 @@
     try {
       for (const p of targets) await api.delete(`/servers/${serverId}/files?path=${encodeURIComponent(rel(p))}`);
       pushToast({ title: targets.length === 1 ? 'Deleted' : `Deleted ${targets.length} items`, description: targets.length === 1 ? targets[0] : undefined, tone: 'info' });
-      await loadFiles();
     } catch (err) {
       pushToast({ title: 'Delete failed', description: errorMessage(err), tone: 'danger' });
     } finally {
       deleteTargets = [];
+      // Also after a failure halfway: some of them may be gone already.
+      await loadFiles();
     }
   }
 
@@ -535,15 +576,34 @@
     }
   }
 
+  /** "Uploading 2 of 5" on the button while files are on their way. */
+  let uploading = $state<string | null>(null);
+  /** Sends the files one by one; true when all arrived. */
+  async function sendFiles(list: File[], target: (f: File) => string): Promise<boolean> {
+    if (uploading) return false;
+    const id = serverId;
+    let current = list[0]!.name;
+    try {
+      for (const [i, f] of list.entries()) {
+        current = f.name;
+        uploading = list.length === 1 ? 'Uploading' : `Uploading ${i + 1} of ${list.length}`;
+        await uploadServerFile(id, target(f), f);
+      }
+      return true;
+    } catch (err) {
+      pushToast({ title: `${current} was not uploaded`, description: errorMessage(err), tone: 'danger' });
+      return false;
+    } finally {
+      uploading = null;
+    }
+  }
+
   async function upload(list: File[]): Promise<void> {
     if (!canWriteFiles || !list.length) return;
-    try {
-      for (const f of list) await uploadServerFile(serverId, inFolder(f.name), f);
+    const folder = inFolder('');
+    if (await sendFiles(list, (f) => rel(`${folder}/${f.name}`)))
       pushToast({ title: list.length === 1 ? `Uploaded ${list[0]!.name}` : `Uploaded ${list.length} files`, tone: 'success' });
-      await loadFiles();
-    } catch (err) {
-      pushToast({ title: 'Upload failed', description: errorMessage(err), tone: 'danger' });
-    }
+    await loadFiles();
   }
 
   async function extract(name: string): Promise<void> {
@@ -585,15 +645,17 @@
   function languageOf(p: string): 'yaml' | 'json' | 'ini' | 'shell' | 'text' {
     if (/\.ya?ml$/.test(p)) return 'yaml';
     if (/\.json$/.test(p)) return 'json';
-    if (/\.(properties|ini|cfg|conf|toml|txt)$/.test(p)) return 'ini';
+    if (/\.(properties|ini|cfg|conf|toml)$/.test(p)) return 'ini';
     if (/\.(sh|bash)$/.test(p)) return 'shell';
     return 'text';
   }
 
+  // Only opening the tab goes to the top folder; the regular refresh of the server must not.
+  const filesOpen = $derived(tab === 'files' && canReadFiles && running);
   $effect(() => {
-    if (tab === 'files' && server && canReadFiles && running) {
-      void loadFiles('/');
-    } else if (tab === 'files' && server && !running) {
+    void serverId;
+    if (filesOpen) void untrack(() => loadFiles('/'));
+    else {
       filesError = null;
       entries = [];
     }
@@ -651,7 +713,11 @@
     preferredNode = s.preferredNode ?? '';
     schedulingMode = s.schedulingMode;
     image = currentImage;
+    savedVariables = variableText();
   }
+  /** The variables as they were loaded, to tell whether somebody changed them. */
+  let savedVariables = $state('');
+  const variableText = () => JSON.stringify(variables.filter((v) => v.key).map((v) => [v.key, v.value]));
 
   /** What the container runs now, and what the template allows instead, e.g. other Java versions. */
   const currentImage = $derived(server?.image || template?.spec.spec.image.default || '');
@@ -711,17 +777,7 @@
     if (canSelectNode && (preferredNode !== (server.preferredNode ?? '') || schedulingMode !== server.schedulingMode)) {
       return true;
     }
-    const editedMap = Object.fromEntries(variables.filter((v) => v.key).map((v) => [v.key, v.value]));
-    if (isAdmin()) {
-      return JSON.stringify(editedMap) !== JSON.stringify(server.envVars);
-    }
-    const defs = template?.spec.spec.variables ?? [];
-    for (const row of variables) {
-      const def = defs.find((d) => d.key === row.key);
-      const current = server.envVars[row.key] ?? def?.default ?? '';
-      if (row.value !== current) return true;
-    }
-    return false;
+    return variableText() !== savedVariables;
   });
 
   async function saveStartup(): Promise<void> {
@@ -745,14 +801,35 @@
   async function loadYaml(): Promise<void> {
     try {
       yaml = (await api.get<{ yaml: string }>(`/servers/${serverId}/yaml`)).yaml;
-    } catch {
-      yaml = '';
+    } catch (err) {
+      yaml = `# Not available: ${errorMessage(err)}`;
     }
   }
 
+  const startupOpen = $derived(tab === 'startup' && Boolean(server));
   $effect(() => {
-    if (tab === 'startup' && server) void loadYaml();
+    void serverId;
+    if (startupOpen) void loadYaml();
   });
+
+  // --- What could not be loaded, per tab -----------------------------------------------------
+  let loadErrors = $state<Record<string, string | undefined>>({});
+  /** Which lists have arrived once: only then "nothing here" is true. */
+  let arrived = $state<Record<string, boolean>>({});
+  async function fetchList<T>(key: string, path: string, take: (rows: T[]) => void): Promise<boolean> {
+    const id = serverId;
+    try {
+      const rows = await api.get<T[]>(`/servers/${id}${path}`);
+      if (id !== serverId) return false;
+      take(rows);
+      loadErrors[key] = undefined;
+      arrived[key] = true;
+      return true;
+    } catch (err) {
+      if (id === serverId) loadErrors[key] = errorMessage(err);
+      return false;
+    }
+  }
 
   // --- Users -----------------------------------------------------------------------------
   let users = $state<UserSummary[]>([]);
@@ -792,7 +869,7 @@
     },
     {
       id: 'co_owner',
-      label: 'Co-Owner',
+      label: 'Co-owner',
       description: ROLE_DESCRIPTIONS.co_owner,
       permissions: SHARE_PERM_DEFS.map((p) => p.key)
     },
@@ -813,8 +890,8 @@
         r !== 'custom'
           ? ROLE_DESCRIPTIONS[r]
           : ALL_PERMS.filter((p) => g.permissions.includes(p.key))
-              .map((p) => p.label.toLowerCase())
-              .join(', ') || 'Custom permissions';
+              .map((p, i) => (i ? p.label[0]!.toLowerCase() + p.label.slice(1) : p.label))
+              .join(', ') || 'Nothing allowed yet';
       return {
         id: g.id,
         kind: g.principalType,
@@ -829,11 +906,7 @@
   );
 
   async function loadGrants(): Promise<void> {
-    try {
-      grants = await api.get<Grant[]>(`/servers/${serverId}/permissions`);
-    } catch {
-      grants = [];
-    }
+    await fetchList<Grant>('users', '/permissions', (rows) => (grants = rows));
     if (!canShare) {
       users = [];
       groups = [];
@@ -883,17 +956,17 @@
     }
   }
 
+  const EXPOSURE: Record<ServerPort['exposure'], string> = { loadbalancer: 'Load balancer', nodeport: 'Node port', hostport: 'Host port', internal: 'Inside the cluster' };
   const portColumns: TableColumn<ServerPort>[] = [
     { key: 'name', label: 'Name' },
     { key: 'port', label: 'Container port', mono: true, num: true },
     { key: 'protocol', label: 'Protocol', mono: true },
-    { key: 'exposure', label: 'Exposure' },
-    { key: 'endpoint', label: 'External port', render: endpointCell }
+    { key: 'exposure', label: 'Reachable via', text: (p) => EXPOSURE[p.exposure] ?? p.exposure },
+    { key: 'endpoint', label: 'Players connect to', render: endpointCell }
   ];
 
   // --- Backups ---------------------------------------------------------------------------
   let backups = $state<BackupRecord[]>([]);
-  let backupsLoading = $state(false);
   let backupOpen = $state(false);
   let backupName = $state('');
   let creatingBackup = $state(false);
@@ -904,15 +977,16 @@
       backups = [];
       return;
     }
-    backupsLoading = true;
-    try {
-      backups = await api.get<BackupRecord[]>(`/servers/${serverId}/backups`);
-    } catch {
-      backups = [];
-    } finally {
-      backupsLoading = false;
-    }
+    await fetchList<BackupRecord>('backups', '/backups', (rows) => (backups = rows));
   }
+  // A backup that is being made is looked at again until it is ready.
+  const backupBusy = (b: BackupRecord) => b.status === 'creating' || b.status === 'pending' || b.status === 'running';
+  const backupsRunning = $derived(backups.some(backupBusy));
+  $effect(() => {
+    if (!backupsRunning) return;
+    const timer = setInterval(() => void loadBackups(), 4000);
+    return () => clearInterval(timer);
+  });
 
   async function createBackup(ev: Event): Promise<void> {
     ev.preventDefault();
@@ -944,6 +1018,7 @@
     }
   }
 
+  const BACKUP_WORD: Record<string, string> = { ready: 'Ready', completed: 'Ready', failed: 'Failed', creating: 'Being made', pending: 'Being made', running: 'Being made' };
   const backupColumns: TableColumn<BackupRecord>[] = [
     { key: 'name', label: 'Name', mono: true },
     { key: 'createdAt', label: 'Made', text: (b) => when(b.createdAt) },
@@ -964,6 +1039,8 @@
   let scheduleDrawer = $state(false);
   let scheduleId = $state<string | null>(null);
   let schedName = $state('');
+  /** Schedules run on the clock of whoever saved them last, through summer and winter time. */
+  const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   let schedCron = $state('0 4 * * *');
   let schedAction = $state<ScheduleRecord['action']>('backup');
   let schedCommand = $state('');
@@ -976,11 +1053,7 @@
       schedules = [];
       return;
     }
-    try {
-      schedules = await api.get<ScheduleRecord[]>(`/servers/${serverId}/schedules`);
-    } catch {
-      schedules = [];
-    }
+    await fetchList<ScheduleRecord>('schedules', '/schedules', (rows) => (schedules = rows));
   }
 
   function editSchedule(sc: ScheduleRecord | null): void {
@@ -996,7 +1069,7 @@
   async function saveSchedule(): Promise<void> {
     if (!schedName.trim()) return;
     savingSchedule = true;
-    const body = { name: schedName.trim(), cronExpr: schedCron.trim(), action: schedAction, payload: schedAction === 'command' ? { command: schedCommand.trim() } : {}, enabled: schedEnabled };
+    const body = { name: schedName.trim(), cronExpr: schedCron.trim(), timezone: HERE, action: schedAction, payload: schedAction === 'command' ? { command: schedCommand.trim() } : {}, enabled: schedEnabled };
     try {
       if (scheduleId) {
         const u = await api.patch<ScheduleRecord>(`/servers/${serverId}/schedules/${scheduleId}`, body);
@@ -1038,36 +1111,23 @@
 
   // --- Mods and plugins ------------------------------------------------------------------
   let mods = $state<ModEntry[]>([]);
-  let modsLoading = $state(false);
   let deleteMod = $state<ModEntry | null>(null);
   let modInput = $state<HTMLInputElement | null>(null);
 
-  async function loadMods(): Promise<void> {
+  async function loadMods(): Promise<boolean> {
     if (!running) {
       mods = [];
-      return;
+      return true;
     }
-    modsLoading = true;
-    try {
-      mods = await api.get<ModEntry[]>(`/servers/${serverId}/mods`);
-    } catch {
-      mods = [];
-    } finally {
-      modsLoading = false;
-    }
+    return fetchList<ModEntry>('mods', '/mods', (rows) => (mods = rows));
   }
 
   async function uploadMods(list: File[]): Promise<void> {
-    try {
-      for (const f of list) {
-        const folder = f.name.endsWith('.jar') && server?.templateSlug.includes('paper') ? 'plugins' : 'mods';
-        await uploadServerFile(serverId, `${folder}/${f.name}`, f);
-      }
-      pushToast({ title: list.length === 1 ? `Added ${list[0]!.name}` : `Added ${list.length} mods`, description: running ? 'Restart the server to load them.' : undefined, tone: 'success' });
-      await loadMods();
-    } catch (err) {
-      pushToast({ title: 'Upload failed', description: errorMessage(err), tone: 'danger' });
-    }
+    // Servers of the Bukkit family load plugins, the others mods.
+    const folder = (f: File) => (f.name.endsWith('.jar') && /paper|purpur|spigot|bukkit|folia/.test(server?.templateSlug ?? '') ? 'plugins' : 'mods');
+    if (await sendFiles(list, (f) => `${folder(f)}/${f.name}`))
+      pushToast({ title: list.length === 1 ? `Added ${list[0]!.name}` : `Added ${list.length} files`, description: running ? 'Restart the server to load them.' : undefined, tone: 'success' });
+    await loadMods();
   }
 
   async function removeMod(): Promise<void> {
@@ -1085,7 +1145,7 @@
   }
 
   const modColumns: TableColumn<ModEntry>[] = [
-    { key: 'name', label: 'File', mono: true },
+    { key: 'name', label: 'File', mono: true, render: modName },
     { key: 'path', label: 'Folder', mono: true, text: (m) => m.path.split('/').slice(0, -1).join('/') || '/' },
     { key: 'size', label: 'Size', num: true, mono: true, text: (m) => formatBytes(m.size) },
     { key: 'modified', label: 'Changed', text: (m) => when(m.modified) }
@@ -1093,9 +1153,13 @@
 
   // --- Ports -----------------------------------------------------------------------------
   let portOpen = $state(false);
-  let portName = $state('rcon');
-  let portNum = $state(25575);
-  let portExternal = $state<number | undefined>(undefined);
+  let portName = $state('');
+  const portOk = (v: unknown, min: number, max: number) => /^\d+$/.test(String(v ?? '').trim()) && Number(v) >= min && Number(v) <= max;
+  const portMin = $derived.by(() => serverLb?.portRangeStart ?? dnsInfo?.portRangeStart ?? 25500);
+  const portMax = $derived.by(() => serverLb?.portRangeEnd ?? dnsInfo?.portRangeEnd ?? 25999);
+  const portReady = $derived.by(() => Boolean(portName.trim()) && portOk(portNum, 1, 65535) && (portExposure === 'internal' || !String(portExternal ?? '').trim() || portOk(portExternal, portMin, portMax)));
+  let portNum = $state('25575');
+  let portExternal = $state('');
   let portProto = $state<'TCP' | 'UDP'>('TCP');
   let portExposure = $state<'loadbalancer' | 'nodeport' | 'hostport' | 'internal'>('loadbalancer');
   let savingPort = $state(false);
@@ -1109,22 +1173,33 @@
       ?? null
   );
   let draftLbId = $state('');
+  // Follows the server only when its route really changes, not on every refresh.
+  const savedLbId = $derived(server?.loadBalancerId ?? serverLb?.id ?? '');
   $effect(() => {
-    draftLbId = server?.loadBalancerId ?? serverLb?.id ?? '';
+    draftLbId = savedLbId;
   });
-  const lbDirty = $derived(Boolean(server && draftLbId && draftLbId !== (server.loadBalancerId ?? serverLb?.id ?? '')));
+  const lbDirty = $derived(Boolean(draftLbId && draftLbId !== savedLbId));
 
   async function saveLoadBalancer(): Promise<void> {
     if (!server || !draftLbId || !lbDirty) return;
     savingLb = true;
     try {
       server = await api.patch<Server>(`/servers/${serverId}`, { loadBalancerId: draftLbId });
-      pushToast({ title: 'Load balancer updated', description: 'Fixed ports and DNS records updated.', tone: 'success' });
+      pushToast({ title: 'Load balancer updated', description: 'Ports and DNS records follow.', tone: 'success' });
     } catch (err) {
       pushToast({ title: 'Could not change load balancer', description: errorMessage(err), tone: 'danger' });
     } finally {
       savingLb = false;
     }
+  }
+
+  function openPort(): void {
+    portName = '';
+    portNum = '25575';
+    portExternal = '';
+    portProto = 'TCP';
+    portExposure = 'loadbalancer';
+    portOpen = true;
   }
 
   async function addPort(): Promise<void> {
@@ -1140,7 +1215,7 @@
       });
       if (server) server = { ...server, ports: [...server.ports, p] };
       portOpen = false;
-      portExternal = undefined;
+      portExternal = '';
       pushToast({ title: `Port ${p.allocatedPort ?? p.port}/${p.protocol} added`, tone: 'success' });
     } catch (err) {
       pushToast({ title: 'Could not add the port', description: errorMessage(err), tone: 'danger' });
@@ -1180,24 +1255,38 @@
 
   // --- Activity --------------------------------------------------------------------------
   let audit = $state<AuditLogRecord[]>([]);
-  let auditLoading = $state(false);
-  async function loadAudit(): Promise<void> {
-    auditLoading = true;
-    try {
-      audit = await api.get<AuditLogRecord[]>(`/servers/${serverId}/audit-logs?limit=50`);
-    } catch {
-      audit = [];
-    } finally {
-      auditLoading = false;
-    }
-  }
+  const loadAudit = () => fetchList<AuditLogRecord>('activity', '/audit-logs?limit=50', (rows) => (audit = rows));
   const auditColumns: TableColumn<AuditLogRecord>[] = [
     { key: 'createdAt', label: 'When', text: (a) => when(a.createdAt) },
     { key: 'actorUsername', label: 'Who', text: (a) => who(a) },
     { key: 'action', label: 'What', text: (a) => actionWord(a.action) }
   ];
 
-  const actionWord = (a: string) => a.replace(/^server\./, '').replaceAll('.', ' ').replaceAll('_', ' ');
+  const ACTION_WORDS: Record<string, string> = {
+    'server.create': 'Created the server',
+    'server.update': 'Changed the settings',
+    'server.delete': 'Deleted the server',
+    'server.reinstall': 'Reinstalled the server',
+    'server.power.start': 'Started the server',
+    'server.power.stop': 'Stopped the server',
+    'server.power.restart': 'Restarted the server',
+    'server.power.kill': 'Killed the server',
+    'server.console.command': 'Sent a command',
+    'server.config.apply': 'Wrote the config files',
+    'server.backup.create': 'Made a backup',
+    'server.backup.delete': 'Deleted a backup',
+    'server.schedule.create': 'Added a schedule',
+    'server.schedule.update': 'Changed a schedule',
+    'server.schedule.delete': 'Deleted a schedule',
+    'server.port.add': 'Added a port',
+    'server.port.delete': 'Removed a port',
+    'server.mod.delete': 'Removed a mod',
+    'server.permission.upsert': 'Shared the server',
+    'server.permission.delete': 'Removed access'
+  };
+  /** Known actions as a sentence, others by their own words: "server.file.write" is "File write". */
+  const actionWord = (a: string) =>
+    ACTION_WORDS[a] ?? a.replace(/^server\./, '').replaceAll(/[._]/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
   const who = (a: AuditLogRecord) => a.actorUsername || a.actorUserId || 'Halcyon';
   let auditFilters = $state<ActiveFilter[]>([]);
   let auditQuery = $state('');
@@ -1226,11 +1315,12 @@
     if (tab === 'activity') void loadAudit();
   });
 
+  // Tabs somebody may not use at all are left out, instead of showing an empty list.
   const tabs = $derived<TabItem[]>([
     { value: 'console', label: 'Console' },
-    { value: 'files', label: 'Files' },
-    { value: 'backups', label: 'Backups', count: backups.length || undefined },
-    { value: 'schedules', label: 'Schedules', count: schedules.length || undefined },
+    ...(canReadFiles || !server ? [{ value: 'files', label: 'Files' }] : []),
+    ...(canBackups || !server ? [{ value: 'backups', label: 'Backups', count: backups.length || undefined }] : []),
+    ...(canSchedules || !server ? [{ value: 'schedules', label: 'Schedules', count: schedules.length || undefined }] : []),
     { value: 'mods', label: 'Mods', count: mods.length || undefined },
     { value: 'startup', label: 'Startup' },
     { value: 'network', label: 'Network', count: server?.ports.length },
@@ -1262,7 +1352,7 @@
 
   const nameChanged = $derived(Boolean(server && rename.trim() && rename.trim() !== server.name));
   const resChanged = $derived(
-    Boolean(server && (resCpu !== serverCpuText(server) || resMem !== serverMemText(server)))
+    Boolean(server && (String(resCpu ?? '') !== serverCpuText(server) || String(resMem ?? '') !== serverMemText(server)))
   );
   const settingsDirty = $derived(nameChanged || resChanged);
 
@@ -1278,11 +1368,11 @@
     try {
       server = await api.patch<Server>(`/servers/${serverId}`, { quotaExempt: next });
       pushToast({
-        title: next ? 'Server excluded from quotas' : 'Server included in quotas',
+        title: next ? 'Does not count towards the contingent' : 'Counts towards the contingent',
         tone: 'success'
       });
     } catch (err) {
-      pushToast({ title: 'Could not update quota policy', description: errorMessage(err), tone: 'danger' });
+      pushToast({ title: 'Could not change it', description: errorMessage(err), tone: 'danger' });
     }
   }
 
@@ -1294,7 +1384,7 @@
       const cpuM = Math.round(Number(resCpu) * 1000);
       const memMi = Math.round(Number(resMem) * 1024);
       if (!(cpuM >= 100) || !(memMi >= 256)) {
-        pushToast({ title: 'At least 0.1 cores and 0.25 GiB', tone: 'warning' });
+        pushToast({ title: 'A server needs at least 0.1 cores and 0.25 GiB', tone: 'warning' });
         return;
       }
       const rl = server.resourceLimits;
@@ -1309,6 +1399,7 @@
       };
     }
     savingSettings = true;
+    const restarts = resChanged && server.status !== 'stopped';
     try {
       server = await api.patch<Server>(`/servers/${serverId}`, payload);
       rename = server.name;
@@ -1316,7 +1407,7 @@
       resMem = serverMemText(server);
       pushToast({
         title: 'Server settings saved',
-        description: resChanged && server.status !== 'stopped' ? 'The server restarts with the new size.' : undefined,
+        description: restarts ? 'The server restarts with the new size.' : undefined,
         tone: 'success'
       });
     } catch (err) {
@@ -1358,14 +1449,35 @@
     return best;
   });
   let showRaw = $state(false);
+  /** What the message under the banner is about, in one word. */
+  const STATE_CALLOUT: Partial<Record<Server['status'], { tone: 'info' | 'warning' | 'danger'; word: string }>> = {
+    failed: { tone: 'danger', word: 'Failed' },
+    degraded: { tone: 'warning', word: 'Problem' },
+    unknown: { tone: 'warning', word: 'Unknown state' },
+    starting: { tone: 'info', word: 'Starting' },
+    stopping: { tone: 'info', word: 'Stopping' }
+  };
+  const stateCallout = $derived(server?.statusMessage ? STATE_CALLOUT[server.status] : undefined);
 
   const nodeOptions = $derived([{ value: '', label: 'Any node (scheduler decides)' }, ...nodes.map((n) => ({ value: n.name, label: `${n.name}${n.ready ? '' : ' (not ready)'}` }))]);
 </script>
 
+{#snippet offline(title: string, description: string)}
+  <EmptyState {title} {description}>
+    {#snippet action()}
+      {#if canPower}<Button size="sm" icon="play" loading={acting === 'start'} onclick={() => void power('start')}>Start the server</Button>{/if}
+    {/snippet}
+  </EmptyState>
+{/snippet}
+
+{#snippet notLoaded(key: string, title: string, retry: () => unknown)}
+  <ErrorState {title} description={loadErrors[key]} onretry={() => void retry()} />
+{/snippet}
+
 {#snippet endpointCell(p: ServerPort)}
   {@const extPort = p.allocatedPort ?? p.externalPort ?? p.port}
   {#if p.exposure === 'internal'}
-    <span class="u-muted">Cluster only</span>
+    <span class="u-muted">Not from outside</span>
   {:else if server?.dns?.hostname}
     <CopyValue value={`${server.dns.hostname}:${extPort}`} />
   {:else}
@@ -1373,35 +1485,42 @@
   {/if}
 {/snippet}
 
+{#snippet modName(m: ModEntry)}<span class="sd-file" title={m.name}>{m.name}</span>{/snippet}
+
 {#snippet backupState(b: BackupRecord)}
-  <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={b.status === 'creating' || b.status === 'pending' || b.status === 'running'}>{b.status}</Status>
+  <Status tone={b.status === 'ready' || b.status === 'completed' ? 'success' : b.status === 'failed' ? 'danger' : 'info'} busy={backupBusy(b)}>{BACKUP_WORD[b.status] ?? b.status}</Status>
 {/snippet}
 
 <PageLayout variant={tab === 'settings' ? 'settings' : 'default'} class={tab === 'console' ? 'sd-page sd-console-page' : 'sd-page'}>
   {#snippet header()}
     <header class="sd-head">
-      <div class="sd-crumbs"><Breadcrumbs items={[{ label: 'Servers', href: '/' }, { label: server?.name ?? serverId }]} /></div>
+      <div class="sd-crumbs"><Breadcrumbs items={[{ label: 'Servers', href: '/' }, { label: server?.name ?? (error ? 'Server' : 'Loading') }]} /></div>
       {#if server}
         <ServerBanner {server} {address} startedAt={stats?.startedAt}>
           {#snippet actions()}
             {#if canPower}
               {#if running || stopping}
-                <Button icon="stop" disabled={stopping} onclick={() => void power('stop')}>Stop</Button>
+                <Button icon="stop" loading={acting === 'stop'} disabled={stopping || Boolean(acting)} onclick={() => void power('stop')}>Stop</Button>
               {:else}
-                <Button variant="primary" icon="play" onclick={() => void power('start')}>Start</Button>
+                <Button variant="primary" icon="play" loading={acting === 'start'} disabled={Boolean(acting)} onclick={() => void power('start')}>Start</Button>
               {/if}
-              <Button icon="refresh" disabled={!running || stopping} aria-keyshortcuts="R" title="Restart (R)" onclick={() => void power('restart')}>Restart</Button>
+              <Button icon="refresh" loading={acting === 'restart'} disabled={!running || stopping || Boolean(acting)} aria-keyshortcuts="R" title="Restart (R)" onclick={() => void power('restart')}>Restart</Button>
               <Button variant="danger" disabled={!running} onclick={() => (confirm = 'kill')}>Kill</Button>
             {/if}
           {/snippet}
         </ServerBanner>
-      {:else}
-        <h1 class="sd-loading">Loading…</h1>
+      {:else if !error}
+        <div class="sd-loading" aria-busy="true"><Skeleton shape="block" height={232} /></div>
       {/if}
-      <div class="sd-tabs"><Tabs items={tabs} value={tab} onchange={setTab} /></div>
+      {#if server || !error}<div class="sd-tabs"><Tabs items={tabs} value={tab} onchange={setTab} /></div>{/if}
     </header>
   {/snippet}
-    {#if error}<Callout tone="danger" word="Error">{error}</Callout>{/if}
+    {#if error && !server}
+      <ErrorState title="This server could not be opened" description={error} onretry={() => location.reload()}>
+        {#snippet action()}<Button size="sm" variant="ghost" href="/">All servers</Button>{/snippet}
+      </ErrorState>
+    {:else}
+    {#if error}<Callout tone="danger" word="No connection">{error} The page shows the last known state and keeps trying.</Callout>{/if}
     {#if javaProblem}
       <Callout tone="danger" word="Wrong Java version">
         This version of the game needs Java {javaProblem.needs}; the server runs Java {javaProblem.has}.
@@ -1435,18 +1554,13 @@
           {#if sched.blockers.includes('cpu') || sched.blockers.includes('memory')}
             <Button size="sm" variant="primary" onclick={() => setTab('settings')} disabled={!canEditConfig}>Make it smaller</Button>
           {:else if sched.blockers.includes('affinity')}
-            <Button size="sm" variant="primary" onclick={() => setTab('settings')}>Change node</Button>
+            <Button size="sm" variant="primary" onclick={() => setTab('startup')} disabled={!canEditConfig || !canSelectNode}>Change node</Button>
           {/if}
-          {#if canPower}<Button size="sm" onclick={() => void power('stop')}>Stop trying</Button>{/if}
+          {#if canPower}<Button size="sm" loading={acting === 'stop'} onclick={() => void power('stop')}>Stop trying</Button>{/if}
         </div>
       </section>
-    {:else if server?.statusMessage && server.status !== 'running' && server.status !== 'stopped'}
-      <Callout
-        tone={server.status === 'failed' ? 'danger' : server.status === 'degraded' ? 'warning' : 'info'}
-        word={server.status === 'failed' ? 'Failed' : server.status === 'degraded' ? 'Problem' : 'Starting'}
-      >
-        {server.statusMessage}
-      </Callout>
+    {:else if stateCallout}
+      <Callout tone={stateCallout.tone} word={stateCallout.word}>{server?.statusMessage}</Callout>
     {/if}
 
     {#if tab === 'console'}
@@ -1460,7 +1574,7 @@
           prompt="container@halcyon~"
           placeholder={running ? 'Type a command, ↑ for history' : 'Start the server to send commands'}
           disabled={!connected || !running || !canConsole}
-          disabledText={!canConsoleRead ? 'Missing server.console.read permission' : !canConsole ? 'You can read but not send commands' : running ? 'Connecting…' : 'Server is offline'}
+          disabledText={!canConsoleRead ? 'You may not read this console' : !canConsole ? 'You can read but not send commands' : running ? 'Connecting…' : 'Server is offline'}
           onsubmit={send}
         />
         <aside class="sd-side" aria-label="Server overview">
@@ -1513,17 +1627,17 @@
         </aside>
       </div>
     {:else if tab === 'files'}
-      {#if !canReadFiles}
-        <Callout tone="warning" word="Restricted">You do not have permission to view this server's files.</Callout>
+      {#if server && !canReadFiles}
+        <EmptyState title="No access to the files" description="Ask the owner of this server for permission to browse its files." />
       {:else if server && !running}
-        <Callout tone="info" word="Offline">Start the server to browse and edit files inside the container.</Callout>
+        {@render offline('Files are inside the running container', 'Start the server to browse and edit them.')}
       {:else}
         {#if filesError}<Callout tone="danger" word="Files">{filesError}</Callout>{/if}
         <input bind:this={uploadInput} type="file" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; void upload(el.files ? [...el.files] : []); el.value = ''; }} />
         <FileBrowser
           {path}
           entries={kitEntries}
-          loading={filesLoading}
+          loading={filesLoading || !server}
           rootLabel="container"
           bind:selected={selectedFiles}
           onnavigate={(p) => void loadFiles(p)}
@@ -1536,7 +1650,7 @@
             {#if canWriteFiles}
               <Button size="sm" icon="plus" disabled={!running} onclick={() => (newEntry = 'file')}>New file</Button>
               <Button size="sm" icon="folder-open" disabled={!running} onclick={() => (newEntry = 'dir')}>New folder</Button>
-              <Button size="sm" icon="upload" disabled={!running} onclick={() => uploadInput?.click()}>Upload</Button>
+              <Button size="sm" icon="upload" loading={Boolean(uploading)} disabled={!running} onclick={() => uploadInput?.click()}>{uploading ?? 'Upload'}</Button>
             {/if}
           {/snippet}
           {#snippet bulk(names)}
@@ -1546,33 +1660,39 @@
             {/if}
           {/snippet}
         </FileBrowser>
-        {#if canWriteFiles}<p class="u-muted sd-hint">Drop files onto the list to upload them here.</p>{/if}
+        {#if canWriteFiles}<p class="u-muted sd-hint sd-drop">Drop files onto the list to upload them here.</p>{/if}
       {/if}
     {:else if tab === 'backups'}
       <div class="sd-users-head">
         <p class="u-muted">A backup is a copy of the whole volume. Make one before an update or a big change to the world.</p>
         {#if canBackups}<Button size="sm" variant="primary" icon="plus" onclick={() => ((backupName = ''), (backupOpen = true))}>Make a backup</Button>{/if}
       </div>
-      <Table columns={backupColumns} rows={backups} loading={backupsLoading} rowKey={(b) => b.id}>
+      {#if loadErrors.backups && !backups.length}{@render notLoaded('backups', 'Backups could not be loaded', loadBackups)}{:else}
+      <Table columns={backupColumns} rows={backups} loading={!arrived.backups} skeletonRows={3} rowKey={(b) => b.id}>
         {#snippet rowActions(b)}
-          {#if canBackups}<Button size="sm" variant="ghost" onclick={() => (deleteBackup = b)}>Delete</Button>{/if}
+          {#if canBackups}<Button size="sm" variant="ghost" disabled={backupBusy(b)} onclick={() => (deleteBackup = b)}>Delete</Button>{/if}
         {/snippet}
         {#snippet empty()}
           <EmptyState title="No backups yet" description="Make one now, or let a schedule make one every night." />
         {/snippet}
       </Table>
+      {/if}
     {:else if tab === 'schedules'}
       <div class="sd-users-head">
         <p class="u-muted">Let Halcyon restart, back up or run a command on its own, for example every night at 4.</p>
         {#if canSchedules}<Button size="sm" variant="primary" icon="plus" onclick={() => editSchedule(null)}>New schedule</Button>{/if}
       </div>
-      {#if schedules.length}
+      {#if loadErrors.schedules && !schedules.length}
+        {@render notLoaded('schedules', 'Schedules could not be loaded', loadSchedules)}
+      {:else if !arrived.schedules}
+        <ListSkeleton rows={2} />
+      {:else if schedules.length}
         <ul class="sd-sched">
           {#each schedules as sc (sc.id)}
             <li>
               <button type="button" class="sd-sched-main" disabled={!canSchedules} onclick={() => editSchedule(sc)}>
                 <strong>{sc.name}</strong>
-                <span class="u-muted">{ACTIONS.find((a) => a.value === sc.action)?.label}{sc.action === 'command' && typeof sc.payload.command === 'string' ? `: ${sc.payload.command}` : ''} · {describeCron(sc.cronExpr)}</span>
+                <span class="u-muted">{ACTIONS.find((a) => a.value === sc.action)?.label}{sc.action === 'command' && typeof sc.payload.command === 'string' ? `: ${sc.payload.command}` : ''} · {describeCron(sc.cronExpr)}{sc.timezone && sc.timezone !== HERE ? ` (${sc.timezone})` : ''}</span>
                 <span class="u-muted sd-sched-last">{sc.lastRunAt ? `Last ran ${when(sc.lastRunAt)}` : 'Has not run yet'}</span>
               </button>
               <Switch checked={sc.enabled} disabled={!canSchedules} label={sc.enabled ? 'On' : 'Paused'} onchange={(on) => void toggleSchedule(sc, on)} />
@@ -1584,17 +1704,18 @@
       {/if}
     {:else if tab === 'mods'}
       {#if server && !running}
-        <Callout tone="info" word="Offline">Start the server to list, upload, or remove mods and plugins.</Callout>
+        {@render offline('Mods are inside the running container', 'Start the server to see, add or remove mods and plugins.')}
       {:else}
         <input bind:this={modInput} type="file" accept=".jar,.zip" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; if (el.files?.length) void uploadMods([...el.files]); el.value = ''; }} />
         <div class="sd-users-head">
           <p class="u-muted">Mods and plugins in <span class="u-mono">/mods</span> and <span class="u-mono">/plugins</span>. New ones load on the next restart.</p>
           <div class="sd-row">
-            <RefreshButton size="sm" variant="ghost" onrefresh={loadMods}>Refresh</RefreshButton>
-            {#if canMods}<Button size="sm" variant="primary" icon="upload" disabled={!running} onclick={() => modInput?.click()}>Add mod or plugin</Button>{/if}
+            <RefreshButton size="sm" onrefresh={loadMods}>Refresh</RefreshButton>
+            {#if canMods}<Button size="sm" variant="primary" icon="upload" loading={Boolean(uploading)} disabled={!running} onclick={() => modInput?.click()}>{uploading ?? 'Add mod or plugin'}</Button>{/if}
           </div>
         </div>
-        <Table columns={modColumns} rows={mods} loading={modsLoading} rowKey={(m) => m.path}>
+        {#if loadErrors.mods && !mods.length}{@render notLoaded('mods', 'Mods could not be loaded', loadMods)}{:else}
+        <Table columns={modColumns} rows={mods} loading={!arrived.mods} skeletonRows={3} rowKey={(m) => m.path}>
           {#snippet rowActions(m)}
             {#if canMods}<Button size="sm" variant="ghost" disabled={!running} onclick={() => (deleteMod = m)}>Remove</Button>{/if}
           {/snippet}
@@ -1602,30 +1723,33 @@
             <EmptyState title="No mods or plugins" description="Add .jar or .zip files here, or drop them into the folder under Files." />
           {/snippet}
         </Table>
+        {/if}
       {/if}
     {:else if tab === 'startup' && server}
       <div class="sd-startup">
         <Card title="Startup command" description="Variables are filled in when the container starts.">
-          <pre class="sd-cmd u-mono">{startupCommand || 'The template has no startup command.'}</pre>
+          <pre class="sd-cmd sd-card-body u-mono">{startupCommand || 'The template has no startup command.'}</pre>
         </Card>
         {#if imageOptions.length > 1}
           <Card title="Runtime" description="The version the game runs on; a change applies on the next start.">
-            <div class="sd-grid-2"><Select bind:value={image} label={imageOptions.every((o) => javaOf(o.value)) ? 'Java version' : 'Image'} options={imageOptions} hint={image} disabled={!canEditConfig} /></div>
+            <div class="sd-card-body sd-grid-2"><Select bind:value={image} label={imageOptions.every((o) => javaOf(o.value)) ? 'Java version' : 'Image'} options={imageOptions} hint={image} disabled={!canEditConfig} /></div>
           </Card>
         {/if}
         <Card title="Variables" description="Set by the template; changes apply on the next start.">
           {#snippet aside()}
             {#if canEditConfig}<Button size="sm" disabled={!running} loading={applyingConfig} onclick={() => void applyConfig()}>Write config files</Button>{/if}
           {/snippet}
+          <div class="sd-card-body">
           <KeyValueEditor bind:rows={variables} keyLabel="Variable" valueLabel="Value" editableKeys={isAdmin()} disabled={!canEditConfig} />
           {#if lockedVariables.length}
             <div class="sd-locked">
               <KeyValue items={lockedVariables} />
             </div>
           {/if}
+          </div>
         </Card>
         <Card title="Placement" description="Which node the server runs on.">
-          <div class="sd-grid-2">
+          <div class="sd-card-body sd-grid-2">
             <Select bind:value={preferredNode} label="Node" options={nodeOptions} disabled={!canEditConfig || !canSelectNode} />
             <Select
               value={schedulingMode}
@@ -1640,31 +1764,29 @@
           </div>
         </Card>
         <Card title="Generated StatefulSet" description="Read-only. What Halcyon sends to Kubernetes.">
-          <CodeEditor value={yaml} language="yaml" readonly height="280px" label="Rendered Kubernetes YAML" />
+          <div class="sd-card-body"><CodeEditor value={yaml} language="yaml" readonly height="280px" label="Rendered Kubernetes YAML" /></div>
         </Card>
       </div>
     {:else if tab === 'network' && server}
       {#if dnsInfo}<ServerAddress {server} info={dnsInfo} canEdit={canEditConfig} onsaved={(s) => (server = s)} />{/if}
-      {#if loadBalancers.length > 0}
-        <Card title="Load balancer route" description={serverLb ? `Fixed port pool ${serverLb.portRangeStart} to ${serverLb.portRangeEnd}${serverLb.publicTarget ? ` · Public target ${serverLb.publicTarget}` : ''}` : 'Select which LoadBalancer endpoint routes traffic to this server.'}>
-          {#if loadBalancers.length > 1}
+      {#if loadBalancers.length > 1}
+        <Card title="Load balancer" description="The way into the cluster this server uses. Changing it gives the server new ports.">
+          <div class="sd-card-body sd-grid-2">
             <Select
-              label="Assigned load balancer"
+              label="Route"
               bind:value={draftLbId}
               disabled={!canEditConfig || savingLb}
               options={loadBalancers.map((lb) => ({
                 value: lb.id,
-                label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''} · ${lb.portRangeStart} to ${lb.portRangeEnd}`
+                label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''}, ports ${lb.portRangeStart} to ${lb.portRangeEnd}`
               }))}
             />
-          {:else if serverLb}
-            <p class="u-muted u-type-small">{serverLb.name}{serverLb.publicTarget ? ` (${serverLb.publicTarget})` : ''} · Fixed port pool {serverLb.portRangeStart} to {serverLb.portRangeEnd}</p>
-          {/if}
+          </div>
         </Card>
       {/if}
       <div class="sd-users-head">
-        <p class="u-muted">Permanent port allocations routed via the server's load balancer (never dynamic across restarts).</p>
-        {#if canEditConfig}<Button size="sm" variant="primary" icon="plus" onclick={() => (portOpen = true)}>Add port</Button>{/if}
+        <p class="u-muted">Ports of this server. They stay the same when it restarts{serverLb?.publicTarget ? `, and lead to ${serverLb.publicTarget}` : ''}.</p>
+        {#if canEditConfig}<Button size="sm" variant="primary" icon="plus" onclick={openPort}>Add port</Button>{/if}
       </div>
       <Table columns={portColumns} rows={server.ports} rowKey={(p) => p.id}>
         {#snippet rowActions(p)}
@@ -1673,62 +1795,67 @@
         {#snippet empty()}This server exposes no ports.{/snippet}
       </Table>
     {:else if tab === 'users'}
+      {#if loadErrors.users}<Callout tone="danger" word="Not loaded">{loadErrors.users}</Callout>{/if}
       <ResourceAccess
         title="Server access"
-        description={`${server?.ownerName ? `The owner (${server.ownerName})` : 'The owner'} has full control. Assign Viewer (read-only), Admin (operator), Co-Owner (superuser), or Custom permissions to others.`}
+        description={`${server?.ownerName ? `${server.ownerName} owns this server` : 'The owner'}${server?.ownerName ? ' and' : ''} may do everything.${canShare ? ' Others can do what you allow here.' : ' Only people with that right can add others.'}`}
         addLabel="Add user or group"
         drawerTitle="Server access"
-        drawerDescription="Give a friend or group read-only, admin, co-owner, or custom access."
+        drawerDescription="Choose who gets access and how much."
         grants={grantRows}
         principals={sharePrincipals}
         rolePresets={shareRolePresets}
         permissions={availableSharePerms}
         canManage={canShare}
+        loading={!arrived.users && !loadErrors.users}
         emptyTitle="Only the owner has access"
-        emptyDescription="Add a friend or an Authentik group with Viewer, Admin, or Co-Owner access."
+        emptyDescription="Share it with a person or a group."
         onsave={saveResourceGrant}
         onremove={removeResourceGrant}
       />
     {:else if tab === 'activity'}
       <div class="sd-users-head">
         <p class="u-muted">Who started, changed or backed up this server, newest first.</p>
-        <RefreshButton size="sm" variant="ghost" onrefresh={loadAudit}>Refresh</RefreshButton>
+        <RefreshButton size="sm" onrefresh={loadAudit}>Refresh</RefreshButton>
       </div>
       <FilterBar fields={auditFields} bind:filters={auditFilters} bind:search={auditQuery} searchPlaceholder="Search who or what" summary={auditRows.length === audit.length ? `${audit.length} ${audit.length === 1 ? 'entry' : 'entries'}` : `${auditRows.length} of ${audit.length}`} />
-      <Table columns={auditColumns} rows={auditRows} loading={auditLoading} rowKey={(a) => a.id}>
+      {#if loadErrors.activity && !audit.length}{@render notLoaded('activity', 'The activity could not be loaded', loadAudit)}{:else}
+      <Table columns={auditColumns} rows={auditRows} loading={!arrived.activity} rowKey={(a) => a.id}>
         {#snippet empty()}
           <EmptyState title={audit.length ? 'No entry matches' : 'Nothing recorded yet'} description={audit.length ? 'Change the search or remove a filter.' : 'Power actions, edits and backups show up here.'} />
         {/snippet}
       </Table>
+      {/if}
     {:else if tab === 'settings' && server}
       <div class="sd-startup">
-        <Card title="Server name">
-          <Input bind:value={rename} label="Name" disabled={!canEditConfig} />
-        </Card>
-        <Card title="Server banner" description="Shown on Home for everyone who can view this server. A personal banner takes priority on that device.">
-          {#if server.bannerRevision}
-            <img class="sd-banner" src={'/api/v1/servers/' + server.id + '/banner?v=' + server.bannerRevision} alt="Current server banner" />
-          {/if}
-          {#if canEditConfig}
-            <input hidden type="file" bind:this={bannerPicker} accept="image/jpeg,image/png,image/webp" onchange={(e) => {
-              const file = e.currentTarget.files?.[0];
-              e.currentTarget.value = '';
-              if (file) void saveBanner(file);
-            }} />
-            <div class="sd-inline">
-              <Button loading={savingBanner} onclick={() => bannerPicker?.click()}>Upload banner</Button>
-              <Button variant="ghost" disabled={savingBanner || !server.bannerRevision} onclick={() => void saveBanner(null)}>Restore default</Button>
-              <span class="u-muted">PNG, JPEG or WebP up to 12 MB</span>
+        <Card title="Name and picture" description="The picture shows on Home and on this page for everyone who can see the server.">
+          <div class="sd-card-body">
+            <Input bind:value={rename} label="Name" disabled={!canEditConfig} />
+            {#if server.bannerRevision || canEditConfig}
+            <div class="sd-picture">
+              {#if server.bannerRevision}
+                <img class="sd-banner" src={'/api/v1/servers/' + server.id + '/banner?v=' + server.bannerRevision} alt="Current server banner" />
+              {/if}
+              {#if canEditConfig}
+                <input hidden type="file" bind:this={bannerPicker} accept="image/jpeg,image/png,image/webp" onchange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = '';
+                  if (file) void saveBanner(file);
+                }} />
+                <div class="sd-inline">
+                  <Button icon="upload" loading={savingBanner} onclick={() => bannerPicker?.click()}>{server.bannerRevision ? 'Change picture' : 'Use my own picture'}</Button>
+                  {#if server.bannerRevision}<Button variant="ghost" disabled={savingBanner} onclick={() => void saveBanner(null)}>Back to the game's picture</Button>{/if}
+                  <span class="u-muted sd-hint">PNG, JPEG or WebP up to 12 MB</span>
+                </div>
+              {/if}
             </div>
-          {:else if !server.bannerRevision}
-            <span class="u-muted">Default game artwork</span>
-          {/if}
+            {/if}
+          </div>
         </Card>
         <Card title="Resources" description="What the server may use. Kubernetes reserves part of it on a node; a bigger server needs a node with that much free.">
-          {#if server.quotaExempt}
-            <Callout tone="info" word="Event server (quota-exempt)">
-              This server does not count against the owner's contingent.{isAdmin() ? '' : ' Resource specs are locked by an administrator.'}
-            </Callout>
+          <div class="sd-card-body">
+          {#if server.quotaExempt && !isAdmin()}
+            <Callout tone="info" word="Fixed size">This is an event server. An administrator sets its size.</Callout>
           {/if}
           <div class="sd-grid-2">
             <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
@@ -1737,24 +1864,18 @@
           <p class="sd-res-note">
             Reserves {coresOf(need.cpu)} and {bytesOf(need.mem)} on its node{#if roomiest}; the roomiest node has {coresOf(roomiest.cpu)} and {bytesOf(roomiest.mem)} free{/if}.
           </p>
+          {#if isAdmin()}
+            <Switch
+              label="Event server"
+              description="Does not count towards the contingent of its owner. Only administrators can change its size."
+              checked={Boolean(server.quotaExempt)}
+              onchange={(v) => void toggleQuotaExempt(v)}
+            />
+          {/if}
+          </div>
         </Card>
-        {#if isAdmin()}
-          <Section title="Quota policy">
-            <SettingRow
-              title="Exclude from owner's contingent (event mode)"
-              description="Locks CPU and memory edits for non-admins and does not count toward quotas."
-            >
-              <Switch
-                label="Quota exempt"
-                hideLabel
-                checked={Boolean(server.quotaExempt)}
-                onchange={(v) => void toggleQuotaExempt(v)}
-              />
-            </SettingRow>
-          </Section>
-        {/if}
         <Card title="Details">
-          <KeyValue
+          <div class="sd-card-body"><KeyValue
             items={[
               { label: 'Server ID', value: server.id, mono: true, copy: true },
               { label: 'Image', value: server.image || 'Template default', mono: true },
@@ -1762,17 +1883,18 @@
               { label: 'Namespace', value: server.k8sNamespace, mono: true },
               { label: 'Volume', value: `${server.storageSizeGi} GiB on ${server.storageClass}` },
               { label: 'Limits', value: `${formatCores(server.resourceLimits.cpuLimit)}, ${formatMemory(server.resourceLimits.memoryLimit)} memory` },
-              { label: 'Created', value: new Date(server.createdAt).toLocaleString() }
+              { label: 'Created', value: when(server.createdAt) }
             ]}
-          />
+          /></div>
         </Card>
         <Card title="Reinstall" description="Runs the template's setup again. Files it creates are replaced; the volume and your worlds stay.">
-          <div><Button disabled={!(canEditConfig || canPower)} onclick={() => (confirm = 'reinstall')}>Reinstall {server.name}</Button></div>
+          <div class="sd-card-body"><Button disabled={!(canEditConfig || canPower)} onclick={() => (confirm = 'reinstall')}>Reinstall {server.name}</Button></div>
         </Card>
         <Card title="Delete server" description="Removes the pod, its volume with all files, and the ports. This cannot be undone.">
-          <div><Button variant="danger" disabled={!canDelete} aria-keyshortcuts="X" title="Delete (X)" onclick={() => (confirm = 'delete')}>Delete {server.name}</Button></div>
+          <div class="sd-card-body"><Button variant="danger" disabled={!canDelete} aria-keyshortcuts="X" title="Delete (X)" onclick={() => (confirm = 'delete')}>Delete {server.name}</Button></div>
         </Card>
       </div>
+    {/if}
     {/if}
 
   {#snippet footer()}
@@ -1790,7 +1912,7 @@
         saving={savingLb}
         summary="Unsaved load balancer route change"
         onsave={() => void saveLoadBalancer()}
-        ondiscard={() => (draftLbId = server?.loadBalancerId ?? serverLb?.id ?? '')}
+        ondiscard={() => (draftLbId = savedLbId)}
       />
     {:else if tab === 'settings' && server}
       <StickySaveBar
@@ -1805,20 +1927,30 @@
 </PageLayout>
 
 <Drawer
-  open={Boolean(editing)}
+  bind:open={() => Boolean(editing) && !discardEdit, (next) => { if (!next) closeEditor(); }}
   title={editing?.path ?? ''}
-  description={editing && editing.content !== editing.original ? 'Unsaved changes · Ctrl+S saves' : 'Ctrl+S saves'}
+  description={!canWriteFiles ? 'You can read this file but not change it.' : editDirty ? 'Not saved yet. Ctrl+S saves.' : 'Ctrl+S saves.'}
   size="xl"
-  onclose={() => (editing = null)}
 >
   {#if editing}
     <CodeEditor bind:value={editing.content} language={languageOf(editing.path)} readonly={!canWriteFiles} height="calc(100vh - 200px)" label={editing.path} onsave={() => void saveFile()} />
   {/if}
   {#snippet footer()}
-    <Button variant="ghost" onclick={() => (editing = null)}>Close</Button>
-    <Button variant="primary" disabled={!canWriteFiles || !editing || editing.content === editing.original} onclick={() => void saveFile()}>Save</Button>
+    <Button variant="ghost" onclick={closeEditor}>Close</Button>
+    <Button variant="primary" loading={savingFile} disabled={!canWriteFiles || !editDirty} onclick={() => void saveFile()}>Save</Button>
   {/snippet}
 </Drawer>
+
+<ConfirmDialog
+  open={discardEdit}
+  title="Close without saving?"
+  description={`Your changes to ${editing?.path ?? 'the file'} are lost.`}
+  confirmLabel="Close without saving"
+  cancelLabel="Keep editing"
+  tone="danger"
+  onclose={() => (discardEdit = false)}
+  onconfirm={() => ((discardEdit = false), (editing = null))}
+/>
 
 <Drawer open={newEntry !== null} title={newEntry === 'dir' ? 'New folder' : 'New file'} description={`In ${path}`} size="sm" onclose={() => (newEntry = null)}>
   <form id="new-entry" onsubmit={createEntry}><Input bind:value={newFileName} label="Name" placeholder={newEntry === 'dir' ? 'plugins' : 'config.yml'} mono /></form>
@@ -1839,7 +1971,7 @@
 <Drawer open={compressOpen} title="Create archive" description={`${selectedFiles.length} selected in ${path}`} size="sm" onclose={() => (compressOpen = false)}>
   <form id="compress" onsubmit={compress} class="sd-compress">
     <Input bind:value={compressName} label="Archive name" mono />
-    <p class="u-muted sd-hint">Creates a .tar.gz archive (or .zip if supported by the container).</p>
+    <p class="u-muted sd-hint">End the name with .tar.gz or, if the container can make them, .zip.</p>
   </form>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (compressOpen = false)}>Cancel</Button>
@@ -1867,47 +1999,51 @@
     {#if scheduleId}<Button variant="ghost" onclick={() => ((deleteSchedule = schedules.find((x) => x.id === scheduleId) ?? null), (scheduleDrawer = false))}>Delete</Button>{/if}
     <span class="u-spacer"></span>
     <Button variant="ghost" onclick={() => (scheduleDrawer = false)}>Cancel</Button>
-    <Button variant="primary" disabled={!schedName.trim()} loading={savingSchedule} onclick={() => void saveSchedule()}>Save</Button>
+    <Button variant="primary" disabled={!schedName.trim() || (schedAction === 'command' && !schedCommand.trim())} loading={savingSchedule} onclick={() => void saveSchedule()}>Save</Button>
   {/snippet}
 </Drawer>
 
 <Drawer open={portOpen} title="Add port" description="Another way in, for example RCON or a voice chat plugin." size="md" onclose={() => (portOpen = false)}>
   <div class="sd-grant">
     <div class="sd-grid-2">
-      <Input bind:value={portName} label="Name" mono />
-      <NumberInput bind:value={portNum} label="Container port" min={1} max={65535} />
+      <Input bind:value={portName} label="Name" placeholder="rcon" mono />
+      <Input bind:value={portNum} label="Container port" inputmode="numeric" mono error={portOk(portNum, 1, 65535) ? undefined : 'From 1 to 65535.'} />
     </div>
     <div class="sd-grid-2">
       <Select value={portProto} label="Protocol" options={[{ value: 'TCP', label: 'TCP' }, { value: 'UDP', label: 'UDP' }]} onchange={(v) => (portProto = v === 'UDP' ? 'UDP' : 'TCP')} />
       {#if isAdmin()}
         <Select value={portExposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }, { value: 'internal', label: 'Inside the cluster only' }]} onchange={(v) => (portExposure = v as typeof portExposure)} />
       {:else}
-        <Select value={portExposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Public domain / LB' }, { value: 'internal', label: 'Inside the cluster only' }]} onchange={(v) => (portExposure = v === 'internal' ? 'internal' : 'loadbalancer')} />
+        <Select value={portExposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer' }, { value: 'internal', label: 'Inside the cluster only' }]} onchange={(v) => (portExposure = v === 'internal' ? 'internal' : 'loadbalancer')} />
       {/if}
     </div>
     {#if portExposure !== 'internal'}
-      <NumberInput
+      <Input
         bind:value={portExternal}
-        label="External port (optional)"
-        min={serverLb?.portRangeStart ?? dnsInfo?.portRangeStart ?? 1024}
-        max={serverLb?.portRangeEnd ?? dnsInfo?.portRangeEnd ?? 65535}
-        hint={`Leave empty to auto-allocate from ${serverLb?.portRangeStart ?? dnsInfo?.portRangeStart ?? 25500} to ${serverLb?.portRangeEnd ?? dnsInfo?.portRangeEnd ?? 25999}`}
+        label="External port"
+        optional
+        inputmode="numeric"
+        mono
+        placeholder="Any free one"
+        error={!String(portExternal ?? '').trim() || portOk(portExternal, portMin, portMax) ? undefined : `From ${portMin} to ${portMax}.`}
+        hint={`Leave empty for a free one from ${portMin} to ${portMax}`}
       />
     {/if}
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (portOpen = false)}>Cancel</Button>
-    <Button variant="primary" loading={savingPort} onclick={() => void addPort()}>Add port</Button>
+    <Button variant="primary" loading={savingPort} disabled={!portReady} onclick={() => void addPort()}>Add port</Button>
   {/snippet}
 </Drawer>
 
 <ConfirmDialog
   open={confirm === 'kill'}
   title={`Kill ${server?.name ?? 'server'}?`}
-  description="Stops the container at once, without saving. Use Stop unless the server hangs."
+  description="Stops the container at once, without saving the world. Use Stop unless the server hangs."
   confirmLabel="Kill"
   tone="danger"
   onclose={() => (confirm = null)}
+  loading={acting === 'kill'}
   onconfirm={() => void power('kill')}
 />
 <ConfirmDialog
@@ -1917,7 +2053,8 @@
   confirmLabel="Delete server"
   tone="danger"
   onclose={() => (confirm = null)}
-  onconfirm={deleteServer}
+  loading={working}
+  onconfirm={() => void once(deleteServer)}
 />
 <ConfirmDialog
   open={deleteTargets.length > 0}
@@ -1926,7 +2063,8 @@
   confirmLabel="Delete"
   tone="danger"
   onclose={() => (deleteTargets = [])}
-  onconfirm={deleteFiles}
+  loading={working}
+  onconfirm={() => void once(deleteFiles)}
 />
 <ConfirmDialog
   open={confirm === 'reinstall'}
@@ -1934,7 +2072,8 @@
   description="The template's setup runs again and replaces the files it creates. Worlds and the volume stay."
   confirmLabel="Reinstall"
   onclose={() => (confirm = null)}
-  onconfirm={reinstall}
+  loading={working}
+  onconfirm={() => void once(reinstall)}
 />
 <ConfirmDialog
   open={Boolean(deleteBackup)}
@@ -1943,7 +2082,8 @@
   confirmLabel="Delete backup"
   tone="danger"
   onclose={() => (deleteBackup = null)}
-  onconfirm={removeBackup}
+  loading={working}
+  onconfirm={() => void once(removeBackup)}
 />
 <ConfirmDialog
   open={Boolean(deleteSchedule)}
@@ -1952,7 +2092,8 @@
   confirmLabel="Delete"
   tone="danger"
   onclose={() => (deleteSchedule = null)}
-  onconfirm={removeSchedule}
+  loading={working}
+  onconfirm={() => void once(removeSchedule)}
 />
 <ConfirmDialog
   open={Boolean(deleteMod)}
@@ -1961,7 +2102,8 @@
   confirmLabel="Remove"
   tone="danger"
   onclose={() => (deleteMod = null)}
-  onconfirm={removeMod}
+  loading={working}
+  onconfirm={() => void once(removeMod)}
 />
 <ConfirmDialog
   open={Boolean(deletePort)}
@@ -1970,17 +2112,27 @@
   confirmLabel="Remove port"
   tone="danger"
   onclose={() => (deletePort = null)}
-  onconfirm={removePort}
+  loading={working}
+  onconfirm={() => void once(removePort)}
 />
 
 <style>
   .sd-head { display: flex; flex-direction: column; }
+  /* Empty and failed lists sit on the same surface as the lists themselves. */
+  :global(.sd-page > .u-main-body > .u-empty) { border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); }
   .sd-crumbs { padding: var(--space-6) var(--s-gutter) var(--space-3); }
   .sd-tabs { margin: var(--space-5) var(--s-gutter) var(--space-6); }
-  .sd-loading { margin: 0 var(--s-gutter); font-size: 24px; line-height: 32px; font-weight: 600; }
+  .sd-loading { margin: 0 var(--s-gutter); }
+  .sd-loading :global(.u-skel) { border-radius: 18px; }
+  /* Text that lies directly on the page keeps the ASCII field off its letters. */
+  .sd-crumbs :global(nav), .sd-tabs, .sd-users-head p, .sd-drop { background: var(--bg-000); box-shadow: 0 0 0 6px var(--bg-000); }
   /* The ASCII field of the banner lies behind the whole page. */
   :global(.sd-page) { position: relative; isolation: isolate; }
-  .sd-banner { display: block; width: 100%; height: clamp(140px, 20vw, 280px); object-fit: cover; border-radius: var(--radius-md); margin-bottom: var(--space-4); }
+  .sd-banner { display: block; width: 100%; height: clamp(120px, 14vw, 200px); object-fit: cover; border-radius: var(--radius-sm); }
+  .sd-picture { display: flex; flex-direction: column; gap: var(--space-3); }
+  .sd-card-body { margin-top: var(--space-3); }
+  .sd-card-body:not(.sd-grid-2, .sd-cmd) { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-4); }
+  .sd-card-body > :global(.u-btn) { align-self: flex-start; }
   :global(.sd-console-page > .u-main-body) { flex: 1; min-height: 0; }
   /* A message above the console keeps its full height; the console gives way. */
   :global(.sd-console-page > .u-main-body > .u-callout) { flex: none; }
@@ -2002,15 +2154,15 @@
   .sd-facts dt { color: var(--ink-muted); }
   .sd-facts dd { margin: 0; color: var(--ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sd-startup { display: flex; flex-direction: column; gap: var(--space-4); max-width: 960px; }
-  .sd-locked { margin-top: var(--space-4); }
-  .sd-cmd { margin: 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--bg-200); white-space: pre-wrap; word-break: break-all; font-size: 13px; }
+  .sd-cmd { margin: var(--space-3) 0 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--bg-200); white-space: pre-wrap; word-break: break-all; font-size: 13px; }
   .sd-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
   .sd-users-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
   .sd-users-head p { margin: 0; }
-  .sd-inline { display: flex; align-items: flex-end; gap: var(--space-3); max-width: 520px; }
-  .sd-inline :global(> :first-child) { flex: 1; }
+  .sd-inline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
   .sd-hint { margin: 0; font-size: 12px; }
-  .sd-sched { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-100); }
+  .sd-drop { align-self: flex-start; }
+  .sd-file { display: block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sd-sched { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; box-shadow: inset 0 0 0 1px var(--line-strong); border-radius: var(--radius-md); background: var(--bg-100); }
   .sd-sched li { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); }
   .sd-sched li + li { border-top: 1px solid var(--line); }
   .sd-sched-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -2020,11 +2172,12 @@
   .sd-grant { display: flex; flex-direction: column; gap: var(--space-4); }
   .sd-compress { display: flex; flex-direction: column; gap: var(--space-3); }
   @media (max-width: 960px) {
-    .sd-console { grid-template-columns: 1fr; }
+    .sd-console { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: 420px auto; }
+    .sd-side { align-self: stretch; }
     .sd-grid-2 { grid-template-columns: 1fr; }
   }
   /* Waiting to be scheduled: a calm panel, one sentence with the numbers, actions on the right. */
-  .sd-wait { display: flex; align-items: flex-start; gap: var(--space-6); margin-bottom: var(--space-4); padding: var(--space-4) var(--space-5); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-100); }
+  .sd-wait { display: flex; align-items: flex-start; gap: var(--space-6); margin-bottom: var(--space-4); padding: var(--space-4) var(--space-5); box-shadow: inset 0 0 0 1px var(--line-strong); border-radius: var(--radius-md); background: var(--bg-100); }
   .sd-wait-text { display: flex; flex-direction: column; gap: var(--space-2); flex: 1; min-width: 0; }
   .sd-wait-text h2 { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
   .sd-wait-text h2 :global(.u-icon) { color: var(--warning); }
@@ -2036,5 +2189,5 @@
   .sd-wait-raw { font-family: var(--font-mono); font-size: 12px !important; color: var(--ink-muted) !important; word-break: break-word; }
   .sd-wait-do { display: flex; gap: var(--space-2); flex: none; }
   @media (max-width: 800px) { .sd-wait { flex-direction: column; } }
-  .sd-res-note { margin: var(--space-3) 0 0; font-size: 12px; color: var(--ink-subtle); }
+  .sd-res-note { margin: calc(-1 * var(--space-2)) 0 0; font-size: 12px; color: var(--ink-subtle); }
 </style>

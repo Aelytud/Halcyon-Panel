@@ -6,7 +6,7 @@
   import { Button, Callout, CopyValue, errorMessage, pushToast } from '@aelytud/kronos-ui';
   import { tick } from 'svelte';
   import { api } from '$lib/api/client.js';
-  import type { DnsInfo, DnsRecord, Server } from '$lib/types/halcyon.js';
+  import type { DnsInfo, Server } from '$lib/types/halcyon.js';
   import DnsNameField from './DnsNameField.svelte';
 
   interface Props {
@@ -31,7 +31,7 @@
   const fixedPort = $derived(game ? (game.allocatedPort ?? game.externalPort ?? game.port) : null);
 
   function edit(): void {
-    domainId = server.dnsDomainId ?? info.defaultDomainId ?? info.domains[0]?.id ?? '';
+    domainId = server.dnsDomainId ?? info.defaultDomainId ?? info.domains?.[0]?.id ?? '';
     name = server.dnsName ?? '';
     isPublic = server.dnsPublic ?? true;
     editing = true;
@@ -52,7 +52,7 @@
       editing = false;
       pushToast({
         title: s.dns?.hostname ? `${s.dns.hostname} saved` : 'Address updated',
-        description: 'Cloudflare and UniFi DNS records synced.',
+        description: 'The DNS records follow in a moment.',
         tone: 'success'
       });
     } catch (err) {
@@ -69,10 +69,9 @@
       .filter((g) => g.records.length);
   });
   const SCOPE = {
-    internal: { title: 'Home network (UniFi)', note: 'Internal DNS' },
-    public: { title: 'Internet (Cloudflare)', note: 'DNS only, not proxied' }
+    internal: { title: 'At home', note: 'DNS of the home network' },
+    public: { title: 'On the internet', note: 'Public DNS' }
   };
-  const show = (r: DnsRecord) => r.name;
 </script>
 
 <section class="sa" aria-labelledby="sa-title">
@@ -83,7 +82,7 @@
         <div class="sa-addr"><CopyValue value={server.dns.address} /></div>
       {:else if !editing}
         <p class="sa-none">
-          No domain configured yet.{fixedPort ? ` Assigned port: ${fixedPort}/${game?.protocol ?? 'TCP'}.` : ''}
+          No name yet.{fixedPort ? ` Players connect with the IP address and port ${fixedPort}.` : ''}
         </p>
       {/if}
     </div>
@@ -110,8 +109,8 @@
           <dl class="sa-recs">
             {#each g.records as r (r.kind + r.name)}
               <div class="sa-rec">
-                <dt><span class="sa-kind">{r.kind}</span><span class="u-mono">{show(r)}</span></dt>
-                <dd class="u-mono">{#if r.value}{r.value}{:else}<span class="sa-wait">Pending</span>{/if}</dd>
+                <dt><span class="sa-kind">{r.kind}</span><span class="u-mono sa-name" title={r.name}>{r.name}</span></dt>
+                <dd class="u-mono" title={r.value ?? undefined}>{#if r.value}{r.value}{:else}<span class="sa-wait">Pending</span>{/if}</dd>
               </div>
             {/each}
           </dl>
@@ -122,23 +121,23 @@
 </section>
 
 <style>
-  .sa { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
+  .sa { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-4); border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); }
   .sa-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
   .sa-lead { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-  .sa-lead h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--ink-muted); }
-  .sa-addr { font-size: 18px; }
+  .sa-lead h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
   .sa-none { margin: 0; font-size: 14px; line-height: 20px; color: var(--ink-muted); }
   .sa-edit { display: flex; flex-direction: column; gap: var(--space-3); max-width: 600px; }
   .sa-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
-  .sa-scopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-3); }
-  .sa-scope { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line); }
+  .sa-scopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--space-4) var(--space-8); }
+  .sa-scope { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
   .sa-scope-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); font-size: 13px; line-height: 20px; }
   .sa-scope-head strong { font-weight: 500; }
   .sa-scope-head span { color: var(--ink-muted); }
   .sa-recs { display: flex; flex-direction: column; margin: 0; }
-  .sa-rec { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; font-size: 13px; line-height: 20px; border-top: 1px solid var(--line); }
-  .sa-rec dt { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-  .sa-kind { font-family: var(--font-mono); font-size: 11px; padding: 1px var(--space-2); border-radius: var(--radius-sm); background: var(--bg-200); color: var(--ink-muted); }
-  .sa-rec dd { margin: 0; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sa-wait { font-family: var(--font-sans); font-style: italic; }
+  .sa-rec { display: grid; grid-template-columns: 52px minmax(0, 1.3fr) minmax(0, 1fr); align-items: baseline; gap: var(--space-3); padding: var(--space-2) 0; font-size: 13px; line-height: 20px; border-top: 1px solid var(--line); }
+  .sa-rec dt { display: contents; }
+  .sa-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sa-kind { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+  .sa-rec dd { margin: 0; min-width: 0; text-align: right; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sa-wait { font-family: var(--font-sans); color: var(--warning); }
 </style>

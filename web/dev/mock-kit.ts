@@ -13,6 +13,8 @@ export interface Ctx {
   params: Params;
   query: URLSearchParams;
   body: any;
+  /** Which situation to play, see `modesOf`. */
+  modes: Set<string>;
 }
 export type Handler = (ctx: Ctx) => unknown | Promise<unknown>;
 
@@ -25,6 +27,29 @@ export class MockError extends Error {
   ) {
     super(message);
   }
+}
+
+/**
+ * Situations to look at, from the cookie `mock` (words joined with "+"), e.g. in the console:
+ *   document.cookie = 'mock=slow+member'
+ * slow: every answer takes 2.5 s. fail: every request but the sign-in fails. fail:backups: only
+ * paths with that word fail. empty, many, member and more are up to the app's own handlers.
+ */
+function modesOf(req: IncomingMessage): Set<string> {
+  const raw = /(?:^|;\s*)mock=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1];
+  return new Set(raw ? decodeURIComponent(raw).split('+') : []);
+}
+const failing = (modes: Set<string>, path: string) =>
+  !/\/auth\/|\/access$/.test(path) && [...modes].some((m) => m === 'fail' || (m.startsWith('fail:') && path.includes(m.slice(5))));
+
+/** Answer of a handler that is a page instead of JSON. */
+export class MockHtml {
+  constructor(public html: string) {}
+}
+
+/** Answer of a handler that stays open and sends server-sent events; returns its clean-up. */
+export class MockEvents {
+  constructor(public start: (send: (event: string, data: unknown) => void) => () => void) {}
 }
 
 export class MockRouter {
@@ -45,6 +70,12 @@ export class MockRouter {
   async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://mock');
     const method = req.method ?? 'GET';
+    const modes = modesOf(req);
+    if (modes.has('slow')) await new Promise((done) => setTimeout(done, 2500));
+    if (failing(modes, url.pathname)) {
+      send(res, 503, { type: 'about:blank', status: 503, code: 'unavailable', title: 'Service unavailable', detail: 'The Kubernetes API does not answer (connection refused).' });
+      return true;
+    }
     for (const r of this.routes) {
       if (r.method !== method) continue;
       const m = url.pathname.match(r.pattern);
@@ -53,8 +84,15 @@ export class MockRouter {
       r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1] ?? '')));
       const body = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req);
       try {
-        const out = await r.handler({ params, query: url.searchParams, body });
-        if (out === undefined || out === null) {
+        const out = await r.handler({ params, query: url.searchParams, body, modes });
+        if (out instanceof MockEvents) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+          const stop = out.start((event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+          req.on('close', stop);
+        } else if (out instanceof MockHtml) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.end(out.html);
+        } else if (out === undefined || out === null) {
           res.statusCode = 204;
           res.end();
         } else {
@@ -111,7 +149,7 @@ export function devUser(extra: Partial<Record<string, unknown>> = {}) {
 /** `/api/v1/auth/*` and the shared RBAC endpoints, enough for the shell and the login page. */
 export function authRoutes(r: MockRouter): void {
   r.get('/api/v1/auth/config', () => ({ methods: [{ kind: 'local' }, { kind: 'dev' }] }));
-  r.get('/api/v1/auth/me', () => devUser());
+  r.get('/api/v1/auth/me', ({ modes }) => (modes.has('member') ? devUser({ username: 'sam', displayName: 'Sam', groups: ['friends'], roles: [], permissions: [] }) : devUser()));
   r.post('/api/v1/auth/login', () => devUser());
   r.post('/api/v1/auth/logout', () => ({ redirectUrl: '/login' }));
   r.get('/api/v1/rbac/groups', () => ({ groups: [], groupPrefix: 'grp-', adminGroups: [] }));

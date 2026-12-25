@@ -370,6 +370,8 @@ pub struct ScheduleRecord {
     pub server_id: Uuid,
     pub name: String,
     pub cron_expr: String,
+    /// IANA time zone whose clock the schedule follows.
+    pub timezone: String,
     pub action: String,
     pub payload: serde_json::Value,
     pub enabled: bool,

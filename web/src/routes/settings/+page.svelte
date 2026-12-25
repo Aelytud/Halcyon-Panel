@@ -1,15 +1,15 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
     Badge,
     Button,
-    Callout,
-    Card,
     ConfirmDialog,
     Combobox,
     Drawer,
     EmptyState,
+    ErrorState,
     Input,
     NumberInput,
     PageHeader,
@@ -50,7 +50,7 @@
   }
 
   const tabs: TabItem[] = [
-    { value: 'quotas', label: 'Quotas & contingents' },
+    { value: 'quotas', label: 'Contingents' },
     { value: 'network', label: 'Domains & load balancers' }
   ];
 
@@ -61,7 +61,9 @@
   let loadBalancers = $state<LoadBalancer[]>([]);
   let netSettings = $state<NetworkingSettings | null>(null);
   let dnsInfo = $state<DnsInfo | null>(null);
-  let adminLoading = $state(false);
+  /** Only the first load shows placeholders; later ones refresh the tables in place. */
+  let adminLoading = $state(true);
+  let failed = $state<Record<string, string | undefined>>({});
 
   // Port range form (explicit StickySaveBar)
   let netStart = $state(25500);
@@ -74,42 +76,40 @@
       (Number(netStart) !== netSettings.portRangeStart || Number(netEnd) !== netSettings.portRangeEnd)
   );
 
-  async function loadAdminData(): Promise<void> {
-    if (!isAdmin()) return;
-    adminLoading = true;
+  /** One failing list must not empty the others, and says so instead of looking empty. */
+  async function part<T>(key: string, load: Promise<T>, take: (value: T) => void): Promise<void> {
     try {
-      // The group list also picks up new groups from Authentik, so the contingents wait for it.
-      const groupList = api.get<Group[]>('/rbac/synced-groups').catch(() => [] as Group[]);
-      const [u, g, q, d, lbs, n, dns] = await Promise.all([
-        api.get<UserSummary[]>('/rbac/users').catch(() => [] as UserSummary[]),
-        groupList,
-        groupList
-          .then(() => api.get<PrincipalQuotaRecord[]>('/admin/quotas'))
-          .catch(() => [] as PrincipalQuotaRecord[]),
-        api.get<DnsDomain[]>('/admin/domains').catch(() => [] as DnsDomain[]),
-        api.get<LoadBalancer[]>('/admin/load-balancers').catch(() => [] as LoadBalancer[]),
-        api.get<NetworkingSettings>('/admin/networking').catch(() => null),
-        api.get<DnsInfo>('/dns').catch(() => null)
-      ]);
-      users = u;
-      groups = g;
-      quotas = q;
-      domains = d;
-      loadBalancers = lbs;
-      dnsInfo = dns;
-      if (n) {
-        netSettings = n;
-        netStart = n.portRangeStart;
-        netEnd = n.portRangeEnd;
-        netHideIps = n.hideInternalIps;
-      }
-    } finally {
-      adminLoading = false;
+      take(await load);
+      failed[key] = undefined;
+    } catch (err) {
+      failed[key] = errorMessage(err);
     }
   }
 
+  async function loadAdminData(): Promise<void> {
+    if (!isAdmin()) return;
+    // The group list also picks up new groups from Authentik, so the contingents wait for it.
+    const groupList = api.get<Group[]>('/rbac/synced-groups');
+    await Promise.all([
+      part('users', api.get<UserSummary[]>('/rbac/users'), (v) => (users = v)),
+      part('groups', groupList, (v) => (groups = v)),
+      part('quotas', groupList.catch(() => null).then(() => api.get<PrincipalQuotaRecord[]>('/admin/quotas')), (v) => (quotas = v)),
+      part('domains', api.get<DnsDomain[]>('/admin/domains'), (v) => (domains = v)),
+      part('lbs', api.get<LoadBalancer[]>('/admin/load-balancers'), (v) => (loadBalancers = v)),
+      part('net', api.get<NetworkingSettings>('/admin/networking'), (v) => {
+        // A port range somebody is typing stays; only untouched fields follow the server.
+        const keep = netDirty;
+        netSettings = v;
+        netHideIps = v.hideInternalIps;
+        if (!keep) discardNetworkingPorts();
+      }),
+      part('dns', api.get<DnsInfo>('/dns'), (v) => (dnsInfo = v))
+    ]);
+    adminLoading = false;
+  }
+
   $effect(() => {
-    if (isAdmin()) void loadAdminData();
+    if (isAdmin()) void untrack(loadAdminData);
   });
 
   const principals = $derived(principalOptions(users, groups));
@@ -165,15 +165,23 @@
     quotaDrawer = true;
   }
 
+  /** An empty field means unlimited, so a typing error must not be read as an empty one. */
+  const amount = (text: string): number | null => (text.trim() ? Number(text.trim().replace(',', '.')) : null);
+  const parseOptNum = (text: string, mult: number): number | null => {
+    const n = amount(text);
+    return n === null ? null : Math.round(n * mult);
+  };
+  const amountProblem = (text: string, whole = false): string | undefined => {
+    const n = amount(text);
+    if (n === null) return undefined;
+    if (!Number.isFinite(n) || n < 0) return 'Enter a number, or leave it empty.';
+    return whole && !Number.isInteger(n) ? 'Enter a whole number.' : undefined;
+  };
+  const quotaProblem = $derived(!qDisabled && Boolean(amountProblem(qCpu) || amountProblem(qMem) || amountProblem(qStorage, true) || amountProblem(qMaxServers, true)));
+
   async function saveQuota(): Promise<void> {
-    if (!qTarget) return;
+    if (!qTarget || quotaProblem) return;
     savingQuota = true;
-    const parseOptNum = (s: string, mult: number): number | null => {
-      const clean = s.trim().replace(',', '.');
-      if (!clean) return null;
-      const n = Number(clean);
-      return Number.isFinite(n) && n >= 0 ? Math.round(n * mult) : null;
-    };
     try {
       await api.put('/admin/quotas', {
         principalType: qTarget.principalType,
@@ -186,9 +194,9 @@
       });
       await loadAdminData();
       quotaDrawer = false;
-      pushToast({ title: `Quota saved for ${qTarget.principalName}`, tone: 'success' });
+      pushToast({ title: `Contingent of ${qTarget.principalName} saved`, tone: 'success' });
     } catch (err) {
-      pushToast({ title: 'Could not save quota', description: errorMessage(err), tone: 'danger' });
+      pushToast({ title: 'Could not save the contingent', description: errorMessage(err), tone: 'danger' });
     } finally {
       savingQuota = false;
     }
@@ -197,28 +205,26 @@
   const groupQuotas = $derived(quotas.filter((q) => q.principalType === 'group' && q.id));
   const userQuotas = $derived(quotas.filter((q) => q.principalType === 'user' && q.id));
 
-  function quotaLimitText(q: PrincipalQuotaRecord): string {
-    if (q.quotaDisabled) return 'Quota disabled (unlimited)';
-    const parts: string[] = [];
-    parts.push(q.cpuMillicores != null ? `${(q.cpuMillicores / 1000).toFixed(1)} CPU` : '∞ CPU');
-    parts.push(q.memoryMib != null ? `${(q.memoryMib / 1024).toFixed(1)} GiB RAM` : '∞ RAM');
-    parts.push(q.storageGi != null ? `${q.storageGi} GiB Disk` : '∞ Disk');
-    if (q.maxServers != null) parts.push(`${q.maxServers} servers`);
-    return parts.join(' · ');
+  const cores = (m: number) => String(Math.round(m / 100) / 10);
+  const gib = (mib: number) => String(Math.round((mib / 1024) * 10) / 10);
+  /** "5.2 of 8 cores"; without a limit just what is used. */
+  function useOf(used: string, limit: string | null, unit: string): string {
+    return limit === null ? `${used} ${unit}` : `${used} of ${limit} ${unit}`;
   }
-
-  function quotaUsageText(q: PrincipalQuotaRecord): string {
-    return `${(q.usage.cpuMillicores / 1000).toFixed(1)} CPU · ${(q.usage.memoryMib / 1024).toFixed(1)} GiB RAM · ${q.usage.storageGi} GiB Disk · ${q.usage.serverCount} servers`;
-  }
-
   const quotaColumns: TableColumn<PrincipalQuotaRecord>[] = [
     { key: 'principalName', label: 'Name', render: quotaNameCell },
-    { key: 'usage', label: 'Usage (CPU/RAM running · Disk all)', text: quotaUsageText },
-    { key: 'limits', label: 'Contingent', text: quotaLimitText }
+    { key: 'cpu', label: 'CPU', text: (q) => useOf(cores(q.usage.cpuMillicores), q.quotaDisabled || q.cpuMillicores == null ? null : cores(q.cpuMillicores), 'cores') },
+    { key: 'memory', label: 'Memory', text: (q) => useOf(gib(q.usage.memoryMib), q.quotaDisabled || q.memoryMib == null ? null : gib(q.memoryMib), 'GiB') },
+    { key: 'disk', label: 'Disk', text: (q) => useOf(String(q.usage.storageGi), q.quotaDisabled || q.storageGi == null ? null : String(q.storageGi), 'GiB') },
+    { key: 'servers', label: 'Servers', text: (q) => useOf(String(q.usage.serverCount), q.quotaDisabled || q.maxServers == null ? null : String(q.maxServers), '').trim() }
   ];
+
+  const rangeProblem = (from: unknown, to: unknown): string | null =>
+    Number(from) >= 1024 && Number(to) <= 65535 && Number(from) <= Number(to) ? null : 'The first port must be at least 1024 and not above the last one.';
 
   // --- Global Networking --------------------------------------------------------------
   async function saveNetworkingPorts(): Promise<void> {
+    if (rangeProblem(netStart, netEnd)) return;
     savingNet = true;
     try {
       netSettings = await api.put<NetworkingSettings>('/admin/networking', {
@@ -276,7 +282,7 @@
     lbEditId = lb?.id ?? null;
     lbName = lb?.name ?? '';
     lbSlug = lb?.slug ?? '';
-    lbInternalIp = lb?.internalIp ?? '10.10.14.201';
+    lbInternalIp = lb?.internalIp ?? '';
     lbPublicTarget = lb?.publicTarget ?? '';
     lbStart = lb?.portRangeStart ?? netSettings?.portRangeStart ?? 25500;
     lbEnd = lb?.portRangeEnd ?? netSettings?.portRangeEnd ?? 25999;
@@ -335,7 +341,7 @@
       kind: p.principalType,
       principalId: p.principalId,
       label: p.principalName,
-      summary: 'May bind this load balancer'
+      summary: 'May use this load balancer'
     }))
   );
 
@@ -347,25 +353,33 @@
         principalId: payload.principalId
       });
       await loadAdminData();
-      pushToast({ title: 'Load balancer permission saved', tone: 'success' });
+      pushToast({ title: 'Access saved', tone: 'success' });
     } catch (err) {
-      pushToast({ title: 'Failed to save permission', description: errorMessage(err), tone: 'danger' });
+      pushToast({ title: 'Could not save access', description: errorMessage(err), tone: 'danger' });
       throw err;
     }
   }
 
   async function removeLbGrant(grant: AccessGrantRow): Promise<void> {
-    if (!lbPermTarget) return;
-    await api.delete(`/admin/load-balancers/${lbPermTarget.id}/permissions/${grant.id}`);
-    await loadAdminData();
-    pushToast({ title: 'Permission removed', tone: 'info' });
+    if (lbPermTarget) await removeGrant(`/admin/load-balancers/${lbPermTarget.id}/permissions/${grant.id}`);
+  }
+
+  async function removeGrant(path: string): Promise<void> {
+    try {
+      await api.delete(path);
+      await loadAdminData();
+      pushToast({ title: 'Access removed', tone: 'info' });
+    } catch (err) {
+      pushToast({ title: 'Could not remove access', description: errorMessage(err), tone: 'danger' });
+      throw err;
+    }
   }
 
   const lbColumns: TableColumn<LoadBalancer>[] = [
     { key: 'name', label: 'Load balancer', render: lbNameCell },
-    { key: 'internalIp', label: 'Internal Cilium IP', mono: true, text: (lb) => lb.internalIp ?? 'None' },
-    { key: 'publicTarget', label: 'Public WAN / Proxy target', mono: true, text: (lb) => lb.publicTarget || 'Panel default' },
-    { key: 'ports', label: 'Port range', mono: true, text: (lb) => `${lb.portRangeStart} to ${lb.portRangeEnd} (${lb.allocatedPorts} used)` }
+    { key: 'internalIp', label: 'Internal address', mono: true, text: (lb) => lb.internalIp ?? 'None' },
+    { key: 'publicTarget', label: 'Public address', mono: true, text: (lb) => lb.publicTarget || 'Panel default' },
+    { key: 'ports', label: 'Ports', text: (lb) => `${lb.portRangeStart} to ${lb.portRangeEnd}, ${lb.allocatedPorts} used` }
   ];
 
   // --- Domains ------------------------------------------------------------------------
@@ -422,9 +436,9 @@
     syncingCf = true;
     try {
       domains = await api.post<DnsDomain[]>('/admin/domains/sync-cloudflare', {});
-      pushToast({ title: 'Synced Cloudflare zones', description: `${domains.length} domain(s) known.`, tone: 'success' });
+      pushToast({ title: 'Domains read from Cloudflare', description: domains.length === 1 ? '1 domain' : `${domains.length} domains`, tone: 'success' });
     } catch (err) {
-      pushToast({ title: 'Cloudflare sync failed', description: errorMessage(err), tone: 'danger' });
+      pushToast({ title: 'Could not read the domains from Cloudflare', description: errorMessage(err), tone: 'danger' });
     } finally {
       syncingCf = false;
     }
@@ -451,7 +465,7 @@
       kind: p.principalType,
       principalId: p.principalId,
       label: p.principalName,
-      summary: p.allowApex ? 'Subdomains + root apex' : 'Subdomains only',
+      summary: p.allowApex ? 'Names under the domain and the domain itself' : 'Names under the domain',
       flags: { allowApex: p.allowApex }
     }))
   );
@@ -465,26 +479,27 @@
         allowApex: Boolean(payload.flags.allowApex)
       });
       await loadAdminData();
-      pushToast({ title: 'Domain permission saved', tone: 'success' });
+      pushToast({ title: 'Access saved', tone: 'success' });
     } catch (err) {
-      pushToast({ title: 'Failed to save permission', description: errorMessage(err), tone: 'danger' });
+      pushToast({ title: 'Could not save access', description: errorMessage(err), tone: 'danger' });
       throw err;
     }
   }
 
   async function removeDomGrant(grant: AccessGrantRow): Promise<void> {
-    if (!domPermTarget) return;
-    await api.delete(`/admin/domains/${domPermTarget.id}/permissions/${grant.id}`);
-    await loadAdminData();
-    pushToast({ title: 'Permission removed', tone: 'info' });
+    if (domPermTarget) await removeGrant(`/admin/domains/${domPermTarget.id}/permissions/${grant.id}`);
   }
 
   const domainColumns: TableColumn<DnsDomain>[] = [
-    { key: 'zone', label: 'Domain zone', render: domZoneCell },
-    { key: 'scope', label: 'DNS sync', text: (d) => [d.publicEnabled ? 'Cloudflare' : null, d.internalEnabled ? 'UniFi' : null].filter(Boolean).join(' + ') || 'Off' },
-    { key: 'access', label: 'Access', text: (d) => (d.allowAllUsers ? 'Everyone' : `${d.permissions.length} explicit grant(s)`) }
+    { key: 'zone', label: 'Domain', render: domZoneCell },
+    { key: 'scope', label: 'Published', text: (d) => (d.publicEnabled && d.internalEnabled ? 'On the internet and at home' : d.publicEnabled ? 'On the internet' : d.internalEnabled ? 'At home' : 'No') },
+    { key: 'access', label: 'Access', text: (d) => (d.allowAllUsers ? 'Everyone' : d.permissions.length ? d.permissions.map((p) => p.principalName).join(', ') : 'Only administrators') }
   ];
 </script>
+
+{#snippet notLoaded(title: string, reason: string | undefined)}
+  <ErrorState {title} description={reason} onretry={() => void loadAdminData()} />
+{/snippet}
 
 {#snippet quotaNameCell(q: PrincipalQuotaRecord)}
   <div class="st-cell">
@@ -497,7 +512,7 @@
   <div class="st-cell">
     <strong>{lb.name}</strong>
     {#if lb.isDefault}<Badge>Default</Badge>{/if}
-    {#if !lb.enabled}<Badge tone="warning">Disabled</Badge>{/if}
+    {#if !lb.enabled}<Badge>Off</Badge>{/if}
   </div>
 {/snippet}
 
@@ -505,7 +520,7 @@
   <div class="st-cell">
     <strong class="u-mono">{d.zone}</strong>
     {#if d.isDefault}<Badge>Default</Badge>{/if}
-    {#if d.allowApex}<Badge>Apex allowed</Badge>{/if}
+    {#if d.allowApex}<Badge>Usable without a name</Badge>{/if}
   </div>
 {/snippet}
 
@@ -514,81 +529,114 @@
     <PageHeader
       breadcrumbs={[{ label: 'System' }]}
       title="Settings"
-      description="Manage user/group contingents, connected domains, and load balancer port ranges."
+      description="How much people may use, and how their servers are reached."
     />
   {/snippet}
 
   {#if !isAdmin()}
-    <Callout tone="warning" word="Restricted">Only Halcyon administrators can edit quotas and networking settings.</Callout>
+    <EmptyState title="Only for administrators" description="Ask an administrator if you need a bigger contingent or another domain." />
   {:else}
     <Tabs items={tabs} value={tab} onchange={setTab} />
 
+    <div class="st-sections">
     {#if tab === 'quotas'}
-      <Callout tone="info" word="How contingents work">
-        <strong>Storage</strong> counts all non-exempt servers. <strong>CPU & memory</strong> count only running servers, so friends can keep stopped worlds. Group servers use their owning group's quota; event servers created by an admin are excluded.
-      </Callout>
+      <p class="st-lede is-intro">A contingent limits how much the servers of a person or group may use. CPU and memory count while a server runs, disk always counts. Event servers never count.</p>
 
-      <Card title="Group contingents" description="Groups set a shared budget for servers owned by that group.">
-        {#snippet aside()}
-          <Button size="sm" variant="secondary" icon="plus" onclick={() => openAddQuota('group')}>Add group</Button>
-        {/snippet}
-        <Table columns={quotaColumns} rows={groupQuotas} loading={adminLoading} rowKey={(q) => q.principalId}>
-          {#snippet rowActions(q)}
-            <Button size="sm" variant="ghost" onclick={() => openQuotaDrawer(q)}>Edit</Button>
-            <Button size="sm" variant="ghost" onclick={() => (qRemove = q)}>Remove</Button>
-          {/snippet}
-          {#snippet empty()}
-            <EmptyState title="No group limits" description="Groups without a contingent are unlimited." />
-          {/snippet}
-        </Table>
-      </Card>
-
-      <Card title="User contingents" description="Override CPU, memory, storage, or server limits for individual users.">
-        {#snippet aside()}
-          <Button size="sm" variant="secondary" icon="plus" onclick={() => openAddQuota('user')}>Add user</Button>
-        {/snippet}
-        <Table columns={quotaColumns} rows={userQuotas} loading={adminLoading} rowKey={(q) => q.principalId}>
-          {#snippet rowActions(q)}
-            <Button size="sm" variant="ghost" onclick={() => openQuotaDrawer(q)}>Edit</Button>
-            <Button size="sm" variant="ghost" onclick={() => (qRemove = q)}>Remove</Button>
-          {/snippet}
-          {#snippet empty()}
-            <EmptyState title="No user limits" description="Users without their own contingent get the highest one of their groups." />
-          {/snippet}
-        </Table>
-      </Card>
-    {:else}
-      <Section title="DNS integrations & defaults">
-        <SettingRow
-          title="Hide internal cluster/LoadBalancer IPs from non-admin players"
-          description="Shows only domain hostnames and external ports on server cards and network pages."
-        >
-          <Switch label="Hide internal IPs" hideLabel checked={netHideIps} onchange={(v) => void toggleHideIps(v)} />
-        </SettingRow>
+      <Section title="Groups">
+        {#snippet aside()}<Button size="sm" icon="plus" onclick={() => openAddQuota('group')}>Add group</Button>{/snippet}
+        <p class="st-lede">What the servers owned by a group may use together.</p>
+        {#if failed.quotas && !quotas.length}
+          {@render notLoaded('The contingents could not be loaded', failed.quotas)}
+        {:else}
+          <Table columns={quotaColumns} rows={groupQuotas} loading={adminLoading} skeletonRows={2} rowKey={(q) => q.principalId}>
+            {#snippet rowActions(q)}
+              <Button size="sm" variant="ghost" onclick={() => openQuotaDrawer(q)}>Edit</Button>
+              <Button size="sm" variant="ghost" onclick={() => (qRemove = q)}>Remove</Button>
+            {/snippet}
+            {#snippet empty()}<EmptyState title="No limits for groups" description="Groups without a contingent are unlimited." />{/snippet}
+          </Table>
+        {/if}
       </Section>
 
-      <Section title="Server names">
+      <Section title="People">
+        {#snippet aside()}<Button size="sm" icon="plus" onclick={() => openAddQuota('user')}>Add user</Button>{/snippet}
+        <p class="st-lede">A contingent of their own replaces the ones of their groups.</p>
+        {#if failed.quotas && !quotas.length}
+          {@render notLoaded('The contingents could not be loaded', failed.quotas)}
+        {:else}
+          <Table columns={quotaColumns} rows={userQuotas} loading={adminLoading} skeletonRows={2} rowKey={(q) => q.principalId}>
+            {#snippet rowActions(q)}
+              <Button size="sm" variant="ghost" onclick={() => openQuotaDrawer(q)}>Edit</Button>
+              <Button size="sm" variant="ghost" onclick={() => (qRemove = q)}>Remove</Button>
+            {/snippet}
+            {#snippet empty()}<EmptyState title="No limits for people" description="Without their own contingent, people get the highest one of their groups." />{/snippet}
+          </Table>
+        {/if}
+      </Section>
+    {:else}
+      <Section title="Domains">
+        {#snippet aside()}
+          <div class="st-cell">
+            {#if netSettings?.cloudflareEnabled}
+              <Button size="sm" icon="refresh" loading={syncingCf} onclick={() => void syncCloudflare()}>Read from Cloudflare</Button>
+            {/if}
+            <Button size="sm" icon="plus" onclick={() => openDomDrawer(null)}>Add domain</Button>
+          </div>
+        {/snippet}
         <p class="st-lede">A server can have a name like survival.example.com instead of an address and port.</p>
-        <dl class="st-names">
-          <div>
-            <dt>At home</dt>
-            <dd>
-              {#if !dnsInfo?.enabled}No names yet. Connect a domain below first.
-              {:else if netSettings?.unifiEnabled}Halcyon enters the names in the UniFi gateway.
-              {:else if dnsInfo?.internal}Halcyon marks them in the cluster and ExternalDNS enters them in the home network's DNS.
-              {:else}Not published. Players at home connect with address and port.{/if}
-            </dd>
-          </div>
-          <div>
-            <dt>On the internet</dt>
-            <dd>
-              {#if !dnsInfo?.enabled}No names yet. Connect a domain below first.
-              {:else if netSettings?.cloudflareEnabled}Halcyon enters the names at Cloudflare.
-              {:else if dnsInfo?.public}Halcyon marks them in the cluster and ExternalDNS enters them in public DNS.
-              {:else}Not published. Friends outside connect with your public address and the server's port.{/if}
-            </dd>
-          </div>
-        </dl>
+        {#if failed.domains && !domains.length}
+          {@render notLoaded('The domains could not be loaded', failed.domains)}
+        {:else}
+          <Table columns={domainColumns} rows={domains} loading={adminLoading} skeletonRows={2} rowKey={(d) => d.id}>
+            {#snippet rowActions(d)}
+              <Button size="sm" variant="ghost" onclick={() => (domPermTargetId = d.id)}>Access</Button>
+              <Button size="sm" variant="ghost" onclick={() => openDomDrawer(d)}>Edit</Button>
+              <Button size="sm" variant="ghost" onclick={() => (deleteDomTarget = d)}>Delete</Button>
+            {/snippet}
+            {#snippet empty()}
+              <EmptyState title="No domains yet" description="Without one, players connect with address and port." />
+            {/snippet}
+          </Table>
+        {/if}
+        {#if dnsInfo?.enabled}
+          <dl class="st-names">
+            <div>
+              <dt>At home</dt>
+              <dd>
+                {#if netSettings?.unifiEnabled}Halcyon enters the names in the UniFi gateway.
+                {:else if dnsInfo.internal}Halcyon marks them in the cluster and ExternalDNS enters them in the home network's DNS.
+                {:else}Not published. Players at home connect with address and port.{/if}
+              </dd>
+            </div>
+            <div>
+              <dt>On the internet</dt>
+              <dd>
+                {#if netSettings?.cloudflareEnabled}Halcyon enters the names at Cloudflare.
+                {:else if dnsInfo.public}Halcyon marks them in the cluster and ExternalDNS enters them in public DNS.
+                {:else}Not published. Friends outside connect with your public address and the server's port.{/if}
+              </dd>
+            </div>
+          </dl>
+        {/if}
+      </Section>
+
+      <Section title="Load balancers">
+        {#snippet aside()}<Button size="sm" icon="plus" onclick={() => openLbDrawer(null)}>Add load balancer</Button>{/snippet}
+        <p class="st-lede">The way into the cluster: an internal address with a range of ports that your router or a proxy forwards to.</p>
+        {#if failed.lbs && !loadBalancers.length}
+          {@render notLoaded('The load balancers could not be loaded', failed.lbs)}
+        {:else}
+          <Table columns={lbColumns} rows={loadBalancers} loading={adminLoading} skeletonRows={2} rowKey={(lb) => lb.id}>
+            {#snippet rowActions(lb)}
+              <Button size="sm" variant="ghost" onclick={() => (lbPermTargetId = lb.id)}>Access</Button>
+              <Button size="sm" variant="ghost" onclick={() => openLbDrawer(lb)}>Edit</Button>
+              <Button size="sm" variant="ghost" onclick={() => (deleteLbTarget = lb)}>Delete</Button>
+            {/snippet}
+            {#snippet empty()}
+              <EmptyState title="No load balancers yet" description="Add one to give servers fixed ports that a router can forward." />
+            {/snippet}
+          </Table>
+        {/if}
       </Section>
 
       <Section title="Default ports">
@@ -597,45 +645,21 @@
           <NumberInput bind:value={netStart} label="First port" min={1024} max={65535} />
           <NumberInput bind:value={netEnd} label="Last port" min={1024} max={65535} />
         </div>
+        {#if rangeProblem(netStart, netEnd)}<p class="st-problem" role="alert">{rangeProblem(netStart, netEnd)}</p>{/if}
       </Section>
 
-      <Card title="Load balancers & port ranges" description="Each LoadBalancer binds one internal Cilium IP and port range to a public WAN IP or external proxy server.">
-        {#snippet aside()}
-          <Button size="sm" variant="primary" icon="plus" onclick={() => openLbDrawer(null)}>Add load balancer</Button>
-        {/snippet}
-        <Table columns={lbColumns} rows={loadBalancers} loading={adminLoading} rowKey={(lb) => lb.id}>
-          {#snippet rowActions(lb)}
-            <Button size="sm" variant="ghost" onclick={() => (lbPermTargetId = lb.id)}>Permissions</Button>
-            <Button size="sm" variant="ghost" onclick={() => openLbDrawer(lb)}>Edit</Button>
-            <Button size="sm" variant="danger" onclick={() => (deleteLbTarget = lb)}>Delete</Button>
-          {/snippet}
-          {#snippet empty()}
-            <EmptyState title="No load balancers configured" description="Add one (e.g. 10.10.14.201 with ports 25500 to 25999) for fixed router port-forwards." />
-          {/snippet}
-        </Table>
-      </Card>
-
-      <Card title="Connected domains" description="Control which domains and subdomains users or groups may use for their game servers.">
-        {#snippet aside()}
-          <div class="st-cell">
-            {#if netSettings?.cloudflareEnabled}
-              <Button size="sm" icon="refresh" loading={syncingCf} onclick={() => void syncCloudflare()}>Sync Cloudflare zones</Button>
-            {/if}
-            <Button size="sm" variant="primary" icon="plus" onclick={() => openDomDrawer(null)}>Add domain</Button>
-          </div>
-        {/snippet}
-        <Table columns={domainColumns} rows={domains} loading={adminLoading} rowKey={(d) => d.id}>
-          {#snippet rowActions(d)}
-            <Button size="sm" variant="ghost" onclick={() => (domPermTargetId = d.id)}>Permissions</Button>
-            <Button size="sm" variant="ghost" onclick={() => openDomDrawer(d)}>Edit</Button>
-            <Button size="sm" variant="danger" onclick={() => (deleteDomTarget = d)}>Delete</Button>
-          {/snippet}
-          {#snippet empty()}
-            <EmptyState title="No connected domains" description="Sync zones from Cloudflare or add a domain manually." />
-          {/snippet}
-        </Table>
-      </Card>
+      <Section title="Privacy">
+        <div>
+          <SettingRow
+            title="Hide internal addresses"
+            description="Players only see names and ports. Administrators still see everything."
+          >
+            <Switch label="Hide internal addresses" hideLabel checked={netHideIps} disabled={!netSettings} onchange={(v) => void toggleHideIps(v)} />
+          </SettingRow>
+        </div>
+      </Section>
     {/if}
+    </div>
   {/if}
 
   {#snippet footer()}
@@ -643,7 +667,8 @@
       <StickySaveBar
         dirty={netDirty}
         saving={savingNet}
-        summary="Unsaved fallback port range changes"
+        summary="The default ports are not saved yet"
+        error={rangeProblem(netStart, netEnd)}
         onsave={() => void saveNetworkingPorts()}
         ondiscard={discardNetworkingPorts}
       />
@@ -651,7 +676,7 @@
   {/snippet}
 </PageLayout>
 
-<Drawer open={quotaDrawer} size="md" title={qAdd ? `Add ${qAdd} contingent` : `Contingent for ${qTarget?.principalName ?? ''}`} description="Leave a field blank for unlimited." onclose={() => (quotaDrawer = false)}>
+<Drawer open={quotaDrawer} size="md" title={qAdd ? `Contingent for a ${qAdd === 'group' ? 'group' : 'person'}` : `Contingent for ${qTarget?.principalName ?? ''}`} description="An empty field means unlimited." onclose={() => (quotaDrawer = false)}>
   <div class="st-stack">
     {#if qAdd}
       <Combobox
@@ -663,49 +688,50 @@
       />
     {/if}
     <Switch
-      label="Disable quota enforcement"
-      description="Allows unlimited servers, CPU, memory, and storage for this principal."
+      label="Unlimited"
+      description="No limits at all, also not the ones of their groups."
       checked={qDisabled}
       onchange={(v) => (qDisabled = v)}
     />
-    <Input bind:value={qCpu} label="Running CPU limit (cores)" placeholder="e.g. 8 (blank = unlimited)" mono disabled={qDisabled} />
-    <Input bind:value={qMem} label="Running memory limit (GiB)" placeholder="e.g. 16 (blank = unlimited)" mono disabled={qDisabled} />
-    <Input bind:value={qStorage} label="Total storage limit (GiB)" placeholder="e.g. 100 (blank = unlimited)" mono disabled={qDisabled} />
-    <Input bind:value={qMaxServers} label="Max server count" placeholder="blank = unlimited" mono disabled={qDisabled} />
+    <Input bind:value={qCpu} label="CPU of running servers (cores)" placeholder="Unlimited" inputmode="decimal" disabled={qDisabled} error={qDisabled ? undefined : amountProblem(qCpu)} />
+    <Input bind:value={qMem} label="Memory of running servers (GiB)" placeholder="Unlimited" inputmode="decimal" disabled={qDisabled} error={qDisabled ? undefined : amountProblem(qMem)} />
+    <Input bind:value={qStorage} label="Disk of all servers (GiB)" placeholder="Unlimited" inputmode="numeric" disabled={qDisabled} error={qDisabled ? undefined : amountProblem(qStorage, true)} />
+    <Input bind:value={qMaxServers} label="Number of servers" placeholder="Unlimited" inputmode="numeric" disabled={qDisabled} error={qDisabled ? undefined : amountProblem(qMaxServers, true)} />
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (quotaDrawer = false)}>Cancel</Button>
-    <Button variant="primary" loading={savingQuota} disabled={!qTarget} onclick={() => void saveQuota()}>Save contingent</Button>
+    <Button variant="primary" loading={savingQuota} disabled={!qTarget || quotaProblem} onclick={() => void saveQuota()}>Save contingent</Button>
   {/snippet}
 </Drawer>
 
-<Drawer open={lbDrawer} size="md" title={lbEditId ? 'Edit load balancer' : 'Add load balancer'} description="Map one internal Cilium LB IP and port range to a public IP or external proxy hostname." onclose={() => (lbDrawer = false)}>
+<Drawer open={lbDrawer} size="md" title={lbEditId ? 'Edit load balancer' : 'Add load balancer'} description="An internal address and the ports that lead to it from outside." onclose={() => (lbDrawer = false)}>
   <div class="st-stack">
-    <Input bind:value={lbName} label="Name" placeholder="Home Router (Primary)" />
-    {#if !lbEditId}<Input bind:value={lbSlug} label="Slug (optional)" placeholder="primary" mono />{/if}
-    <Input bind:value={lbInternalIp} label="Internal Cilium LB IP" placeholder="10.10.14.201" mono />
-    <Input bind:value={lbPublicTarget} label="Public WAN IP or external proxy hostname" placeholder="play.example.com or 203.0.113.10" mono />
+    <Input bind:value={lbName} label="Name" placeholder="Home router" />
+    {#if !lbEditId}<Input bind:value={lbSlug} label="Short name" optional placeholder="home" mono />{/if}
+    <Input bind:value={lbInternalIp} label="Internal address" placeholder="10.0.0.200" mono />
+    <Input bind:value={lbPublicTarget} label="Public address or host name" optional placeholder="play.example.com or 203.0.113.10" mono />
     <div class="st-grid-2">
-      <NumberInput bind:value={lbStart} label="Port range start" min={1024} max={65535} />
-      <NumberInput bind:value={lbEnd} label="Port range end" min={1024} max={65535} />
+      <NumberInput bind:value={lbStart} label="First port" min={1024} max={65535} />
+      <NumberInput bind:value={lbEnd} label="Last port" min={1024} max={65535} />
     </div>
-    <Switch label="Default load balancer" checked={lbDefault} onchange={(v) => (lbDefault = v)} />
-    <Switch label="Available to all users" checked={lbAllUsers} onchange={(v) => (lbAllUsers = v)} />
-    <Switch label="Enabled" checked={lbEnabled} onchange={(v) => (lbEnabled = v)} />
-    <Input bind:value={lbNotes} label="Notes" optional placeholder="Router forwards 25500-25999 -> 10.10.14.201" />
+    {#if rangeProblem(lbStart, lbEnd)}<p class="st-problem" role="alert">{rangeProblem(lbStart, lbEnd)}</p>{/if}
+    <Switch label="Default" description="New servers use it unless somebody picks another." checked={lbDefault} onchange={(v) => (lbDefault = v)} />
+    <Switch label="Everyone may use it" description="Otherwise only the people and groups under Access." checked={lbAllUsers} onchange={(v) => (lbAllUsers = v)} />
+    <Switch label="On" description="Off keeps it saved, but no server can pick it." checked={lbEnabled} onchange={(v) => (lbEnabled = v)} />
+    <Input bind:value={lbNotes} label="Notes" optional placeholder="Forwarded on the router since spring" />
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (lbDrawer = false)}>Cancel</Button>
-    <Button variant="primary" loading={savingLb} disabled={!lbName.trim() || !lbInternalIp.trim()} onclick={() => void saveLb()}>Save load balancer</Button>
+    <Button variant="primary" loading={savingLb} disabled={!lbName.trim() || !lbInternalIp.trim() || Boolean(rangeProblem(lbStart, lbEnd))} onclick={() => void saveLb()}>Save load balancer</Button>
   {/snippet}
 </Drawer>
 
-<Drawer open={lbPermTarget !== null} size="lg" title={lbPermTarget ? `Access to ${lbPermTarget.name}` : 'Load balancer permissions'} description="When 'Available to all users' is off, only selected users and groups may choose this load balancer." onclose={() => (lbPermTargetId = null)}>
+<Drawer open={lbPermTarget !== null} size="lg" title={lbPermTarget ? `Access to ${lbPermTarget.name}` : 'Access'} description="Who may pick this load balancer for a server." onclose={() => (lbPermTargetId = null)}>
   {#if lbPermTarget}
     <ResourceAccess
       title="Load balancer access"
-      callout={lbPermTarget.allowAllUsers ? "Everyone can use this load balancer. Turn off 'Available to all users' in Edit to restrict it." : undefined}
-      calloutWord="Publicly available"
+      callout={lbPermTarget.allowAllUsers ? 'Everyone may use this load balancer. Turn that off under Edit, then this list counts.' : undefined}
+      calloutWord="Open to everyone"
       grants={lbPermGrants}
       {principals}
       onsave={saveLbGrant}
@@ -714,15 +740,15 @@
   {/if}
 </Drawer>
 
-<Drawer open={domDrawer} size="md" title={domEditId ? `Edit ${domZone}` : 'Add domain'} description="Users can create subdomains (e.g. mc.fisch.net) or apex records (lostattack.com) if enabled." onclose={() => (domDrawer = false)}>
+<Drawer open={domDrawer} size="md" title={domEditId ? `Edit ${domZone}` : 'Add domain'} description="Servers get names under it, like survival.example.com." onclose={() => (domDrawer = false)}>
   <div class="st-stack">
-    <Input bind:value={domZone} label="Domain zone" placeholder="halcyon.andefy.com or lostattack.com" mono disabled={Boolean(domEditId)} />
-    <Input bind:value={domCfId} label="Cloudflare Zone ID (optional)" placeholder="Auto-detected from Cloudflare API" mono />
-    <Switch label="Default domain" description="New servers default to <servername>.<zone>." checked={domDefault} onchange={(v) => (domDefault = v)} />
-    <Switch label="Allow root / apex address (no subdomain)" description="Lets permitted users bind the root domain directly (e.g. lostattack.com)." checked={domApex} onchange={(v) => (domApex = v)} />
-    <Switch label="Available to all users" description="When off, only users or groups explicitly granted below may pick this domain." checked={domAllUsers} onchange={(v) => (domAllUsers = v)} />
-    <Switch label="Sync public records via Cloudflare" checked={domPublic} onchange={(v) => (domPublic = v)} />
-    <Switch label="Sync internal LAN records via UniFi" checked={domInternal} onchange={(v) => (domInternal = v)} />
+    <Input bind:value={domZone} label="Domain" placeholder="play.example.com" mono disabled={Boolean(domEditId)} />
+    <Input bind:value={domCfId} label="Cloudflare zone ID" optional placeholder="Found automatically" mono />
+    <Switch label="Default" description="New servers get their name under this domain." checked={domDefault} onchange={(v) => (domDefault = v)} />
+    <Switch label="Usable without a name in front" description="One server may answer at the domain itself." checked={domApex} onchange={(v) => (domApex = v)} />
+    <Switch label="Everyone may use it" description="Otherwise only the people and groups under Access." checked={domAllUsers} onchange={(v) => (domAllUsers = v)} />
+    <Switch label="Publish on the internet" description="Through Cloudflare." checked={domPublic} onchange={(v) => (domPublic = v)} />
+    <Switch label="Publish at home" description="Through the UniFi gateway." checked={domInternal} onchange={(v) => (domInternal = v)} />
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (domDrawer = false)}>Cancel</Button>
@@ -730,15 +756,15 @@
   {/snippet}
 </Drawer>
 
-<Drawer open={domPermTarget !== null} size="lg" title={domPermTarget ? `Permissions for ${domPermTarget.zone}` : 'Domain permissions'} description="Choose which users and groups can use this domain." onclose={() => (domPermTargetId = null)}>
+<Drawer open={domPermTarget !== null} size="lg" title={domPermTarget ? `Access to ${domPermTarget.zone}` : 'Access'} description="Who may give servers a name under this domain." onclose={() => (domPermTargetId = null)}>
   {#if domPermTarget}
     <ResourceAccess
       title="Domain access"
-      callout={domPermTarget.allowAllUsers ? "Everyone can create subdomains on this domain. Turn off 'Available to all users' in Edit to restrict it." : undefined}
+      callout={domPermTarget.allowAllUsers ? 'Everyone may use this domain. Turn that off under Edit, then this list counts.' : undefined}
       calloutWord="Open to everyone"
       grants={domPermGrants}
       {principals}
-      extraFlags={domPermTarget.allowApex ? [{ key: 'allowApex', label: 'Also allow binding the root domain (apex)' }] : []}
+      extraFlags={domPermTarget.allowApex ? [{ key: 'allowApex', label: 'May also use the domain itself, without a name in front' }] : []}
       onsave={saveDomGrant}
       onremove={removeDomGrant}
     />
@@ -763,7 +789,7 @@
   open={deleteLbTarget !== null}
   tone="danger"
   title={`Delete load balancer ${deleteLbTarget?.name ?? ''}?`}
-  description="Servers using this load balancer will lose their external route assignment."
+  description="Servers that use it can no longer be reached from outside."
   confirmLabel="Delete"
   onclose={() => (deleteLbTarget = null)}
   onconfirm={() => void confirmRemoveLb()}
@@ -773,7 +799,7 @@
   open={deleteDomTarget !== null}
   tone="danger"
   title={`Delete domain ${deleteDomTarget?.zone ?? ''}?`}
-  description="Players will no longer be able to pick this domain for server hostnames."
+  description="Nobody can pick it for a server any more."
   confirmLabel="Delete"
   onclose={() => (deleteDomTarget = null)}
   onconfirm={() => void confirmRemoveDom()}
@@ -781,10 +807,13 @@
 
 <style>
   .st-cell { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+  .st-sections { display: flex; flex-direction: column; gap: var(--space-8); padding-top: var(--space-2); }
   .st-stack { display: flex; flex-direction: column; gap: var(--space-4); }
-  .st-lede { margin: 0 0 var(--space-3); font-size: 14px; line-height: 20px; color: var(--ink-muted); }
-  .st-names { margin: 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
-  .st-names > div { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--space-1) var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+  .st-lede.is-intro { margin: 0 0 calc(-1 * var(--space-4)); max-width: 75ch; }
+  .st-problem { margin: 0; font-size: 13px; line-height: 18px; color: var(--danger); }
+  .st-lede { margin: calc(-1 * var(--space-2)) 0 0; font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+  .st-names { margin: 0; font-size: 14px; line-height: 20px; }
+  .st-names > div { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--space-1) var(--space-4); padding: var(--space-1) 0; }
   .st-names dt { font-weight: 500; }
   .st-names dd { margin: 0; color: var(--ink-muted); }
   .st-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); max-width: 560px; }

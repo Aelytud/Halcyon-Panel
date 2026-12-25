@@ -12,20 +12,33 @@
 .h-tpl-card {
   display: flex;
   flex-direction: column;
+  position: relative;
   border-radius: var(--radius-md);
   background: var(--bg-100);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
   overflow: hidden;
-  transition: box-shadow var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out);
 }
 
-.h-tpl-card:hover {
+/* The edge lies above the footer, whose own background would cover it. */
+.h-tpl-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  pointer-events: none;
+  transition: box-shadow var(--dur-1) var(--ease-out);
+}
+
+.h-tpl-card:hover::after {
   box-shadow: inset 0 0 0 1px var(--control-border);
 }
 
 /* Selected: a neutral, slightly brighter edge; the game's colour stays on its icon. */
 .h-tpl-card.is-selected {
   background: var(--bg-200);
+}
+
+.h-tpl-card.is-selected::after {
   box-shadow: inset 0 0 0 1px var(--ink-muted);
 }
 
@@ -41,6 +54,12 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.h-tpl-main:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -4px;
+  border-radius: var(--radius-md);
 }
 
 .h-tpl-head {
@@ -59,6 +78,7 @@
 }
 
 .h-tpl-meta-line {
+  display: inline-block;
   font-size: 12px;
   color: var(--ink-muted);
   white-space: nowrap;

@@ -134,6 +134,10 @@ interface MockServer {
   sockets: Set<MockSocket>;
   dnsName?: string | null;
   node?: string;
+  owner?: string;
+  clusterWarning?: string;
+  dnsProblem?: string;
+  quotaExempt?: boolean;
 }
 
 const PAPER_BOOT = [
@@ -198,10 +202,19 @@ const servers: MockServer[] = [
   mk('7a1f0c55-1111-4c3a-9e01-000000000004', 'Factory', 'satisfactory', 'degraded', { cpu: '6000m', mem: '12Gi', storageGi: 30, nodePort: 32701, statusMessage: '0/3 nodes are available: 1 node(s) had untolerated taint {node.kubernetes.io/unreachable: }, 2 Insufficient cpu. no new claims to deallocate, preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.' }),
   mk('7a1f0c55-1111-4c3a-9e01-000000000005', 'Modpack test', 'minecraft-paper', 'failed', { statusMessage: 'Back-off restarting failed container game (exit code 1: java.lang.OutOfMemoryError)', nodePort: 32497 }),
   mk('7a1f0c55-1111-4c3a-9e01-000000000006', 'Night Shift', 'egg-abiotic-factor', 'running', { nodePort: 32720, node: 'k8s-game-01' }),
-  mk('7a1f0c55-1111-4c3a-9e01-000000000007', 'Lab Rats', 'egg-hollow-station', 'stopped', { nodePort: 32722 })
+  mk('7a1f0c55-1111-4c3a-9e01-000000000007', 'Lab Rats', 'egg-hollow-station', 'stopped', { nodePort: 32722 }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000008', 'Weekend world', 'valheim', 'starting', { nodePort: 32723, statusMessage: 'Installing game files (init container install)' }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000009', 'Old test', 'terraria', 'stopping', { nodePort: 32724, node: 'k8s-game-03' }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000010', 'The very long name of a server somebody made in a hurry', 'factorio', 'running', { nodePort: 32725, dnsName: 'the-very-long-name-of-a-server-somebody-made', node: 'k8s-game-03', owner: 'maximilian.mustermann', dnsProblem: 'Cloudflare refused the record: the zone is not part of this account.' }),
+  mk('7a1f0c55-1111-4c3a-9e01-000000000011', 'Event', 'palworld', 'unknown', { nodePort: 32726, node: 'k8s-game-02', quotaExempt: true, clusterWarning: 'Node k8s-game-02 does not answer. The state of this server is not known.' })
 ];
+/** `many`: a long list, to see how it scrolls, wraps and filters. */
+const crowd = Array.from({ length: 28 }, (_, i) =>
+  mk(`7a1f0c55-2222-4c3a-9e01-${String(i).padStart(12, '0')}`, `World ${i + 1}`, ['minecraft-paper', 'valheim', 'terraria', 'factorio'][i % 4]!, i % 3 ? 'stopped' : 'running', { nodePort: 33000 + i, dnsName: `world-${i + 1}` })
+);
+const listFor = (modes: Set<string>) => (modes.has('empty') ? [] : modes.has('many') ? [...servers, ...crowd] : modes.has('member') ? servers.slice(0, 3) : servers);
 const find = (id: string) => {
-  const s = servers.find((x) => x.id === id);
+  const s = servers.find((x) => x.id === id) ?? crowd.find((x) => x.id === id);
   if (!s) throw new MockError(404, 'not_found', 'server not found');
   return s;
 };
@@ -214,8 +227,13 @@ function emit(s: MockServer, text: string[]): void {
 
 const SERVER_PERMS = ['server.view', 'server.create', 'server.delete', 'server.power', 'server.console.read', 'server.console.write', 'server.files.read', 'server.files.write', 'server.backups.manage', 'server.schedules.manage', 'server.config.edit', 'server.mods.manage'];
 
+/** What a friend with read access sees (`member`). */
+const MEMBER_PERMS = ['server.view', 'server.console.read', 'server.files.read'];
+
 const banners = new Map<string, { image: string; revision: string }>();
-function toDto(s: MockServer) {
+const isSrv = (s: MockServer) => s.templateSlug.includes('minecraft');
+const ZONE = 'play.andefy.test';
+function toDto(s: MockServer, member = false) {
   const t = tpl(s.templateSlug);
   const ports = (t.spec.spec.ports ?? []).map((p: any, n: number) => ({
     id: `${s.id}-p${n}`,
@@ -225,7 +243,8 @@ function toDto(s: MockServer) {
     protocol: p.protocol,
     exposure: p.exposure ?? 'loadbalancer',
     externalIp: p.exposure === 'internal' ? null : s.ip,
-    externalPort: p.exposure === 'internal' ? null : s.nodePort + n
+    externalPort: p.exposure === 'internal' ? null : s.nodePort + n,
+    allocatedPort: p.exposure === 'internal' ? null : s.nodePort + n
   }));
   return {
     id: s.id,
@@ -236,7 +255,7 @@ function toDto(s: MockServer) {
     runtime: 'k8s-pod',
     ownerType: 'user',
     ownerUserId: 'dev-alex',
-    ownerName: 'alex',
+    ownerName: s.owner ?? 'alex',
     preferredNode: null,
     schedulingMode: 'preferred',
     k8sNamespace: 'halcyon-games',
@@ -250,15 +269,32 @@ function toDto(s: MockServer) {
     activeNode: s.status === 'stopped' || s.status === 'degraded' ? null : (s.node ?? 'k8s-game-01'),
     ports,
     dnsName: s.dnsName ?? null,
-    dnsPublic: false,
+    dnsFqdn: s.dnsName ? `${s.dnsName}.${ZONE}` : null,
+    dnsDomainId: s.dnsName ? 'dom1' : null,
+    dnsPublic: Boolean(s.dnsName),
+    dnsSrvService: isSrv(s) ? '_minecraft._tcp' : null,
+    dnsSrvPort: isSrv(s) ? 'game' : null,
+    loadBalancerId: 'lb1',
+    loadBalancerName: 'Home router',
+    quotaExempt: Boolean(s.quotaExempt),
+    clusterWarning: s.clusterWarning ?? null,
     dns: s.dnsName
-      ? { hostname: `${s.dnsName}.play.andefy.test`, address: `${s.dnsName}.play.andefy.test`, records: [{ scope: 'internal', kind: 'A', name: `${s.dnsName}.play.andefy.test`, value: s.ip, ttl: 60 }] }
+      ? {
+          hostname: `${s.dnsName}.${ZONE}`,
+          address: isSrv(s) ? `${s.dnsName}.${ZONE}` : `${s.dnsName}.${ZONE}:${s.nodePort}`,
+          ...(s.dnsProblem ? { problem: s.dnsProblem } : {}),
+          records: [
+            { scope: 'internal', kind: 'A', name: `${s.dnsName}.${ZONE}`, value: s.ip, ttl: 60 },
+            { scope: 'public', kind: 'CNAME', name: `${s.dnsName}.${ZONE}`, value: s.dnsProblem ? null : 'home.example.test', ttl: 300 },
+            ...(isSrv(s) ? [{ scope: 'public', kind: 'SRV', name: `_minecraft._tcp.${s.dnsName}.${ZONE}`, value: `0 0 ${s.nodePort} ${s.dnsName}.${ZONE}`, ttl: 300 }] : [])
+          ]
+        }
       : null,
     createdAt: iso(12 * DAY),
     updatedAt: iso(HOUR),
     bannerRevision: banners.get(s.id)?.revision ?? null,
-    myPermissions: SERVER_PERMS,
-    canManageAccess: true
+    myPermissions: member ? MEMBER_PERMS : SERVER_PERMS,
+    canManageAccess: !member
   };
 }
 
@@ -321,11 +357,56 @@ r.delete('/api/v1/rbac/groups/:name', ({ params }) => {
 });
 authRoutes(r);
 
-r.get('/api/v1/access', () => ({ userId: 'dev-alex', groupIds: [], groupNames: ['halcyon-admins'], roleNames: ['admin'], permissions: ['*'], isAdmin: true }));
-r.get('/api/v1/dns', () => ({ enabled: true, zone: 'play.andefy.test', internal: true, public: false }));
-r.get('/api/v1/dns/check', () => ({ available: true }));
-r.get('/api/v1/rbac/synced-groups', () => [{ id: 'g1', authentikGroupName: 'friends', displayName: 'Friends', syncedAt: iso(HOUR) }]);
-r.get('/api/v1/rbac/users', () => [{ id: 'dev-alex', username: 'alex', displayName: 'Alex' }, { id: 'u2', username: 'sam', displayName: 'Sam' }]);
+r.get('/api/v1/access', ({ modes }) => modes.has('nobody') ? { userId: 'u9', groupIds: [], groupNames: [], roleNames: [], permissions: [], isAdmin: false } : modes.has('member') ? { userId: 'u2', groupIds: ['g1'], groupNames: ['friends'], roleNames: [], permissions: ['server.view'], isAdmin: false, hasServerGrants: true } : ({ userId: 'dev-alex', groupIds: [], groupNames: ['halcyon-admins'], roleNames: ['admin'], permissions: ['*'], isAdmin: true }));
+// Domains, load balancers and contingents.
+const users = [
+  { id: 'dev-alex', username: 'alex', displayName: 'Alex', email: 'alex@example.test', access: true },
+  { id: 'u2', username: 'sam', displayName: 'Sam', email: 'sam@example.test', access: true },
+  { id: 'u3', username: 'maximilian.mustermann', displayName: 'Maximilian Mustermann', email: 'maximilian@example.test', access: false }
+];
+const peopleGroups = [
+  { id: 'g1', authentikGroupName: 'friends', displayName: 'Friends', syncedAt: iso(HOUR), members: 7 },
+  { id: 'g2', authentikGroupName: 'family', displayName: 'Family', syncedAt: iso(HOUR), members: 1 }
+];
+let domains: any[] = [
+  { id: 'dom1', zone: ZONE, cloudflareZoneId: 'cf1', isDefault: true, allowApex: false, allowAllUsers: true, publicEnabled: true, internalEnabled: true, canUseApex: false, permissions: [], createdAt: iso(40 * DAY), updatedAt: iso(DAY) },
+  { id: 'dom2', zone: 'example.test', cloudflareZoneId: null, isDefault: false, allowApex: true, allowAllUsers: false, publicEnabled: false, internalEnabled: true, canUseApex: true, permissions: [{ id: 'dp1', domainId: 'dom2', principalType: 'group', principalId: 'g1', principalName: 'friends', allowApex: false }], createdAt: iso(20 * DAY), updatedAt: iso(DAY) }
+];
+let balancers: any[] = [
+  { id: 'lb1', name: 'Home router', slug: 'primary', internalIp: '10.0.0.201', publicTarget: '203.0.113.10', portRangeStart: 25500, portRangeEnd: 25999, isDefault: true, allowAllUsers: true, enabled: true, notes: '', allocatedPorts: 14, permissions: [], createdAt: iso(40 * DAY), updatedAt: iso(DAY) },
+  { id: 'lb2', name: 'Rented proxy', slug: 'proxy', internalIp: '10.0.0.202', publicTarget: 'proxy.example.test', portRangeStart: 30000, portRangeEnd: 30100, isDefault: false, allowAllUsers: false, enabled: false, notes: '', allocatedPorts: 0, permissions: [], createdAt: iso(4 * DAY), updatedAt: iso(DAY) }
+];
+let networking = { portRangeStart: 25500, portRangeEnd: 25999, hideInternalIps: true, cloudflareEnabled: true, unifiEnabled: true };
+const usage = (cpu: number, mem: number, disk: number, n: number) => ({ cpuMillicores: cpu, memoryMib: mem, storageGi: disk, serverCount: n });
+const quotas: any[] = [
+  { id: 'q1', principalType: 'group', principalId: 'g1', principalName: 'friends', cpuMillicores: 8000, memoryMib: 16384, storageGi: 100, maxServers: 4, quotaDisabled: false, usage: usage(5200, 9216, 60, 3), updatedAt: iso(DAY) },
+  { id: null, principalType: 'group', principalId: 'g2', principalName: 'family', quotaDisabled: false, usage: usage(0, 0, 0, 0) },
+  { id: 'q2', principalType: 'user', principalId: 'dev-alex', principalName: 'alex', quotaDisabled: true, usage: usage(21000, 40960, 210, 9), updatedAt: iso(DAY) },
+  { id: 'q3', principalType: 'user', principalId: 'u2', principalName: 'sam', cpuMillicores: 4000, memoryMib: null, storageGi: 20, maxServers: null, quotaDisabled: false, usage: usage(4000, 6144, 20, 1), updatedAt: iso(DAY) },
+  { id: null, principalType: 'user', principalId: 'u3', principalName: 'maximilian.mustermann', quotaDisabled: false, usage: usage(1000, 4096, 10, 1) }
+];
+r.get('/api/v1/dns', () => ({ enabled: domains.length > 0, zone: ZONE, internal: true, public: true, domains, defaultDomainId: domains.find((d) => d.isDefault)?.id ?? null, ...networking }));
+r.get('/api/v1/dns/check', ({ query }) => query.get('subdomain') === 'taken' ? { available: false, reason: 'Another server already uses this name.' } : { available: true });
+r.get('/api/v1/rbac/synced-groups', () => peopleGroups);
+r.get('/api/v1/rbac/users', () => users);
+r.get('/api/v1/load-balancers', () => balancers.filter((b) => b.enabled));
+r.get('/api/v1/quotas/me', ({ modes }) => ({ isAdmin: !modes.has('member'), user: quotas.find((q) => q.principalId === (modes.has('member') ? 'u2' : 'dev-alex')), groups: [quotas[0]] }));
+r.get('/api/v1/admin/quotas', ({ modes }) => (modes.has('empty') ? quotas.map((q) => ({ ...q, id: null })) : quotas));
+r.put('/api/v1/admin/quotas', ({ body }) => Object.assign(quotas.find((q) => q.principalId === body.principalId) ?? {}, body, { id: `q-${body.principalId}`, updatedAt: iso() }));
+r.delete('/api/v1/admin/quotas/:id', ({ params }) => { const q = quotas.find((x) => x.id === params.id); if (q) q.id = null; });
+r.get('/api/v1/admin/networking', () => networking);
+r.put('/api/v1/admin/networking', ({ body }) => (networking = { ...networking, ...body }));
+const crud = (path: string, list: () => any[], set: (l: any[]) => void, fresh: () => any) => {
+  r.get(`/api/v1/admin/${path}`, ({ modes }) => (modes.has('empty') ? [] : list()));
+  r.post(`/api/v1/admin/${path}`, ({ body }) => { const x = { ...fresh(), ...body, id: crypto.randomUUID(), permissions: [], createdAt: iso(), updatedAt: iso() }; set([...list(), x]); return x; });
+  r.patch(`/api/v1/admin/${path}/:id`, ({ params, body }) => Object.assign(list().find((x) => x.id === params.id), body));
+  r.delete(`/api/v1/admin/${path}/:id`, ({ params }) => { if (list().find((x) => x.id === params.id)?.isDefault) throw new MockError(409, 'conflict', 'This is the default. Choose another default first.'); set(list().filter((x) => x.id !== params.id)); });
+  r.put(`/api/v1/admin/${path}/:id/permissions`, ({ params, body }) => { const x = list().find((y) => y.id === params.id); x.permissions = [...x.permissions.filter((p: any) => p.principalId !== body.principalId), { id: crypto.randomUUID(), allowApex: false, ...body, principalName: users.find((u) => u.id === body.principalId)?.username ?? peopleGroups.find((g) => g.id === body.principalId)?.authentikGroupName ?? body.principalId }]; return x; });
+  r.delete(`/api/v1/admin/${path}/:id/permissions/:grant`, ({ params }) => { const x = list().find((y) => y.id === params.id); x.permissions = x.permissions.filter((p: any) => p.id !== params.grant); });
+};
+crud('domains', () => domains, (l) => (domains = l), () => ({ canUseApex: true }));
+crud('load-balancers', () => balancers, (l) => (balancers = l), () => ({ allocatedPorts: 0 }));
+r.post('/api/v1/admin/domains/sync-cloudflare', () => domains);
 
 // Nodes with what runs on them: game servers by their limits, plus some system pods.
 const GiB = 1024 ** 3;
@@ -356,7 +437,7 @@ function mockNode(name: string, ready: boolean, roles: string[], cpu: number, me
   const memReq = workloads.reduce((a, w) => a + w.memoryRequestBytes, 0);
   return {
     name, ready, roles, labels,
-    cpuCapacity: String(cpu), memoryCapacity: `{memGi * 1024 * 1024}Ki`,
+    cpuCapacity: String(cpu), memoryCapacity: `${memGi * 1024 * 1024}Ki`,
     kubeletVersion: 'v1.36.5', osImage: 'Talos (v1.12.0)',
     cpuAllocatableMilli: cpu * 1000 - 200, memoryAllocatableBytes: (memGi - 1) * GiB,
     cpuRequestedMilli: ready ? cpuReq : 0, memoryRequestedBytes: ready ? memReq : 0,
@@ -380,7 +461,7 @@ function mockNode(name: string, ready: boolean, roles: string[], cpu: number, me
     taints: roles.includes('control-plane') ? [] : ready ? [] : ['node.kubernetes.io/unreachable:NoSchedule']
   };
 }
-r.get('/api/v1/nodes', () => ({
+r.get('/api/v1/nodes', ({ modes }) => modes.has('offline') ? { clusterConnected: false, message: 'Kubernetes API is not reachable: connection refused', nodes: [] } : ({
   clusterConnected: true,
   nodes: [
     mockNode('k8s-main-01', true, ['control-plane'], 8, 32, { 'kubernetes.io/hostname': 'k8s-main-01' }),
@@ -393,14 +474,20 @@ r.get('/api/v1/nodes', () => ({
   ]
 }));
 
-r.get('/api/v1/templates', () => (templates = loadTemplates()));
-r.post('/api/v1/templates', () => templates[0]);
-r.post('/api/v1/templates/import/pterodactyl', () => templates[0]);
+r.get('/api/v1/templates', ({ modes }) => (modes.has('empty') ? [] : (templates = loadTemplates())));
+r.post('/api/v1/templates', ({ body }) => {
+  if (!/kind:\s*GameTemplate/.test(body?.yaml ?? '')) throw new MockError(422, 'invalid', 'line 1: missing field `apiVersion`');
+  return templates[0];
+});
+r.post('/api/v1/templates/import/pterodactyl', ({ body }) => {
+  try { JSON.parse(body?.eggJson ?? ''); } catch { throw new MockError(422, 'invalid', 'This is not an egg: the file is not valid JSON.'); }
+  return templates[0];
+});
 r.delete('/api/v1/templates/:id', ({ params }) => {
   templates = templates.filter((t) => t.id !== params.id);
 });
 
-r.get('/api/v1/servers', () => servers.map(toDto));
+r.get('/api/v1/servers', ({ modes }) => listFor(modes).map((x) => toDto(x, modes.has('member'))));
 r.post('/api/v1/servers', ({ body }) => {
   const t = templates.find((x) => x.id === body?.templateId || x.slug === body?.templateSlug) ?? templates[0]!;
   const s = mk(crypto.randomUUID(), String(body?.name ?? 'New server'), t.slug, 'starting', { log: [] });
@@ -408,10 +495,12 @@ r.post('/api/v1/servers', ({ body }) => {
   power(s, 'start');
   return toDto(s);
 });
-r.get('/api/v1/servers/:id', ({ params }) => toDto(find(params.id!)));
+r.get('/api/v1/servers/:id', ({ params, modes }) => toDto(find(params.id!), modes.has('member')));
 r.patch('/api/v1/servers/:id', ({ params, body }) => {
   const s = find(params.id!);
   if (body?.name) s.name = body.name;
+  if (body?.resourceLimits) Object.assign(s, { cpu: body.resourceLimits.cpuLimit, mem: body.resourceLimits.memoryLimit });
+  if ('quotaExempt' in (body ?? {})) s.quotaExempt = body.quotaExempt;
   if ('dnsName' in (body ?? {})) s.dnsName = body.dnsName;
   return toDto(s);
 });
@@ -446,35 +535,74 @@ r.get('/api/v1/servers/:id/stats', ({ params }) => {
 r.get('/api/v1/servers/:id/yaml', ({ params }) => ({
   yaml: `apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: halcyon-${find(params.id!).slug}\n  namespace: halcyon-games\nspec:\n  replicas: 1\n`
 }));
-r.get('/api/v1/servers/:id/permissions', () => []);
-r.get('/api/v1/servers/:id/share-targets', () => ({ users: [{ id: 'u2', username: 'sam', displayName: 'Sam' }], groups: [] }));
-r.get('/api/v1/servers/:id/backups', ({ params }) => [
-  { id: 'b1', serverId: params.id, name: 'before-1.21.11', backend: 'longhorn', snapshotName: 'snap-1', sizeBytes: 1.8 * 1024 ** 3, status: 'ready', createdAt: iso(3 * DAY) }
+const grants: any[] = [
+  { id: 'gr1', principalType: 'user', principalId: 'u2', principalName: 'Sam', role: 'viewer', permissions: ['server.view', 'server.console.read', 'server.files.read'] },
+  { id: 'gr2', principalType: 'group', principalId: 'g1', principalName: 'friends', role: 'custom', permissions: ['server.view', 'server.power'] }
+];
+r.get('/api/v1/servers/:id/permissions', ({ params }) => (params.id!.endsWith('1') ? grants : []));
+r.post('/api/v1/servers/:id/permissions', ({ body }) => {
+  const g = { id: crypto.randomUUID(), ...body, principalName: users.find((u) => u.id === body.principalId)?.displayName ?? peopleGroups.find((x) => x.id === body.principalId)?.authentikGroupName ?? body.principalId };
+  const i = grants.findIndex((x) => x.principalId === body.principalId);
+  if (i >= 0) grants[i] = g; else grants.push(g);
+  return g;
+});
+r.delete('/api/v1/servers/:id/permissions/:grant', ({ params }) => { grants.splice(grants.findIndex((g) => g.id === params.grant), 1); });
+r.get('/api/v1/servers/:id/share-targets', () => ({ users, groups: peopleGroups }));
+
+let backups: any[] = [
+  { id: 'b0', name: 'before-the-big-update-of-the-whole-modpack', snapshotName: 'snap-0', sizeBytes: null, status: 'creating', createdAt: iso(MIN / 3) },
+  { id: 'b1', name: 'before-1.21.11', snapshotName: 'snap-1', sizeBytes: 1.8 * 1024 ** 3, status: 'ready', createdAt: iso(3 * DAY) },
+  { id: 'b2', name: 'nightly', snapshotName: 'snap-2', sizeBytes: null, status: 'failed', createdAt: iso(4 * DAY) }
+];
+setTimeout(() => backups.forEach((b) => b.status === 'creating' && ((b.status = 'ready'), (b.sizeBytes = 2.1 * 1024 ** 3))), 90_000);
+r.get('/api/v1/servers/:id/backups', ({ params, modes }) => (modes.has('empty') ? [] : backups.map((b) => ({ backend: 'longhorn', ...b, serverId: params.id }))));
+r.post('/api/v1/servers/:id/backups', ({ params, body }) => {
+  const b = { id: crypto.randomUUID(), serverId: params.id, name: body?.name ?? 'manual', backend: 'longhorn', snapshotName: null, sizeBytes: null as number | null, status: 'creating', createdAt: iso() };
+  backups = [b, ...backups];
+  setTimeout(() => { b.status = 'ready'; b.sizeBytes = 1.9 * 1024 ** 3; }, 6000);
+  return b;
+});
+r.delete('/api/v1/servers/:id/backups/:b', ({ params }) => { backups = backups.filter((b) => b.id !== params.b); });
+let schedules: any[] = [
+  { id: 'sc1', name: 'Nightly restart', cronExpr: '0 4 * * *', action: 'restart', payload: {}, enabled: true, lastRunAt: iso(6 * HOUR), createdAt: iso(10 * DAY) },
+  { id: 'sc2', name: 'Say good night', cronExpr: '45 23 * * 5,6', action: 'command', payload: { command: 'say The server restarts in 15 minutes, please find a safe place' }, enabled: false, lastRunAt: null, createdAt: iso(2 * DAY) }
+];
+r.get('/api/v1/servers/:id/schedules', ({ modes }) => (modes.has('empty') ? [] : schedules));
+r.post('/api/v1/servers/:id/schedules', ({ body }) => { const x = { ...body, id: crypto.randomUUID(), lastRunAt: null, createdAt: iso() }; schedules = [...schedules, x]; return x; });
+r.patch('/api/v1/servers/:id/schedules/:s', ({ params, body }) => { schedules = schedules.map((x) => (x.id === params.s ? { ...x, ...body } : x)); return schedules.find((x) => x.id === params.s); });
+r.delete('/api/v1/servers/:id/schedules/:s', ({ params }) => { schedules = schedules.filter((x) => x.id !== params.s); });
+r.post('/api/v1/servers/:id/ports', ({ params, body }) => ({ id: crypto.randomUUID(), serverId: params.id, ...body, allocatedPort: body.exposure === 'internal' ? null : (body.externalPort ?? 25533) }));
+r.delete('/api/v1/servers/:id/ports/:p', () => undefined);
+r.get('/api/v1/servers/:id/mods', ({ modes }) => modes.has('empty') ? [] : [
+  { name: 'LuckPerms-Bukkit-5.4.150.jar', path: 'plugins/LuckPerms-Bukkit-5.4.150.jar', size: 1_420_331, modified: iso(5 * DAY) },
+  { name: 'a-mod-with-a-really-long-file-name-that-somebody-exported-from-a-modpack-1.21.11+build.42-SNAPSHOT.jar', path: 'mods/a-mod.jar', size: 88_420_331, modified: iso(50 * DAY) }
 ]);
-r.post('/api/v1/servers/:id/backups', ({ params, body }) => ({ id: crypto.randomUUID(), serverId: params.id, name: body?.name ?? 'manual', backend: 'longhorn', status: 'creating', createdAt: iso() }));
-r.get('/api/v1/servers/:id/schedules', ({ params }) => [
-  { id: 'sc1', serverId: params.id, name: 'Nightly restart', cronExpr: '0 4 * * *', action: 'restart', payload: {}, enabled: true, lastRunAt: iso(6 * HOUR), createdAt: iso(10 * DAY) }
-]);
-r.get('/api/v1/servers/:id/mods', () => [
-  { name: 'LuckPerms-Bukkit-5.4.150.jar', path: 'plugins/LuckPerms-Bukkit-5.4.150.jar', size: 1_420_331, modified: iso(5 * DAY) }
-]);
-r.get('/api/v1/servers/:id/audit-logs', ({ params }) => [
-  { id: 'a1', actorUsername: 'alex', action: 'server.power.start', targetType: 'server', targetId: params.id, metadata: {}, createdAt: iso(25 * MIN) }
-]);
+r.delete('/api/v1/servers/:id/mods/:m', () => undefined);
+r.get('/api/v1/servers/:id/audit-logs', ({ params, modes }) => modes.has('empty') ? [] : [
+  ['server.power.start', 25 * MIN, 'alex'], ['server.update', HOUR, 'sam'], ['server.backup.create', 3 * DAY, null], ['server.file.write', 4 * DAY, 'alex'], ['server.create', 12 * DAY, 'alex']
+].map(([action, ago, who], i) => ({ id: `a${i}`, actorUsername: who, action, targetType: 'server', targetId: params.id, metadata: {}, createdAt: iso(ago as number) })));
+const FILES: Record<string, string[]> = {
+  '': ['plugins/', 'world/', 'logs/', 'server.properties', 'server.jar', 'eula.txt', 'bukkit.yml', 'world-backup.tar.gz', 'a-file-with-a-very-long-name-that-does-not-fit-into-the-column-of-the-list-on-a-phone.json'],
+  plugins: ['LuckPerms/', 'LuckPerms-Bukkit-5.4.150.jar'],
+  world: Array.from({ length: 60 }, (_, i) => `r.${i % 8}.${Math.floor(i / 8)}.mca`),
+  'plugins/LuckPerms': ['config.yml']
+};
 r.get('/api/v1/servers/:id/files', ({ query }) => {
   const p = query.get('path') ?? '';
-  if (p.endsWith('.properties') || p.endsWith('.txt') || p.endsWith('.yml')) return { path: p, content: 'motd=A Halcyon server\nmax-players=20\n' };
+  if (query.get('raw')) {
+    if (/\.(jar|gz|mca)$/.test(p)) throw new MockError(422, 'binary', 'This file is not text. Download it instead.');
+    return { path: p, content: /\.ya?ml$/.test(p) ? 'settings:\n  allow-end: true\n  warn-on-overload: true\n' : 'motd=A Halcyon server\nmax-players=20\nonline-mode=true\ndifficulty=normal\n' };
+  }
   return {
     path: p,
-    entries: [
-      { name: 'plugins', path: 'plugins', isDir: true, size: 0, modified: iso(DAY) },
-      { name: 'world', path: 'world', isDir: true, size: 0, modified: iso(HOUR) },
-      { name: 'server.properties', path: 'server.properties', isDir: false, size: 1520, modified: iso(DAY) },
-      { name: 'server.jar', path: 'server.jar', isDir: false, size: 52_430_112, modified: iso(2 * DAY) }
-    ]
+    entries: (FILES[p.replace(/\/+$/, '')] ?? []).map((f, i) => {
+      const dir = f.endsWith('/');
+      const name = f.replace('/', '');
+      return { name, path: `${p}/${name}`.replace(/^\/+/, ''), isDir: dir, size: dir ? 0 : 1520 * (i + 1) ** 5, modified: iso((i + 1) * 9 * HOUR) };
+    })
   };
 });
-for (const verb of ['mkdir', 'rename', 'extract', 'compress']) r.post(`/api/v1/servers/:id/files/${verb}`, () => ({ ok: true }));
+for (const verb of ['mkdir', 'rename', 'extract', 'compress', 'upload']) r.post(`/api/v1/servers/:id/files/${verb}`, () => ({ ok: true }));
 r.put('/api/v1/servers/:id/files', () => ({ ok: true }));
 r.delete('/api/v1/servers/:id/files', () => undefined);
 // API tokens (scoped, expiring): what the kit's ApiTokenManager talks to.
@@ -508,7 +636,7 @@ r.post('/api/v1/servers/:id/config/apply', () => ({ updated: ['server.properties
 function consoleSocket(path: string, req: IncomingMessage, socket: Duplex): boolean {
   const m = path.match(/^\/api\/v1\/servers\/([^/]+)\/console$/);
   if (!m) return false;
-  const s = servers.find((x) => x.id === m[1]);
+  const s = servers.find((x) => x.id === m[1]) ?? crowd.find((x) => x.id === m[1]);
   if (!s) {
     socket.destroy();
     return true;

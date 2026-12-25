@@ -1,7 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import {
-    Badge,
     Button,
     Callout,
     Checkbox,
@@ -9,14 +8,18 @@
     CodeEditor,
     ConfirmDialog,
     Drawer,
+    EmptyState,
+    ErrorState,
     FileDrop,
     Icon,
+    Input,
     Inspector,
     KeyValue,
     PageHeader,
     PageLayout,
     Section,
     Segmented,
+    Skeleton,
     Table,
     errorMessage,
     pushToast,
@@ -50,13 +53,18 @@
   const canImportEgg = $derived(hasPerm('egg.import') || hasPerm('template.manage'));
   const canCreateServer = $derived(hasPerm('server.create'));
 
+  let loaded = $state(false);
+  let query = $state('');
+  const shown = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return q ? templates.filter((t) => [t.name, t.slug, t.category, t.spec.metadata.description].some((x) => x?.toLowerCase().includes(q))) : templates;
+  });
+
   async function loadTemplates(): Promise<void> {
-    error = null;
     try {
       templates = await api.get<TemplateRecord[]>('/templates');
-      if (!selectedId && templates[0]) {
-        selectedId = templates[0].id;
-      }
+      loaded = true;
+      error = null;
     } catch (err) {
       error = errorMessage(err);
     }
@@ -67,10 +75,12 @@
   });
 
   const selected = $derived(
-    templates.find((t) => t.id === selectedId) ?? templates[0] ?? null
+    templates.find((t) => t.id === selectedId) ?? null
   );
 
   async function createFromYaml(): Promise<void> {
+    if (importing) return;
+    importing = true;
     yamlError = null;
     try {
       const rec = await api.post<TemplateRecord>('/templates', { yaml: yamlInput });
@@ -81,6 +91,8 @@
       pushToast({ title: `Saved ${rec.name}`, tone: 'success' });
     } catch (err) {
       yamlError = errorMessage(err);
+    } finally {
+      importing = false;
     }
   }
 
@@ -108,7 +120,6 @@
   async function confirmDeleteTemplate(): Promise<void> {
     if (!deleteTarget) return;
     deleting = true;
-    error = null;
     try {
       const tgt = deleteTarget;
       await api.delete(`/templates/${tgt.id}`);
@@ -117,7 +128,7 @@
       await loadTemplates();
       pushToast({ title: `Deleted ${tgt.name}`, tone: 'info' });
     } catch (err) {
-      error = errorMessage(err);
+      pushToast({ title: `Could not delete ${deleteTarget?.name ?? 'the template'}`, description: errorMessage(err), tone: 'danger' });
       deleteTarget = null;
     } finally {
       deleting = false;
@@ -134,10 +145,9 @@
 
   const columns = $derived<TableColumn<TemplateRow>[]>([
     { key: 'name', label: 'Name', sortable: true, render: nameCell },
-    { key: 'slug', label: 'ID', mono: true },
-    { key: 'category', label: 'Category', render: categoryCell },
-    { key: 'runtime', label: 'Runtime', mono: true, text: (r) => r.spec.spec.runtime },
-    { key: 'source', label: 'Source', mono: true, muted: true },
+    { key: 'slug', label: 'ID', mono: true, optional: true },
+    { key: 'category', label: 'Category', text: (r) => titled(r.category) },
+    { key: 'source', label: 'From', text: (r) => fromText(r.source) },
     {
       key: 'ports',
       label: 'Ports',
@@ -145,14 +155,21 @@
       text: (r) => r.spec.spec.ports.map((p) => `${p.port}/${p.protocol}`).join(', '),
       optional: true
     },
-    ...(canCreateServer ? [{ key: 'deploy', label: '', width: 112, render: deployCell }] : [])
+    ...(canCreateServer ? [{ key: 'deploy', label: '', width: 156, render: deployCell }] : [])
   ]);
+
+  const titled = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+
+  /** Where a template comes from. */
+  function fromText(source: string): string {
+    return source === 'native' ? 'Comes with Halcyon' : /egg|ptero/i.test(source) ? 'Pterodactyl egg' : 'Added here';
+  }
 </script>
 
 {#snippet deployCell(r: TemplateRow)}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <span class="h-tpl-deploy" onclick={(e) => e.stopPropagation()}>
-    <Button size="sm" variant="secondary" icon="play" onclick={() => void goto(`/servers/new?template=${encodeURIComponent(r.slug)}`)}>Deploy</Button>
+    <Button size="sm" variant="secondary" icon="plus" onclick={() => void goto(`/servers/new?template=${encodeURIComponent(r.slug)}`)}>Create server</Button>
   </span>
 {/snippet}
 
@@ -160,22 +177,18 @@
   <span class="u-name">{r.name}</span>
 {/snippet}
 
-{#snippet categoryCell(r: TemplateRow)}
-  <Badge tone={templateColor(r.slug)}>{r.category}</Badge>
-{/snippet}
-
 {#snippet tplInspector()}
   {#if selected}
-    <Inspector title={selected.name} subtitle={`${selected.slug} · ${selected.source}`} widthKey="halcyon-templates">
+    <Inspector title={selected.name} subtitle={fromText(selected.source)} widthKey="halcyon-templates" onclose={() => (selectedId = null)}>
       {#snippet actions()}
         {#if canCreateServer}
           <Button
             size="sm"
             variant="secondary"
-            icon="play"
+            icon="plus"
             onclick={() => void goto(`/servers/new?template=${encodeURIComponent(selected.slug)}`)}
           >
-            Deploy
+            Create server
           </Button>
         {/if}
         {#if canManageTemplates}
@@ -183,21 +196,19 @@
         {/if}
       {/snippet}
 
-      <Section title="Default image & storage">
+      <Section title="What it runs">
         <KeyValue
           items={[
-            { label: 'Runtime', value: selected.spec.spec.runtime, mono: true },
             { label: 'Image', value: selected.spec.spec.image.default, mono: true },
             {
               label: 'Storage',
-              value: `${selected.spec.spec.storage.sizeGi} GiB · ${selected.spec.spec.storage.storageClass || 'Cluster default'}`,
-              mono: true
+              value: `${selected.spec.spec.storage.sizeGi} GiB${selected.spec.spec.storage.storageClass ? ` on ${selected.spec.spec.storage.storageClass}` : ''}`
             }
           ]}
         />
       </Section>
 
-      <Section title="YAML Spec">
+      <Section title="Definition">
         <CodeBlock code={selected.yamlSpec} label="YAML" />
       </Section>
     </Inspector>
@@ -209,8 +220,9 @@
     <PageHeader
       breadcrumbs={[{ label: 'Game servers' }]}
       title="Templates & eggs"
-      description="Declarative Halcyon YAML definitions and converted Pterodactyl eggs."
-      meta={[{ value: templates.length, label: 'templates' }]}
+      description="What a server of each game needs: image, start command, ports and settings."
+      loading={!loaded && !error}
+      meta={loaded ? [{ value: templates.length, label: templates.length === 1 ? 'template' : 'templates' }] : []}
     >
       {#snippet actions()}
         <Segmented
@@ -233,13 +245,27 @@
     </PageHeader>
   {/snippet}
 
-  {#if error}
-    <Callout tone="danger" word="Error">{error}</Callout>
+  {#if error && loaded}
+    <Callout tone="danger" word="No connection">{error}</Callout>
   {/if}
 
-  {#if viewMode === 'grid'}
+  {#if !loaded && error}
+    <ErrorState title="The templates could not be loaded" description={error} onretry={() => void loadTemplates()} />
+  {:else if !loaded}
+    <div class="h-tpl-grid" aria-busy="true">{#each Array(6) as _, i (i)}<Skeleton shape="block" height={145} />{/each}</div>
+  {:else if !templates.length}
+    <EmptyState title="No templates yet" description="A template tells Halcyon how to run a game. Import a Pterodactyl egg to get the first one.">
+      {#snippet action()}{#if canImportEgg}<Button icon="upload" onclick={() => { eggError = null; showEggModal = true; }}>Import Pterodactyl egg</Button>{/if}{/snippet}
+    </EmptyState>
+  {:else}
+  <Input bind:value={query} icon="search" placeholder="Search name, category or description" aria-label="Search templates" class="h-tpl-search" />
+  {#if !shown.length}
+    <EmptyState title="No template matches" description="Check the spelling, or import an egg for the game.">
+      {#snippet action()}<Button onclick={() => (query = '')}>Show all templates</Button>{/snippet}
+    </EmptyState>
+  {:else if viewMode === 'grid'}
     <div class="h-tpl-grid">
-      {#each templates as tpl (tpl.id)}
+      {#each shown as tpl (tpl.id)}
         {@const c = templateColor(tpl.slug)}
         {@const ic = templateIcon(tpl.slug, tpl.spec.spec.runtime)}
         {@const isSel = selected?.id === tpl.id}
@@ -255,7 +281,7 @@
                 </span>
                 <span class="h-tpl-title">{tpl.name}</span>
               </span>
-              <span class="h-tpl-meta-line u-mono">{tpl.category} · {tpl.spec.spec.runtime}</span>
+              <span class="h-tpl-meta-line">{titled(tpl.category)}</span>
             </div>
             <div class="h-tpl-desc">{tpl.spec.metadata.description || tpl.spec.spec.image.default}</div>
           </button>
@@ -267,10 +293,10 @@
               <Button
                 size="sm"
                 variant="secondary"
-                icon="play"
+                icon="plus"
                 onclick={() => void goto(`/servers/new?template=${encodeURIComponent(tpl.slug)}`)}
               >
-                Deploy
+                Create server
               </Button>
             {/if}
           </div>
@@ -280,27 +306,29 @@
   {:else}
     <Table
       {columns}
-      rows={templates as TemplateRow[]}
+      rows={shown as TemplateRow[]}
+      rowKey={(t) => t.id}
       selected={selected?.id ?? null}
       onrowclick={(row) => {
         selectedId = row.id;
       }}
     />
   {/if}
+  {/if}
 </PageLayout>
 
 <Drawer
   open={showEggModal}
   size="lg"
-  title="Import Pterodactyl egg (.json)"
-  description="Upload or paste a Pterodactyl Egg v1/v2 JSON export. Halcyon converts Docker images, install scripts, startup commands, variables, and config files into a native YAML template."
+  title="Import a Pterodactyl egg"
+  description="In Pterodactyl or Pelican, open the egg and choose Export. Halcyon turns the file into a template."
   onclose={() => (showEggModal = false)}
 >
   <div class="h-drawer-stack">
     <FileDrop
       label="Egg JSON file"
-      title="Drop Pterodactyl egg JSON or"
-      hint="Parsed on the backend into halcyon.io/v1alpha1 YAML"
+      title="Drop the egg here or"
+      hint="A .json file"
       accept=".json,application/json"
       multiple={false}
       onfiles={handleEggFiles}
@@ -313,7 +341,7 @@
       height="240px"
     />
 
-    <Checkbox bind:checked={eggOverwrite} label="Overwrite existing template with the same ID" />
+    <Checkbox bind:checked={eggOverwrite} label="Replace a template with the same ID" />
 
     {#if eggError}
       <Callout tone="danger" word="Import failed">{eggError}</Callout>
@@ -337,7 +365,7 @@
   open={showYamlModal}
   size="lg"
   title="Add a YAML template"
-  description="Paste an halcyon.io/v1alpha1 GameTemplate YAML document."
+  description="Paste a GameTemplate document (halcyon.io/v1alpha1)."
   onclose={() => (showYamlModal = false)}
 >
   <div class="h-drawer-stack">
@@ -349,7 +377,7 @@
 
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (showYamlModal = false)}>Cancel</Button>
-    <Button variant="primary" disabled={!yamlInput.trim()} onclick={createFromYaml}>
+    <Button variant="primary" loading={importing} disabled={!yamlInput.trim()} onclick={createFromYaml}>
       Save template
     </Button>
   {/snippet}
@@ -358,7 +386,7 @@
 <ConfirmDialog
   open={Boolean(deleteTarget)}
   title={`Delete template ${deleteTarget?.name || ''}?`}
-  description="Fails if existing servers reference this template."
+  description="Only works while no server uses it. Servers that exist stay as they are."
   confirmLabel="Delete"
   tone="danger"
   loading={deleting}
@@ -373,6 +401,8 @@
     gap: var(--space-2);
     min-width: 0;
   }
+
+  :global(.h-tpl-search) { max-width: 420px; }
 
   .h-drawer-stack {
     display: flex;

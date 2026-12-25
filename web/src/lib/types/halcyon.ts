@@ -226,6 +226,8 @@ export interface ScheduleRecord {
   serverId: string;
   name: string;
   cronExpr: string;
+  /** IANA time zone whose clock it follows. */
+  timezone?: string;
   action: "start" | "stop" | "restart" | "command" | "backup";
   payload: Record<string, unknown>;
   enabled: boolean;

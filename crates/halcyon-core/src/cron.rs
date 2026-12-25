@@ -1,6 +1,7 @@
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use chrono::{DateTime, Utc};
+use jiff::{Timestamp, tz::TimeZone};
 
-/// Parsed 5-field UTC cron expression (`minute hour day-of-month month day-of-week`).
+/// Parsed 5-field cron expression (`minute hour day-of-month month day-of-week`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CronSchedule {
     minutes: Vec<u32>,
@@ -37,20 +38,33 @@ impl CronSchedule {
         })
     }
 
-    /// Returns `true` if `dt` (in UTC, minute precision) matches the schedule.
-    pub fn matches(&self, dt: DateTime<Utc>) -> bool {
-        let minute = dt.minute();
-        let hour = dt.hour();
-        let dom = dt.day();
-        let month = dt.month();
-        let dow = dt.weekday().num_days_from_sunday();
+    /// Returns `true` if the instant `dt` matches the schedule on the clock of `timezone` (an IANA
+    /// name like `Europe/Vienna`; an unknown one counts as UTC). Minute precision.
+    ///
+    /// As in every cron, a day matches either field when both day of month and weekday are limited.
+    pub fn matches(&self, dt: DateTime<Utc>, timezone: &str) -> bool {
+        let Ok(instant) = Timestamp::from_second(dt.timestamp()) else {
+            return false;
+        };
+        let local = instant.to_zoned_datetime(TimeZone::get(timezone).unwrap_or(TimeZone::UTC));
+        let has = |values: &[u32], v: i8| u32::try_from(v).is_ok_and(|v| values.contains(&v));
 
-        self.minutes.contains(&minute)
-            && self.hours.contains(&hour)
-            && self.days_of_month.contains(&dom)
-            && self.months.contains(&month)
-            && self.days_of_week.contains(&dow)
+        let dom = has(&self.days_of_month, local.day());
+        let dow = has(&self.days_of_week, local.weekday().to_sunday_zero_offset());
+        let both_limited = self.days_of_month.len() < 31 && self.days_of_week.len() < 7;
+        let day = if both_limited { dom || dow } else { dom && dow };
+
+        day && has(&self.minutes, local.minute())
+            && has(&self.hours, local.hour())
+            && has(&self.months, local.month())
     }
+}
+
+/// Checks that `timezone` is a known IANA time zone name.
+pub fn validate_timezone(timezone: &str) -> Result<(), String> {
+    TimeZone::get(timezone)
+        .map(|_| ())
+        .map_err(|_| format!("unknown time zone '{timezone}'"))
 }
 
 fn parse_field(field: &str, min: u32, max: u32, is_dow: bool) -> Result<Vec<u32>, String> {
@@ -124,9 +138,36 @@ mod tests {
         let mon = Utc.with_ymd_and_hms(2026, 12, 7, 3, 30, 0).unwrap();
         let sun = Utc.with_ymd_and_hms(2026, 12, 6, 2, 0, 0).unwrap();
         let sat = Utc.with_ymd_and_hms(2026, 12, 5, 2, 0, 0).unwrap();
-        assert!(sched.matches(mon));
-        assert!(sched.matches(sun));
-        assert!(!sched.matches(sat));
+        assert!(sched.matches(mon, "UTC"));
+        assert!(sched.matches(sun, "UTC"));
+        assert!(!sched.matches(sat, "UTC"));
+    }
+
+    #[test]
+    fn follows_the_clock_of_the_time_zone_through_the_year() {
+        let four = CronSchedule::parse("0 4 * * *").unwrap();
+        let winter = Utc.with_ymd_and_hms(2026, 12, 24, 3, 0, 0).unwrap();
+        let summer = Utc.with_ymd_and_hms(2026, 7, 1, 2, 0, 0).unwrap();
+        assert!(four.matches(winter, "Europe/Vienna"));
+        assert!(four.matches(summer, "Europe/Vienna"));
+        assert!(!four.matches(winter, "UTC"));
+        // Late in the evening in New York is already the next weekday in UTC.
+        let sunday = CronSchedule::parse("30 22 * * 0").unwrap();
+        let monday_utc = Utc.with_ymd_and_hms(2026, 12, 7, 3, 30, 0).unwrap();
+        assert!(sunday.matches(monday_utc, "America/New_York"));
+        assert!(validate_timezone("Europe/Vienna").is_ok());
+        assert!(validate_timezone("Mars/Olympus").is_err());
+    }
+
+    #[test]
+    fn day_of_month_and_weekday_add_up_when_both_are_set() {
+        let sched = CronSchedule::parse("0 0 1 * 1").unwrap();
+        let first_tuesday = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let monday = Utc.with_ymd_and_hms(2026, 12, 7, 0, 0, 0).unwrap();
+        let wednesday = Utc.with_ymd_and_hms(2026, 12, 2, 0, 0, 0).unwrap();
+        assert!(sched.matches(first_tuesday, "UTC"));
+        assert!(sched.matches(monday, "UTC"));
+        assert!(!sched.matches(wednesday, "UTC"));
     }
 
     #[test]
