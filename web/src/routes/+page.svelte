@@ -338,7 +338,7 @@
   <Progress {label} value={pct(used, limit)} meta={text} live />
 {/snippet}
 
-<PageGround variant="life" strength={0.16}>
+<PageGround variant="stars" strength={0.4}>
 <PageLayout>
   {#snippet header()}
     <PageHeader
