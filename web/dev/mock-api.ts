@@ -371,8 +371,8 @@ const peopleGroups = [
   { id: 'g2', authentikGroupName: 'family', displayName: 'Family', syncedAt: iso(HOUR), members: 1 }
 ];
 let domains: any[] = [
-  { id: 'dom1', zone: ZONE, cloudflareZoneId: 'cf1', isDefault: true, allowApex: false, allowAllUsers: true, publicEnabled: true, internalEnabled: true, canUseApex: false, permissions: [], createdAt: iso(40 * DAY), updatedAt: iso(DAY) },
-  { id: 'dom2', zone: 'example.test', cloudflareZoneId: null, isDefault: false, allowApex: true, allowAllUsers: false, publicEnabled: false, internalEnabled: true, canUseApex: true, permissions: [{ id: 'dp1', domainId: 'dom2', principalType: 'group', principalId: 'g1', principalName: 'friends', allowApex: false }], createdAt: iso(20 * DAY), updatedAt: iso(DAY) }
+  { id: 'dom1', zone: ZONE, cloudflareZoneId: 'cf1', isDefault: true, allowApex: false, allowAllUsers: true, publicEnabled: true, internalEnabled: true, canUseApex: false, reservedNames: [], permissions: [], createdAt: iso(40 * DAY), updatedAt: iso(DAY) },
+  { id: 'dom2', zone: 'example.test', cloudflareZoneId: null, isDefault: false, allowApex: true, allowAllUsers: false, publicEnabled: false, internalEnabled: true, canUseApex: true, reservedNames: ['admin', 'www'], permissions: [{ id: 'dp1', domainId: 'dom2', principalType: 'group', principalId: 'g1', principalName: 'friends', allowApex: false }], createdAt: iso(20 * DAY), updatedAt: iso(DAY) }
 ];
 let balancers: any[] = [
   { id: 'lb1', name: 'Home router', slug: 'primary', internalIp: '10.0.0.201', publicTarget: '203.0.113.10', portRangeStart: 25500, portRangeEnd: 25999, isDefault: true, allowAllUsers: true, enabled: true, notes: '', allocatedPorts: 14, permissions: [], createdAt: iso(40 * DAY), updatedAt: iso(DAY) },
@@ -406,7 +406,7 @@ const crud = (path: string, list: () => any[], set: (l: any[]) => void, fresh: (
   r.put(`/api/v1/admin/${path}/:id/permissions`, ({ params, body }) => { const x = list().find((y) => y.id === params.id); x.permissions = [...x.permissions.filter((p: any) => p.principalId !== body.principalId), { id: crypto.randomUUID(), allowApex: false, ...body, principalName: users.find((u) => u.id === body.principalId)?.username ?? peopleGroups.find((g) => g.id === body.principalId)?.authentikGroupName ?? body.principalId }]; return x; });
   r.delete(`/api/v1/admin/${path}/:id/permissions/:grant`, ({ params }) => { const x = list().find((y) => y.id === params.id); x.permissions = x.permissions.filter((p: any) => p.id !== params.grant); });
 };
-crud('domains', () => domains, (l) => (domains = l), () => ({ canUseApex: true }));
+crud('domains', () => domains, (l) => (domains = l), () => ({ canUseApex: true, reservedNames: [] }));
 crud('load-balancers', () => balancers, (l) => (balancers = l), () => ({ allocatedPorts: 0 }));
 r.get('/api/v1/admin/cloudflare/zones', () => [{ id: 'z1', name: 'example.com' }, { id: 'z2', name: 'example.org' }, { id: 'z3', name: 'games.example' }]);
 

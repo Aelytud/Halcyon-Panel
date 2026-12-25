@@ -125,7 +125,7 @@
         label="Address"
         optional={apexAllowed}
         mono
-        placeholder={apexAllowed ? 'Empty for the domain itself' : 'survival'}
+        placeholder={apexAllowed ? 'Empty for the apex domain' : 'survival'}
         autocomplete="off"
         spellcheck={false}
         error={shape ?? taken ?? error ?? undefined}

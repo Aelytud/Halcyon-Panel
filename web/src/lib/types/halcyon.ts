@@ -71,6 +71,8 @@ export interface DnsDomain {
   allowAllUsers: boolean;
   publicEnabled: boolean;
   internalEnabled: boolean;
+  /** Subdomains no server may use, relative to the zone, with everything below them. */
+  reservedNames: string[];
   canUseApex: boolean;
   permissions: DnsDomainPermission[];
   createdAt: string;

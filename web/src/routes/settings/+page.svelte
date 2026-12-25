@@ -29,6 +29,7 @@
     type TabItem,
     type TableColumn, Callout, Reveal, reveal
   } from '@aelytud/kronos-ui';
+  import DomainHosts from '$lib/components/DomainHosts.svelte';
   import { api } from '$lib/api/client.js';
   import { isAdmin } from '$lib/state/session.svelte.js';
   import { principalOptions } from '$lib/principals.js';
@@ -393,6 +394,7 @@
   let domAllUsers = $state(false);
   let domPublic = $state(true);
   let domInternal = $state(true);
+  let domReserved = $state<string[]>([]);
   let savingDom = $state(false);
   let cfZones = $state<{ id: string; name: string }[]>([]);
   let loadingZones = $state(false);
@@ -426,6 +428,7 @@
     domAllUsers = d?.allowAllUsers ?? false;
     domPublic = d?.publicEnabled ?? true;
     domInternal = d?.internalEnabled ?? true;
+    domReserved = [...(d?.reservedNames ?? [])];
     domDrawer = true;
     if (!d && netSettings?.cloudflareEnabled) void loadZones();
   }
@@ -441,7 +444,8 @@
         allowApex: domApex,
         allowAllUsers: domAllUsers,
         publicEnabled: domPublic,
-        internalEnabled: domInternal
+        internalEnabled: domInternal,
+        reservedNames: domReserved
       };
       if (domEditId) await api.patch(`/admin/domains/${domEditId}`, payload);
       else await api.post('/admin/domains', payload);
@@ -492,7 +496,7 @@
       kind: p.principalType,
       principalId: p.principalId,
       label: p.principalName,
-      summary: p.allowApex ? 'Names under the domain and the domain itself' : 'Names under the domain',
+      summary: p.allowApex ? 'Subdomains and apex' : 'Subdomains',
       flags: { allowApex: p.allowApex }
     }))
   );
@@ -519,7 +523,7 @@
 
   const domainColumns: TableColumn<DnsDomain>[] = [
     { key: 'zone', label: 'Domain', render: domZoneCell },
-    { key: 'scope', label: 'Published', text: (d) => (d.publicEnabled && d.internalEnabled ? 'On the internet and at home' : d.publicEnabled ? 'On the internet' : d.internalEnabled ? 'At home' : 'No') },
+    { key: 'scope', label: 'DNS', text: (d) => (d.publicEnabled && d.internalEnabled ? 'Public and internal' : d.publicEnabled ? 'Public' : d.internalEnabled ? 'Internal' : 'Off') },
     { key: 'access', label: 'Access', text: (d) => (d.allowAllUsers ? 'Everyone' : d.permissions.length ? d.permissions.map((p) => p.principalName).join(', ') : 'Only administrators') }
   ];
 </script>
@@ -545,10 +549,13 @@
 
 {#snippet domZoneCell(d: DnsDomain)}
   <div class="st-cell">
-    <strong class="u-mono">{d.zone}</strong>
-    {#if d.directoryGroup}<span class="u-muted">{d.directoryGroup}</span>{/if}
+    <span class="st-hosts">
+      <strong class="u-mono">*.{d.zone}</strong>
+      {#if d.allowApex}<strong class="u-mono">{d.zone}</strong>{/if}
+      {#if d.reservedNames.length}<span class="u-muted">Except <span class="u-mono">{d.reservedNames.slice(0, 3).join(', ')}</span>{d.reservedNames.length > 3 ? ` and ${d.reservedNames.length - 3} more` : ''}</span>{/if}
+      {#if d.directoryGroup}<span class="u-muted">{d.directoryGroup}</span>{/if}
+    </span>
     {#if d.isDefault}<Badge>Default</Badge>{/if}
-    {#if d.allowApex}<Badge>Usable without a name</Badge>{/if}
   </div>
 {/snippet}
 
@@ -765,7 +772,7 @@
   {/if}
 </Drawer>
 
-<Drawer open={domDrawer} size="md" title={domEditId ? `Edit ${domZone}` : 'Add domain'} description="Servers get names under it, like survival.example.com." onclose={() => (domDrawer = false)}>
+<Drawer open={domDrawer} size="md" title={domEditId ? `Edit ${domZone}` : 'Add domain'} description="Zone for the hostnames of game servers." onclose={() => (domDrawer = false)}>
   <div class="st-stack">
     {#if !domEditId && netSettings?.cloudflareEnabled}
       <Select label="Domain" value={domPick} disabled={loadingZones}
@@ -777,20 +784,22 @@
       </Reveal>
       <Reveal when={pickedZone}>
         <Input bind:value={domSub} label="Subdomain" optional placeholder="play" suffix={`.${pickedZone?.name ?? ''}`} mono autocomplete="off" spellcheck={false}
-          error={domProblem} hint={`Servers get names like survival.${domFull}`} />
+          error={domProblem} />
       </Reveal>
     {/if}
     <Reveal when={domEditId || !netSettings?.cloudflareEnabled || domPick === OTHER}>
-      <Input bind:value={domZone} label={!domEditId && netSettings?.cloudflareEnabled ? 'Its name' : 'Domain'} placeholder="play.example.com" mono disabled={Boolean(domEditId)} error={domProblem} />
+      <Input bind:value={domZone} label={!domEditId && netSettings?.cloudflareEnabled ? 'Zone' : 'Domain'} placeholder="play.example.com" mono disabled={Boolean(domEditId)} error={domProblem} />
     </Reveal>
     {#if domEditId}
       <Input bind:value={domCfId} label="Cloudflare zone ID" optional placeholder="Found automatically" mono />
     {/if}
-    <Switch label="Default" description="New servers get their name under this domain." checked={domDefault} onchange={(v) => (domDefault = v)} />
-    <Switch label="Usable without a name in front" description="One server may answer at the domain itself." checked={domApex} onchange={(v) => (domApex = v)} />
-    <Switch label="Everyone may use it" description="Otherwise only the people and groups under Access." checked={domAllUsers} onchange={(v) => (domAllUsers = v)} />
-    <Switch label="Publish on the internet" description="Through Cloudflare." checked={domPublic} onchange={(v) => (domPublic = v)} />
-    <Switch label="Publish at home" description="Through the UniFi gateway." checked={domInternal} onchange={(v) => (domInternal = v)} />
+    <Reveal when={domFull && !domProblem}>
+      <DomainHosts zone={domFull} bind:apex={domApex} bind:reserved={domReserved} />
+    </Reveal>
+    <Switch label="Default domain" description="Preselected for new servers." checked={domDefault} onchange={(v) => (domDefault = v)} />
+    <Switch label="Allow all users" description="When off, only users and groups listed under Access." checked={domAllUsers} onchange={(v) => (domAllUsers = v)} />
+    <Switch label="Public DNS" description="Records at Cloudflare, for servers reachable from the internet." checked={domPublic} onchange={(v) => (domPublic = v)} />
+    <Switch label="Internal DNS" description="Records at the UniFi gateway, for the home network." checked={domInternal} onchange={(v) => (domInternal = v)} />
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (domDrawer = false)}>Cancel</Button>
@@ -806,7 +815,7 @@
       calloutWord="Open to everyone"
       grants={domPermGrants}
       {principals}
-      extraFlags={domPermTarget.allowApex ? [{ key: 'allowApex', label: 'May also use the domain itself, without a name in front' }] : []}
+      extraFlags={domPermTarget.allowApex ? [{ key: 'allowApex', label: `May also use the apex (${domPermTarget.zone})` }] : []}
       onsave={saveDomGrant}
       onremove={removeDomGrant}
     />
@@ -848,6 +857,7 @@
 />
 
 <style>
+  .st-hosts { display: flex; flex-direction: column; min-width: 0; }
   .st-cell { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
   .st-sections { display: flex; flex-direction: column; gap: var(--space-8); padding-top: var(--space-2); }
   .st-stack { display: flex; flex-direction: column; gap: var(--space-4); }

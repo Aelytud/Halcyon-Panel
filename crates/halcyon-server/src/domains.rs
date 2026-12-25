@@ -39,6 +39,8 @@ pub struct DnsDomain {
     pub allow_all_users: bool,
     pub public_enabled: bool,
     pub internal_enabled: bool,
+    /// Names under the zone that no server may use, with everything below them.
+    pub reserved_names: Vec<String>,
     /// The group at the identity provider that Halcyon made for this domain.
     pub directory_group: Option<String>,
     /// Computed for the signed-in caller.
@@ -64,6 +66,8 @@ pub struct CreateDomainRequest {
     pub public_enabled: bool,
     #[serde(default = "default_true")]
     pub internal_enabled: bool,
+    #[serde(default)]
+    pub reserved_names: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +79,7 @@ pub struct UpdateDomainRequest {
     pub allow_all_users: Option<bool>,
     pub public_enabled: Option<bool>,
     pub internal_enabled: Option<bool>,
+    pub reserved_names: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,6 +195,7 @@ pub async fn load_all_domains(
                 allow_all_users,
                 public_enabled: r.get("public_enabled"),
                 internal_enabled: r.get("internal_enabled"),
+                reserved_names: r.get("reserved_names"),
                 directory_group: r.get("directory_group"),
                 can_use_apex,
                 permissions: perms,
@@ -232,6 +238,45 @@ fn belongs_to_zone(name: &str, zone: &str) -> bool {
         || name
             .strip_suffix(zone)
             .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+const MAX_RESERVED: usize = 100;
+
+/// Reserved names as they are stored: relative to the zone, lower case, sorted, each once.
+/// `www`, `www.example.com` and `*.www.example.com` all mean `www`.
+fn clean_reserved(names: &[String], zone: &str) -> Result<Vec<String>, AppError> {
+    let mut clean = Vec::new();
+    for raw in names {
+        let name = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        let name = name.strip_prefix("*.").unwrap_or(&name);
+        let name = name
+            .strip_suffix(zone)
+            .and_then(|n| n.strip_suffix('.'))
+            .unwrap_or(name);
+        if name.is_empty() {
+            continue;
+        }
+        if name == zone || !is_valid_subdomain(name) {
+            return Err(AppError::BadRequestField(
+                "reservedNames",
+                format!("'{raw}' is not a subdomain of {zone}"),
+            ));
+        }
+        clean.push(name.to_string());
+    }
+    clean.sort();
+    clean.dedup();
+    if clean.len() > MAX_RESERVED {
+        return Err(AppError::BadRequestField(
+            "reservedNames",
+            format!("a domain can have at most {MAX_RESERVED} reserved subdomains"),
+        ));
+    }
+    Ok(clean)
+}
+
+fn is_reserved(sub: &str, reserved: &[String]) -> bool {
+    reserved.iter().any(|name| belongs_to_zone(sub, name))
 }
 
 /// Validates and resolves a domain + subdomain pair (or legacy `dns_name`) into an exact FQDN.
@@ -339,6 +384,22 @@ pub async fn resolve_dns_selection(
                 "this name is managed under a separate domain".into(),
             ));
         }
+        if is_reserved(&sub, &domain.reserved_names) {
+            // A server that had the name before it was reserved keeps it.
+            let is_own: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM servers WHERE dns_fqdn = $1 AND id = $2)",
+            )
+            .bind(&fqdn)
+            .bind(except_server_id)
+            .fetch_one(db)
+            .await?;
+            if !is_own {
+                return Err(AppError::BadRequestField(
+                    "dnsName",
+                    format!("{fqdn} is reserved"),
+                ));
+            }
+        }
         let taken: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM servers WHERE dns_fqdn = $1 AND ($2::uuid IS NULL OR id <> $2)",
         )
@@ -429,6 +490,8 @@ pub async fn admin_create_domain(
         ));
     }
 
+    let reserved = clean_reserved(&req.reserved_names, &zone)?;
+
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dns_domains WHERE zone = $1)")
             .bind(&zone)
@@ -464,9 +527,9 @@ pub async fn admin_create_domain(
     let id: Uuid = sqlx::query_scalar(
         r"
         INSERT INTO dns_domains (
-            zone, cloudflare_zone_id, is_default, allow_apex, allow_all_users, public_enabled, internal_enabled
+            zone, cloudflare_zone_id, is_default, allow_apex, allow_all_users, public_enabled, internal_enabled, reserved_names
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         RETURNING id
         ",
     )
@@ -477,6 +540,7 @@ pub async fn admin_create_domain(
     .bind(req.allow_all_users)
     .bind(req.public_enabled)
     .bind(req.internal_enabled)
+    .bind(&reserved)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -515,6 +579,11 @@ pub async fn admin_update_domain(
         .find(|d| d.id == id)
         .ok_or_else(|| AppError::NotFound("domain not found".to_string()))?;
 
+    let reserved = req
+        .reserved_names
+        .as_deref()
+        .map(|names| clean_reserved(names, &existing.zone))
+        .transpose()?;
     let is_default = req.is_default.unwrap_or(existing.is_default);
     let mut tx = state.db.begin().await?;
     if is_default {
@@ -532,6 +601,7 @@ pub async fn admin_update_domain(
             allow_all_users = $5,
             public_enabled = $6,
             internal_enabled = $7,
+            reserved_names = COALESCE($8, reserved_names),
             updated_at = NOW()
         WHERE id = $1
         ",
@@ -548,6 +618,7 @@ pub async fn admin_update_domain(
     .bind(req.allow_all_users.unwrap_or(existing.allow_all_users))
     .bind(req.public_enabled.unwrap_or(existing.public_enabled))
     .bind(req.internal_enabled.unwrap_or(existing.internal_enabled))
+    .bind(reserved)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -692,7 +763,19 @@ pub async fn admin_delete_domain_permission(
 
 #[cfg(test)]
 mod tests {
-    use super::belongs_to_zone;
+    use super::{belongs_to_zone, clean_reserved, is_reserved};
+
+    #[test]
+    fn reserved_names_cover_what_is_below_them() {
+        let names = ["WWW", "www.example.com.", "*.admin.example.com", " "].map(String::from);
+        let clean = clean_reserved(&names, "example.com").unwrap();
+        assert_eq!(clean, ["admin", "www"]);
+        assert!(is_reserved("www", &clean) && is_reserved("a.b.admin", &clean));
+        assert!(!is_reserved("superadmin", &clean) && !is_reserved("", &clean));
+        for wrong in ["example.com", "no spaces", "-a"] {
+            assert!(clean_reserved(&[wrong.to_string()], "example.com").is_err());
+        }
+    }
 
     #[test]
     fn managed_zone_matches_only_at_label_boundaries() {
