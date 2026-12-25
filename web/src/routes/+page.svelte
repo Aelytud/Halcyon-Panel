@@ -326,9 +326,9 @@
   {@const off = srv.status === 'stopped'}
   <span class="hl-toggle" class:is-sm={size === 'sm'}>
     {#if off}
-      <Button {size} icon="play" loading={pending[srv.id] === 'start'} onclick={() => void power(srv, 'start')}>Start</Button>
+      <Button {size} icon="play" data-act="start" loading={pending[srv.id] === 'start'} onclick={() => void power(srv, 'start')}>Start</Button>
     {:else}
-      <Button {size} variant={size === 'sm' ? 'ghost' : undefined} icon="stop" loading={pending[srv.id] === 'stop'} disabled={srv.status === 'stopping'} onclick={() => void power(srv, 'stop')}>Stop</Button>
+      <Button {size} variant={size === 'sm' ? 'ghost' : undefined} icon="stop" data-act="stop" loading={pending[srv.id] === 'stop'} disabled={srv.status === 'stopping'} onclick={() => void power(srv, 'stop')}>Stop</Button>
     {/if}
   </span>
 {/snippet}
@@ -389,11 +389,11 @@
             </p>
             <p class="hl-hero-note">{featured.statusMessage && featured.status !== 'running' && featured.status !== 'stopped' ? said(featured.statusMessage) : ''}</p>
             {#if faddr}<div class="hl-hero-addr" title={faddr}><CopyValue value={faddr} label="Copy server address" /></div>{/if}
-            <div class="hl-hero-actions">
+            <div class="hl-hero-actions on-picture">
               <Button variant="primary" icon="terminal" href={`/servers/${featured.id}`}>Open console</Button>
               {#if canPowerServer(featured)}
                 {@render toggle(featured, 'md')}
-                <Button aria-keyshortcuts="R" title="Restart (R)" icon="refresh" loading={pending[featured.id] === 'restart'} disabled={featured.status !== 'running' && featured.status !== 'degraded'} onclick={() => void power(featured, 'restart')}>Restart</Button>
+                <Button aria-keyshortcuts="R" title="Restart (R)" icon="refresh" data-act="restart" loading={pending[featured.id] === 'restart'} disabled={featured.status !== 'running' && featured.status !== 'degraded'} onclick={() => void power(featured, 'restart')}>Restart</Button>
               {/if}
             </div>
           </div>
@@ -593,8 +593,6 @@
   .hl-hero-addr :global(.u-copy-btn) { color: rgb(255 255 255 / 0.88); }
   .hl-hero-addr :global(.u-copy-btn:hover) { background: rgb(255 255 255 / 0.16); color: white; }
   .hl-hero-actions { display: flex; gap: var(--space-2); margin-top: var(--space-5); }
-  .hl-hero-actions :global(.u-btn:not(.u-btn-primary)) { background: rgb(10 12 16 / 0.64); backdrop-filter: blur(12px); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 2px 10px rgb(0 0 0 / 0.25); }
-  .hl-hero-actions :global(.u-btn:not(.u-btn-primary):hover:not(:disabled)) { background: rgb(10 12 16 / 0.82); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.44), 0 2px 10px rgb(0 0 0 / 0.35); }
   /* Load straight on the picture, like the name: no box of its own. */
   .hl-hero-stats { display: flex; flex-direction: column; gap: var(--space-3); text-shadow: 0 1px 8px rgb(0 0 0 / 0.6); }
   .hl-hero-stats .sv-res-head { font-size: 13px; }

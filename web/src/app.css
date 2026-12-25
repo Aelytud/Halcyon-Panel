@@ -119,3 +119,32 @@
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+
+/* Buttons on a picture: dark glass that turns light under the pointer, whatever lies behind it. */
+.on-picture .u-btn:not(.u-btn-primary) {
+  background: rgb(10 12 16 / 0.72);
+  color: white;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28);
+}
+.on-picture .u-btn { transition-duration: 160ms; }
+.on-picture .u-btn .u-icon { transition: rotate 420ms var(--ease-out), scale 200ms var(--ease-out), translate 200ms var(--ease-out); }
+.on-picture .u-btn-danger:not(.u-btn-primary) { color: color-mix(in srgb, var(--danger) 45%, white); }
+@media (hover: hover) {
+  .on-picture .u-btn:not(.u-btn-primary):hover:not(:disabled) {
+    background: white;
+    color: rgb(10 12 16);
+    box-shadow: inset 0 0 0 1px white;
+  }
+  .on-picture .u-btn-danger:not(.u-btn-primary):hover:not(:disabled) {
+    background: rgb(200 38 38);
+    color: white;
+    box-shadow: inset 0 0 0 1px rgb(200 38 38);
+  }
+  .on-picture .u-btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--inverse) 84%, white); }
+  .on-picture .u-btn:hover:not(:disabled, .is-loading)[data-act='restart'] .u-icon { rotate: 180deg; }
+  .on-picture .u-btn:hover:not(:disabled, .is-loading)[data-act='stop'] .u-icon { scale: 0.78; }
+  .on-picture .u-btn:hover:not(:disabled, .is-loading)[data-act='start'] .u-icon { translate: 2px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .on-picture .u-btn .u-icon { transition: none; rotate: none !important; scale: none !important; translate: none !important; }
+}

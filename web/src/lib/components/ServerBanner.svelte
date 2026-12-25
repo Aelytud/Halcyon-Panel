@@ -52,7 +52,7 @@
   </div>
   <div class="sb-foot">
     {#if address}<div class="sb-addr"><CopyValue value={address} label="Copy server address" /></div>{/if}
-    {#if actions}<div class="sb-acts">{@render actions()}</div>{/if}
+    {#if actions}<div class="sb-acts on-picture">{@render actions()}</div>{/if}
   </div>
 </div>
 
@@ -76,8 +76,5 @@
   .sb-addr { min-width: 0; max-width: 100%; }
   .sb-addr :global(.u-copy) { height: 32px; max-width: min(100%, 460px); padding: 0 var(--space-1) 0 var(--space-3); border-radius: 8px; background: rgb(10 12 16 / 0.72); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28); }
   .sb-addr :global(.u-copy-btn) { color: white; }
-  .sb-acts :global(.u-btn:not(.u-btn-primary):not(.u-btn-danger)) { background: rgb(10 12 16 / 0.72); color: white; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28); }
-  .sb-acts :global(.u-btn:not(.u-btn-primary):not(.u-btn-danger):hover:not(:disabled)) { background: rgb(10 12 16 / 0.92); }
-  .sb-acts :global(.u-btn-danger) { background: rgb(10 12 16 / 0.72); color: color-mix(in srgb, var(--danger) 45%, white); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 60%, white); }
   @media (max-width: 640px) { .sb { padding: var(--space-4); } .sb-cover { width: 40px; height: 40px; border-radius: 8px; } .sb h1 { font-size: 24px; line-height: 30px; } }
 </style>

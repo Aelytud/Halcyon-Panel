@@ -6,6 +6,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
+    Badge,
     Breadcrumbs,
     Button,
     RefreshButton,
@@ -31,6 +32,7 @@
     PageLayout,
     Progress,
     ResourceAccess,
+    Section,
     Select,
     Skeleton,
     Sparkline,
@@ -966,11 +968,10 @@
 
   const EXPOSURE: Record<ServerPort['exposure'], string> = { loadbalancer: 'Load balancer', nodeport: 'Node port', hostport: 'Host port', internal: 'Inside the cluster' };
   const portColumns: TableColumn<ServerPort>[] = [
-    { key: 'name', label: 'Name' },
-    { key: 'port', label: 'Container port', mono: true, num: true },
-    { key: 'protocol', label: 'Protocol', mono: true },
-    { key: 'exposure', label: 'Reachable via', text: (p) => EXPOSURE[p.exposure] ?? p.exposure },
-    { key: 'endpoint', label: 'Players connect to', render: endpointCell }
+    { key: 'name', label: 'Port', render: portNameCell },
+    { key: 'endpoint', label: 'Address', render: endpointCell },
+    { key: 'port', label: 'Container port', mono: true, text: (p) => `${p.port}/${p.protocol}` },
+    { key: 'exposure', label: 'Reachable via', text: (p) => EXPOSURE[p.exposure] ?? p.exposure }
   ];
 
   // --- Backups ---------------------------------------------------------------------------
@@ -1482,6 +1483,10 @@
   <ErrorState {title} description={loadErrors[key]} onretry={() => void retry()} />
 {/snippet}
 
+{#snippet portNameCell(p: ServerPort)}
+  <span class="sd-port-name">{p.name}{#if server && gamePort(server)?.id === p.id}<Badge>Main</Badge>{/if}</span>
+{/snippet}
+
 {#snippet endpointCell(p: ServerPort)}
   {@const extPort = p.allocatedPort ?? p.externalPort ?? p.port}
   {@const host = (!server?.dnsWarning && !server?.dns?.problem && (server?.dns?.hostname || server?.dnsFqdn)) || server?.publicTarget || serverLb?.publicTarget}
@@ -1511,11 +1516,11 @@
           {#snippet actions()}
             {#if canPower}
               {#if running || stopping}
-                <Button icon="stop" loading={acting === 'stop'} disabled={stopping || Boolean(acting)} onclick={() => void power('stop')}>Stop</Button>
+                <Button icon="stop" data-act="stop" loading={acting === 'stop'} disabled={stopping || Boolean(acting)} onclick={() => void power('stop')}>Stop</Button>
               {:else}
-                <Button variant="primary" icon="play" loading={acting === 'start'} disabled={Boolean(acting)} onclick={() => void power('start')}>Start</Button>
+                <Button variant="primary" icon="play" data-act="start" loading={acting === 'start'} disabled={Boolean(acting)} onclick={() => void power('start')}>Start</Button>
               {/if}
-              <Button icon="refresh" loading={acting === 'restart'} disabled={!running || stopping || Boolean(acting)} aria-keyshortcuts="R" title="Restart (R)" onclick={() => void power('restart')}>Restart</Button>
+              <Button icon="refresh" data-act="restart" loading={acting === 'restart'} disabled={!running || stopping || Boolean(acting)} aria-keyshortcuts="R" title="Restart (R)" onclick={() => void power('restart')}>Restart</Button>
               <Button variant="danger" disabled={!running} onclick={() => (confirm = 'kill')}>Kill</Button>
             {/if}
           {/snippet}
@@ -1778,35 +1783,38 @@
         </Card>
       </div>
     {:else if tab === 'network' && server}
-      {#if dnsInfo}<ServerAddress {server} info={dnsInfo} canEdit={canEditConfig} onsaved={(s) => (server = s)} />{/if}
-      {#if loadBalancers.length > 1}
-        <Card title="Load balancer" description="The way into the cluster this server uses. Changing it gives the server new ports.">
-          <div class="sd-card-body sd-grid-2">
-            <Select
-              label="Route"
-              bind:value={draftLbId}
-              disabled={!canEditConfig || savingLb}
-              options={loadBalancers.map((lb) => ({
-                value: lb.id,
-                label: `${lb.name}${lb.publicTarget ? ` (${lb.publicTarget})` : ''}, ports ${lb.portRangeStart} to ${lb.portRangeEnd}`
-              }))}
-            />
-          </div>
-        </Card>
+      {#if dnsInfo}
+        <ServerAddress {server} info={dnsInfo} canEdit={canEditConfig} onsaved={(s) => (server = s)}>
+          {#snippet route()}
+            {#if loadBalancers.length > 1}
+              <Select
+                aria-label="Load balancer"
+                bind:value={draftLbId}
+                disabled={!canEditConfig || savingLb}
+                options={loadBalancers.map((lb) => ({ value: lb.id, label: `${lb.name}, ports ${lb.portRangeStart} to ${lb.portRangeEnd}` }))}
+              />
+            {:else}
+              {serverLb?.name ?? server?.loadBalancerName ?? 'None'}
+            {/if}
+          {/snippet}
+        </ServerAddress>
       {/if}
-      <div class="sd-users-head">
-        <p class="u-muted">Ports of this server. They stay the same when it restarts{serverLb?.publicTarget ? `, and lead to ${serverLb.publicTarget}` : ''}.</p>
-        {#if canEditConfig}<Button size="sm" variant="primary" icon="plus" onclick={openPort}>Add port</Button>{/if}
-      </div>
-      {#if server.ports.some((p) => p.exposure === 'internal')}
-        <Switch label="Show internal ports" checked={showInternal} onchange={(v) => (showInternal = v)} />
-      {/if}
-      <Table columns={portColumns} rows={server.ports.filter((p) => showInternal || p.exposure !== 'internal')} rowKey={(p) => p.id}>
-        {#snippet rowActions(p)}
-          {#if canEditConfig}<Button size="sm" variant="ghost" onclick={() => (deletePort = p)}>Remove</Button>{/if}
+      <Section title="Ports">
+        {#snippet aside()}
+          <span class="sd-port-tools">
+            {#if server?.ports.some((p) => p.exposure === 'internal')}
+              <Switch label="Show internal ports" checked={showInternal} onchange={(v) => (showInternal = v)} />
+            {/if}
+            {#if canEditConfig}<Button size="sm" icon="plus" onclick={openPort}>Add port</Button>{/if}
+          </span>
         {/snippet}
-        {#snippet empty()}This server exposes no ports.{/snippet}
-      </Table>
+        <Table columns={portColumns} rows={server.ports.filter((p) => showInternal || p.exposure !== 'internal')} rowKey={(p) => p.id}>
+          {#snippet rowActions(p)}
+            {#if canEditConfig}<Button size="sm" variant="ghost" onclick={() => (deletePort = p)}>Remove</Button>{/if}
+          {/snippet}
+          {#snippet empty()}This server exposes no ports.{/snippet}
+        </Table>
+      </Section>
     {:else if tab === 'users'}
       <Reveal when={loadErrors.users}><Callout tone="danger" word="Not loaded">{loadErrors.users}</Callout></Reveal>
       <ResourceAccess
@@ -2194,6 +2202,8 @@
   .sd-sched-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .sd-sched-main:disabled { cursor: default; }
   .sd-sched-main span { font-size: 13px; }
+  .sd-port-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+  .sd-port-name { display: inline-flex; align-items: center; gap: var(--space-2); }
   .sd-sched-last { font-size: 12px !important; }
   .sd-grant { display: flex; flex-direction: column; gap: var(--space-4); }
   .sd-compress { display: flex; flex-direction: column; gap: var(--space-3); }

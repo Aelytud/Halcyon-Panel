@@ -122,10 +122,10 @@
     <div class="dn-grid">
       <Input
         bind:value={name}
-        label="Address"
+        label="Subdomain"
         optional={apexAllowed}
         mono
-        placeholder={apexAllowed ? 'Empty for the apex domain' : 'survival'}
+        placeholder={apexAllowed ? 'Empty for the apex' : 'survival'}
         autocomplete="off"
         spellcheck={false}
         error={shape ?? taken ?? error ?? undefined}
@@ -153,6 +153,12 @@
     />
   {/if}
 
+  {#if activeDomain && (apexAllowed || activeDomain.reservedNames.length > 0)}
+    <p class="dn-rule">
+      <span class="u-mono">*.{activeZone}</span>{#if apexAllowed}{' or '}<span class="u-mono">{activeZone}</span>{/if}{#if activeDomain.reservedNames.length > 0}, except <span class="u-mono">{activeDomain.reservedNames.join(', ')}</span>{/if}
+    </p>
+  {/if}
+
   <p class="dn-say" aria-live="polite">
     {#if !clean && !apexAllowed}
       <span>The name players type, under <strong class="u-mono">{activeZone}</strong>.</span>
@@ -176,6 +182,7 @@
 <style>
   .dn { display: flex; flex-direction: column; gap: var(--space-2); }
   .dn-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: var(--space-3); }
+  .dn-rule { margin: 0; font-size: 13px; line-height: 20px; color: var(--ink-muted); overflow-wrap: anywhere; }
   .dn-say { display: flex; align-items: center; gap: var(--space-2); min-height: 20px; margin: 0; font-size: 13px; line-height: 20px; color: var(--ink-muted); }
   .dn-say strong { color: var(--ink); font-weight: 500; }
   .dn-dot { display: grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 50%; }
