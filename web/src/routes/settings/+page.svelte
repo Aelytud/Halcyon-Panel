@@ -410,10 +410,12 @@
       : domZone.trim().toLowerCase().replace(/\.$/, '')
   );
   const domProblem = $derived.by(() => {
-    if (domEditId || !domFull) return undefined;
+    // Once it is saved, the new domain is in the list itself.
+    if (domEditId || !domFull || savingDom) return undefined;
     if (!domFull.split('.').every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return 'Use letters, digits, hyphens and dots.';
-    return domains.some((d) => d.zone === domFull) ? `${domFull} is already added.` : undefined;
+    return isAdded(domFull) ? `${domFull} is already added.` : undefined;
   });
+  const isAdded = (zone: string): boolean => domains.some((d) => d.zone === zone);
   let deleteDomTarget = $state<DnsDomain | null>(null);
 
   function openDomDrawer(d: DnsDomain | null): void {
@@ -446,8 +448,8 @@
       };
       if (domEditId) await api.patch(`/admin/domains/${domEditId}`, payload);
       else await api.post('/admin/domains', payload);
-      await loadAdminData();
       domDrawer = false;
+      await loadAdminData();
       pushToast({ title: 'Domain saved', tone: 'success' });
     } catch (err) {
       pushToast({ title: 'Could not save domain', description: errorMessage(err), tone: 'danger' });
@@ -462,7 +464,7 @@
     zonesProblem = null;
     try {
       cfZones = await api.get<{ id: string; name: string }[]>('/admin/cloudflare/zones');
-      domPick = cfZones[0]?.id ?? OTHER;
+      domPick = cfZones.find((z) => !isAdded(z.name))?.id ?? OTHER;
     } catch (err) {
       cfZones = [];
       domPick = OTHER;
@@ -774,7 +776,7 @@
     {#if !domEditId && netSettings?.cloudflareEnabled}
       <Select label="Domain" value={domPick} disabled={loadingZones}
         placeholder={loadingZones ? 'Reading from Cloudflare' : 'Choose a domain'}
-        options={[...cfZones.map((z) => ({ value: z.id, label: z.name })), { value: OTHER, label: 'Another domain' }]}
+        options={[...cfZones.map((z) => ({ value: z.id, label: z.name, disabled: isAdded(z.name), hint: isAdded(z.name) ? 'Already added' : undefined })), { value: OTHER, label: 'Another domain' }]}
         onchange={(v) => (domPick = v)} />
       <Reveal when={zonesProblem}>
         <Callout tone="danger" word="Cloudflare did not answer">{zonesProblem} <button type="button" class="u-link-btn" onclick={() => void loadZones()}>Try again</button></Callout>
