@@ -38,7 +38,6 @@ pub struct DnsDomain {
     pub allow_apex: bool,
     pub allow_all_users: bool,
     pub public_enabled: bool,
-    pub internal_enabled: bool,
     /// Names under the zone that no server may use, with everything below them.
     pub reserved_names: Vec<String>,
     /// The group at the identity provider that Halcyon made for this domain.
@@ -64,8 +63,6 @@ pub struct CreateDomainRequest {
     pub allow_all_users: bool,
     #[serde(default = "default_true")]
     pub public_enabled: bool,
-    #[serde(default = "default_true")]
-    pub internal_enabled: bool,
     #[serde(default)]
     pub reserved_names: Vec<String>,
 }
@@ -78,7 +75,6 @@ pub struct UpdateDomainRequest {
     pub allow_apex: Option<bool>,
     pub allow_all_users: Option<bool>,
     pub public_enabled: Option<bool>,
-    pub internal_enabled: Option<bool>,
     pub reserved_names: Option<Vec<String>>,
 }
 
@@ -112,14 +108,13 @@ pub async fn seed_default_domain(db: &PgPool, cfg: &Config) -> Result<(), sqlx::
     if is_valid_zone(&zone) {
         sqlx::query(
             r"
-            INSERT INTO dns_domains (zone, is_default, allow_apex, allow_all_users, public_enabled, internal_enabled)
-            VALUES ($1, TRUE, FALSE, TRUE, $2, $3)
+            INSERT INTO dns_domains (zone, is_default, allow_apex, allow_all_users, public_enabled)
+            VALUES ($1, TRUE, FALSE, TRUE, $2)
             ON CONFLICT (zone) DO NOTHING
             ",
         )
         .bind(&zone)
         .bind(cfg.dns.public.enabled || cfg.dns.cloudflare.enabled)
-        .bind(cfg.dns.internal || cfg.dns.unifi.enabled)
         .execute(db)
         .await?;
     }
@@ -194,7 +189,6 @@ pub async fn load_all_domains(
                 allow_apex,
                 allow_all_users,
                 public_enabled: r.get("public_enabled"),
-                internal_enabled: r.get("internal_enabled"),
                 reserved_names: r.get("reserved_names"),
                 directory_group: r.get("directory_group"),
                 can_use_apex,
@@ -527,9 +521,9 @@ pub async fn admin_create_domain(
     let id: Uuid = sqlx::query_scalar(
         r"
         INSERT INTO dns_domains (
-            zone, cloudflare_zone_id, is_default, allow_apex, allow_all_users, public_enabled, internal_enabled, reserved_names
+            zone, cloudflare_zone_id, is_default, allow_apex, allow_all_users, public_enabled, reserved_names
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING id
         ",
     )
@@ -539,7 +533,6 @@ pub async fn admin_create_domain(
     .bind(req.allow_apex)
     .bind(req.allow_all_users)
     .bind(req.public_enabled)
-    .bind(req.internal_enabled)
     .bind(&reserved)
     .fetch_one(&mut *tx)
     .await?;
@@ -600,8 +593,7 @@ pub async fn admin_update_domain(
             allow_apex = $4,
             allow_all_users = $5,
             public_enabled = $6,
-            internal_enabled = $7,
-            reserved_names = COALESCE($8, reserved_names),
+            reserved_names = COALESCE($7, reserved_names),
             updated_at = NOW()
         WHERE id = $1
         ",
@@ -617,7 +609,6 @@ pub async fn admin_update_domain(
     .bind(req.allow_apex.unwrap_or(existing.allow_apex))
     .bind(req.allow_all_users.unwrap_or(existing.allow_all_users))
     .bind(req.public_enabled.unwrap_or(existing.public_enabled))
-    .bind(req.internal_enabled.unwrap_or(existing.internal_enabled))
     .bind(reserved)
     .execute(&mut *tx)
     .await?;

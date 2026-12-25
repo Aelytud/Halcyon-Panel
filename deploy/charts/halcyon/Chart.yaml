@@ -2,8 +2,8 @@ apiVersion: v2
 name: halcyon
 description: Kubernetes-native game server and VM control plane (Kronos platform)
 type: application
-version: 0.9.23
-appVersion: "0.9.23"
+version: 0.9.24
+appVersion: "0.9.24"
 home: https://github.com/Aelytud/Halcyon-Panel
 sources:
   - https://github.com/Aelytud/Halcyon-Panel

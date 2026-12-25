@@ -393,7 +393,6 @@
   let domApex = $state(false);
   let domAllUsers = $state(false);
   let domPublic = $state(true);
-  let domInternal = $state(true);
   let domReserved = $state<string[]>([]);
   let savingDom = $state(false);
   let cfZones = $state<{ id: string; name: string }[]>([]);
@@ -427,7 +426,6 @@
     domApex = d?.allowApex ?? false;
     domAllUsers = d?.allowAllUsers ?? false;
     domPublic = d?.publicEnabled ?? true;
-    domInternal = d?.internalEnabled ?? true;
     domReserved = [...(d?.reservedNames ?? [])];
     domDrawer = true;
     if (!d && netSettings?.cloudflareEnabled) void loadZones();
@@ -444,7 +442,6 @@
         allowApex: domApex,
         allowAllUsers: domAllUsers,
         publicEnabled: domPublic,
-        internalEnabled: domInternal,
         reservedNames: domReserved
       };
       if (domEditId) await api.patch(`/admin/domains/${domEditId}`, payload);
@@ -523,7 +520,7 @@
 
   const domainColumns: TableColumn<DnsDomain>[] = [
     { key: 'zone', label: 'Domain', render: domZoneCell },
-    { key: 'scope', label: 'DNS', text: (d) => (d.publicEnabled && d.internalEnabled ? 'Public and internal' : d.publicEnabled ? 'Public' : d.internalEnabled ? 'Internal' : 'Off') },
+    { key: 'scope', label: 'DNS', text: (d) => (d.publicEnabled ? 'Public and internal' : 'Internal only') },
     { key: 'access', label: 'Access', text: (d) => (d.allowAllUsers ? 'Everyone' : d.permissions.length ? d.permissions.map((p) => p.principalName).join(', ') : 'Only administrators') }
   ];
 </script>
@@ -798,8 +795,7 @@
     </Reveal>
     <Switch label="Default domain" description="Preselected for new servers." checked={domDefault} onchange={(v) => (domDefault = v)} />
     <Switch label="Allow all users" description="When off, only users and groups listed under Access." checked={domAllUsers} onchange={(v) => (domAllUsers = v)} />
-    <Switch label="Public DNS" description="Records at Cloudflare, for servers reachable from the internet." checked={domPublic} onchange={(v) => (domPublic = v)} />
-    <Switch label="Internal DNS" description="Records at the UniFi gateway, for the home network." checked={domInternal} onchange={(v) => (domInternal = v)} />
+    <Switch label="Public DNS" description="Records at Cloudflare, for servers reachable from the internet. Names always work in the home network." checked={domPublic} onchange={(v) => (domPublic = v)} />
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (domDrawer = false)}>Cancel</Button>

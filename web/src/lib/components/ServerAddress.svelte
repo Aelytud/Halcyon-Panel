@@ -141,18 +141,18 @@
                 onchange={(v) => void change('public', { dnsPublic: v }, () => (v ? 'Public DNS on' : 'Public DNS off'))} />
             {/if}
           </div>
-          <div>
-            <dt>Internal DNS</dt>
-            <dd>
-              {#if !info.internal || domain?.internalEnabled === false}
-                Off for this domain
-              {:else if records('internal').length > 0}
-                {@render recordList(records('internal'))}
-              {:else}
-                On
-              {/if}
-            </dd>
-          </div>
+          {#if info.internal}
+            <div>
+              <dt>Internal DNS</dt>
+              <dd>
+                {#if records('internal').length > 0}
+                  {@render recordList(records('internal'))}
+                {:else}
+                  On
+                {/if}
+              </dd>
+            </div>
+          {/if}
         {/if}
         <div>
           <dt>Load balancer</dt>

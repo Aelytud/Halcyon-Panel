@@ -161,7 +161,6 @@ pub struct ServerResponse {
 pub struct DnsRenderContext {
     pub public_target: Option<String>,
     pub domain_public: bool,
-    pub domain_internal: bool,
 }
 
 fn srv_record_name(server: &Server, fqdn: Option<&str>) -> Option<String> {
@@ -207,8 +206,7 @@ fn build_dns_plan(state: &AppState, server: &Server, ctx: &DnsRenderContext) -> 
         .or_else(|| Some(state.config.dns.public.target.trim()).filter(|s| !s.is_empty()));
     let pub_enabled = ctx.domain_public
         && (state.config.dns.public.enabled || state.dns_sync.cloudflare_configured());
-    let int_enabled =
-        ctx.domain_internal && (state.config.dns.internal || state.dns_sync.unifi_configured());
+    let int_enabled = state.config.dns.internal || state.dns_sync.unifi_configured();
 
     Some(halcyon_core::plan_with_targets(
         server,
@@ -231,7 +229,6 @@ pub async fn sync_dns_for_server(
         r"
         SELECT s.dns_home_ip, d.cloudflare_zone_id,
                COALESCE(d.public_enabled, TRUE) AS public_enabled,
-               COALESCE(d.internal_enabled, TRUE) AS internal_enabled,
                lb.public_target
         FROM servers s
         LEFT JOIN dns_domains d ON d.id = s.dns_domain_id
@@ -250,7 +247,6 @@ pub async fn sync_dns_for_server(
     let ctx = DnsRenderContext {
         public_target: row.get("public_target"),
         domain_public: row.get("public_enabled"),
-        domain_internal: row.get("internal_enabled"),
     };
     let plan = build_dns_plan(state, server, &ctx);
     let outcome = state
@@ -376,7 +372,6 @@ impl ServerResponse {
             &DnsRenderContext {
                 public_target: None,
                 domain_public: true,
-                domain_internal: true,
             },
         )
     }
@@ -633,8 +628,7 @@ async fn load_server_with_ctx(
                lb.internal_ip AS lb_internal_ip,
                lb.public_target AS lb_public_target,
                ('halcyon-lb-' || lb.slug) AS lb_sharing_key,
-               dd.public_enabled AS domain_public_enabled,
-               dd.internal_enabled AS domain_internal_enabled
+               dd.public_enabled AS domain_public_enabled
         FROM servers s
         INNER JOIN templates t ON t.id = s.template_id
         LEFT JOIN users u ON u.id = s.owner_user_id
@@ -714,7 +708,6 @@ fn row_to_server_with_ctx(
     let ctx = DnsRenderContext {
         public_target: row.try_get("lb_public_target").ok().flatten(),
         domain_public: row.try_get("domain_public_enabled").unwrap_or(true),
-        domain_internal: row.try_get("domain_internal_enabled").unwrap_or(true),
     };
     (server, ctx)
 }
@@ -795,8 +788,7 @@ pub async fn list_servers(
                lb.internal_ip AS lb_internal_ip,
                lb.public_target AS lb_public_target,
                ('halcyon-lb-' || lb.slug) AS lb_sharing_key,
-               dd.public_enabled AS domain_public_enabled,
-               dd.internal_enabled AS domain_internal_enabled
+               dd.public_enabled AS domain_public_enabled
         FROM servers s
         INNER JOIN templates t ON t.id = s.template_id
         LEFT JOIN users u ON u.id = s.owner_user_id
