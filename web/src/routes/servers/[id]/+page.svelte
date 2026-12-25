@@ -2160,9 +2160,6 @@
   .sd-tabs { margin: var(--space-5) var(--s-gutter) var(--space-6); }
   .sd-loading { margin: 0 var(--s-gutter); }
   .sd-loading :global(.u-skel) { border-radius: 18px; }
-  /* Text that lies directly on the page keeps the ASCII field off its letters. */
-  .sd-crumbs :global(nav), .sd-tabs, .sd-users-head p, .sd-drop { background: var(--bg-000); box-shadow: 0 0 0 6px var(--bg-000); }
-  /* The ASCII field of the banner lies behind the whole page. */
   :global(.sd-page) { position: relative; isolation: isolate; }
   .sd-icon { display: block; width: 48px; height: 48px; overflow: hidden; border-radius: var(--radius-sm); }
   .sd-banner { display: block; width: 100%; height: clamp(120px, 14vw, 200px); object-fit: cover; border-radius: var(--radius-sm); }
