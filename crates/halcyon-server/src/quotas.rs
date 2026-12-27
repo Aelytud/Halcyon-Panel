@@ -241,6 +241,51 @@ pub async fn resolve_effective_quota(
     Ok(effective)
 }
 
+/// "2" or "1.5": cores from millicores, GiB from MiB.
+fn amount(n: i64, unit: f64) -> String {
+    let n = (n.max(0) as f64 / unit * 100.0).round() / 100.0;
+    n.to_string()
+}
+
+impl QuotaLimits {
+    fn is_limited(&self) -> bool {
+        !self.quota_disabled
+            && [
+                self.cpu_millicores,
+                self.memory_mib,
+                self.storage_gi,
+                self.max_servers,
+            ]
+            .iter()
+            .any(Option::is_some)
+    }
+}
+
+/// A group without a contingent is unlimited. Someone who has limits must not get around them by
+/// giving a server to one of the many groups that only stand for access to an app.
+async fn check_group_owner(
+    db: &PgPool,
+    principal: &Actor,
+    owner_type: OwnerType,
+    owner_id: Uuid,
+) -> Result<(), AppError> {
+    if owner_type != OwnerType::Group
+        || load_quota_row(db, OwnerType::Group, owner_id)
+            .await?
+            .is_some()
+    {
+        return Ok(());
+    }
+    let own =
+        resolve_effective_quota(db, Some(principal), OwnerType::User, principal.user_id).await?;
+    if own.is_limited() {
+        return Err(AppError::Forbidden(
+            "This group has no contingent for servers. Choose yourself as the owner.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn check_limits_against(
     limits: &QuotaLimits,
     usage: &QuotaUsage,
@@ -257,7 +302,7 @@ fn check_limits_against(
         && usage.server_count + add_server_count > i64::from(max_srv)
     {
         return Err(AppError::Forbidden(format!(
-            "server quota exceeded: {} of {max_srv} servers used",
+            "The contingent allows {max_srv} servers, and {} are there already.",
             usage.server_count
         )));
     }
@@ -265,8 +310,8 @@ fn check_limits_against(
         && usage.storage_gi + add_storage_gi > i64::from(max_st)
     {
         return Err(AppError::Forbidden(format!(
-            "storage quota exceeded: {} GiB used + {add_storage_gi} GiB exceeds {max_st} GiB contingent",
-            usage.storage_gi
+            "Not enough disk in the contingent: this needs {add_storage_gi} GiB, {} of {max_st} GiB are free.",
+            (i64::from(max_st) - usage.storage_gi).max(0)
         )));
     }
     if will_run {
@@ -274,20 +319,20 @@ fn check_limits_against(
             && usage.cpu_millicores + add_cpu_milli > i64::from(max_cpu)
         {
             return Err(AppError::Forbidden(format!(
-                "running CPU quota exceeded: {:.1} + {:.1} cores exceeds {:.1} cores contingent",
-                usage.cpu_millicores as f64 / 1000.0,
-                add_cpu_milli as f64 / 1000.0,
-                f64::from(max_cpu) / 1000.0,
+                "Not enough CPU in the contingent: this needs {} cores, {} of {} are free.",
+                amount(add_cpu_milli, 1000.0),
+                amount(i64::from(max_cpu) - usage.cpu_millicores, 1000.0),
+                amount(i64::from(max_cpu), 1000.0),
             )));
         }
         if let Some(max_mem) = limits.memory_mib
             && usage.memory_mib + add_mem_mib > i64::from(max_mem)
         {
             return Err(AppError::Forbidden(format!(
-                "running memory quota exceeded: {:.1} + {:.1} GiB exceeds {:.1} GiB contingent",
-                usage.memory_mib as f64 / 1024.0,
-                add_mem_mib as f64 / 1024.0,
-                f64::from(max_mem) / 1024.0,
+                "Not enough memory in the contingent: this needs {} GiB, {} of {} GiB are free.",
+                amount(add_mem_mib, 1024.0),
+                amount(i64::from(max_mem) - usage.memory_mib, 1024.0),
+                amount(i64::from(max_mem), 1024.0),
             )));
         }
     }
@@ -308,6 +353,7 @@ pub async fn check_create_quota(
     if principal.is_admin() || quota_exempt {
         return Ok(());
     }
+    check_group_owner(db, principal, owner_type, owner_id).await?;
     let effective = resolve_effective_quota(db, Some(principal), owner_type, owner_id).await?;
     let usage = compute_owner_usage(db, owner_type, owner_id, None).await?;
     let cpu = i64::try_from(parse_cpu_millicores(&limits.cpu_limit).unwrap_or(0)).unwrap_or(0);
@@ -393,6 +439,9 @@ pub async fn check_resize_quota(
     }
     .ok_or_else(|| AppError::Internal("server has missing owner id".to_string()))?;
 
+    if new_owner {
+        check_group_owner(db, principal, owner_type, owner_id).await?;
+    }
     let effective = resolve_effective_quota(db, Some(principal), owner_type, owner_id).await?;
     let usage = compute_owner_usage(db, owner_type, owner_id, Some(server_id)).await?;
     let cpu = i64::try_from(parse_cpu_millicores(&new_limits.cpu_limit).unwrap_or(0)).unwrap_or(0);
@@ -639,4 +688,48 @@ pub async fn admin_delete_quota(
         return Err(AppError::NotFound("quota record not found".to_string()));
     }
     Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_says_what_is_free() {
+        let limits = QuotaLimits {
+            cpu_millicores: Some(2000),
+            memory_mib: Some(4096),
+            storage_gi: Some(50),
+            ..QuotaLimits::default()
+        };
+        let usage = QuotaUsage {
+            cpu_millicores: 500,
+            memory_mib: 1024,
+            storage_gi: 20,
+            server_count: 1,
+        };
+        let check = |cpu, mem, disk, runs| match check_limits_against(
+            &limits, &usage, cpu, mem, disk, 1, runs,
+        ) {
+            Ok(()) => String::new(),
+            Err(e) => e.to_string(),
+        };
+        assert_eq!(check(1500, 3072, 30, true), "");
+        assert_eq!(check(4000, 6144, 30, false), "");
+        assert!(check(4000, 1, 1, true).contains("needs 4 cores, 1.5 of 2 are free"));
+        assert!(check(1, 6144, 1, true).contains("needs 6 GiB, 3 of 4 GiB are free"));
+        assert!(check(1, 1, 31, false).contains("needs 31 GiB, 30 of 50 GiB are free"));
+    }
+
+    #[test]
+    fn only_real_limits_count() {
+        assert!(!QuotaLimits::default().is_limited());
+        let mut limits = QuotaLimits {
+            storage_gi: Some(50),
+            ..QuotaLimits::default()
+        };
+        assert!(limits.is_limited());
+        limits.quota_disabled = true;
+        assert!(!limits.is_limited());
+    }
 }

@@ -8,7 +8,7 @@
     type ClusterNode as KronosClusterNode,
     type ClusterResourceSummary
   } from '@aelytud/kronos-ui';
-  import { refreshNodes, syncServerAlerts } from '$lib/state/session.svelte.js';
+  import { isAdmin, refreshNodes, syncServerAlerts } from '$lib/state/session.svelte.js';
   import { api } from '$lib/api/client.js';
   import {
     bytesOf,
@@ -185,9 +185,11 @@
     const slots = up.every((n) => n.podsAllocatable)
       ? up.reduce((count, n) => count + (n.podsAllocatable ?? 0), 0)
       : 0;
+    const figures = [resource('cpu', 'CPU', coresOf), resource('mem', 'Memory', bytesOf)];
+    // Others only get their own servers, so the pods they see are not all there are.
+    if (!isAdmin()) return figures;
     return [
-      resource('cpu', 'CPU', coresOf),
-      resource('mem', 'Memory', bytesOf),
+      ...figures,
       {
         label: 'Pods',
         total: slots,
@@ -241,7 +243,7 @@
           totalText: bytesOf(m.total),
           pct: m.pct
         },
-        pods: { used: n.workloads ? podCount : null, total: n.podsAllocatable ?? null },
+        pods: isAdmin() ? { used: n.workloads ? podCount : null, total: n.podsAllocatable ?? null } : undefined,
         workloadsCount: { running: ns.running, total: ns.total },
         uptime: n.readySince ? since(n.readySince) : undefined,
         warnings: flags(n),
@@ -249,7 +251,7 @@
         roomRows: [
           { label: 'CPU', reserved: coresOf(c.reserved), free: coresOf(c.free), used: c.used != null ? coresOf(c.used) : undefined },
           { label: 'Memory', reserved: bytesOf(m.reserved), free: bytesOf(m.free), used: m.used != null ? bytesOf(m.used) : undefined },
-          ...(n.podsAllocatable
+          ...(isAdmin() && n.podsAllocatable
             ? [{ label: 'Pods', reserved: String(podCount), free: String(Math.max(0, n.podsAllocatable - podCount)) }]
             : [])
         ],
@@ -280,7 +282,7 @@
             resourcesText: `${formatCores(s.resourceLimits.cpuLimit)} · ${formatMemory(s.resourceLimits.memoryLimit)}`
           }))
         ],
-        primaryEmptyText: 'No Halcyon servers are placed or running on this node.',
+        primaryEmptyText: isAdmin() ? 'No Halcyon servers are placed or running on this node.' : 'None of your servers is on this node.',
         otherWorkloads: bigOther.map((p) => ({
           id: p.namespace + '/' + p.name,
           name: p.name,
@@ -291,7 +293,7 @@
           other.length > bigOther.length
             ? `${other.length - bigOther.length} more, smaller or without reservations.`
             : undefined,
-        system: [
+        system: !isAdmin() ? [] : [
           { label: 'Capacity', value: `${formatCores(n.cpuCapacity)} · ${formatMemory(n.memoryCapacity)}` },
           ...(n.ephemeralStorageCapacityBytes
             ? [{ label: 'Local disk', value: `${bytesOf(n.ephemeralStorageAllocatableBytes ?? n.ephemeralStorageCapacityBytes)} usable of ${bytesOf(n.ephemeralStorageCapacityBytes)}` }]
@@ -319,11 +321,11 @@
   breadcrumbs={[{ label: 'Infrastructure' }]}
   meta={connected || !loaded || failed ? [] : [{ value: 'Cluster not reachable', tone: 'warning' }]}
   loading={!loaded}
-  primaryLabel={hasBreakdown ? 'Game servers' : undefined}
+  primaryLabel={hasBreakdown ? (isAdmin() ? 'Game servers' : 'Your servers') : undefined}
   otherLabel={hasBreakdown ? 'Everything else' : undefined}
   liveLabel={hasBreakdown ? 'In use now' : undefined}
-  workloadsColumnLabel="Servers"
-  primaryWorkloadsTitle="Game servers here"
+  workloadsColumnLabel={isAdmin() ? 'Servers' : 'Your servers'}
+  primaryWorkloadsTitle={isAdmin() ? 'Game servers here' : 'Your servers here'}
   emptyTitle={failed ? 'The nodes could not be loaded' : connected ? 'No nodes to see' : 'The cluster does not answer'}
   emptyDescription={failed ?? (connected ? 'Halcyon needs permission to list nodes.' : 'Run Halcyon inside the cluster, or give it a kubeconfig. It keeps trying.')}
 >
@@ -340,7 +342,7 @@
   {/snippet}
 
   {#snippet after()}
-    {#if !hasBreakdown && connected}
+    {#if isAdmin() && !hasBreakdown && connected}
       <p class="u-muted u-type-small">
         Which server reserves what needs permission to list pods. Update the Halcyon Helm chart to get it.
       </p>

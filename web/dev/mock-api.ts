@@ -359,7 +359,8 @@ r.delete('/api/v1/rbac/groups/:name', ({ params }) => {
 });
 authRoutes(r);
 
-r.get('/api/v1/access', ({ modes }) => modes.has('nobody') ? { userId: 'u9', groupIds: [], groupNames: [], roleNames: [], permissions: [], isAdmin: false } : modes.has('member') ? { userId: 'u2', groupIds: ['g1'], groupNames: ['friends'], roleNames: [], permissions: ['server.view'], isAdmin: false, hasServerGrants: true } : ({ userId: 'dev-alex', groupIds: [], groupNames: ['halcyon-admins'], roleNames: ['admin'], permissions: ['*'], isAdmin: true }));
+const CREATOR = { userId: 'u2', groupIds: ['g1', 'g2'], groupNames: ['friends', 'family'], roleNames: [], permissions: ['server.view', 'server.create', 'server.power', 'server.config.edit', 'server.console.read'], isAdmin: false };
+r.get('/api/v1/access', ({ modes }) => modes.has('limited') ? CREATOR : modes.has('nobody') ? { userId: 'u9', groupIds: [], groupNames: [], roleNames: [], permissions: [], isAdmin: false } : modes.has('member') ? { userId: 'u2', groupIds: ['g1'], groupNames: ['friends'], roleNames: [], permissions: ['server.view'], isAdmin: false, hasServerGrants: true } : ({ userId: 'dev-alex', groupIds: [], groupNames: ['halcyon-admins'], roleNames: ['admin'], permissions: ['*'], isAdmin: true }));
 // Domains, load balancers and contingents.
 const users = [
   { id: 'dev-alex', username: 'alex', displayName: 'Alex', email: 'alex@example.test', access: true },
@@ -392,7 +393,9 @@ r.get('/api/v1/dns/check', ({ query }) => query.get('subdomain') === 'taken' ? {
 r.get('/api/v1/rbac/synced-groups', () => peopleGroups);
 r.get('/api/v1/rbac/users', () => users);
 r.get('/api/v1/load-balancers', () => balancers.filter((b) => b.enabled));
-r.get('/api/v1/quotas/me', ({ modes }) => ({ isAdmin: !modes.has('member'), user: quotas.find((q) => q.principalId === (modes.has('member') ? 'u2' : 'dev-alex')), groups: [quotas[0]] }));
+/** A person with little room: nothing used, all CPU used (busy) or no disk left (full). */
+const small = (modes: Set<string>) => ({ id: null, principalType: 'user', principalId: 'u2', principalName: 'sam', cpuMillicores: 2000, memoryMib: 4096, storageGi: 50, maxServers: null, quotaDisabled: false, usage: modes.has('full') ? usage(0, 0, 50, 2) : modes.has('busy') ? usage(2000, 4096, 20, 1) : usage(0, 0, 0, 0) });
+r.get('/api/v1/quotas/me', ({ modes }) => modes.has('limited') ? { isAdmin: false, user: small(modes), groups: [quotas[0], quotas[1]] } : ({ isAdmin: !modes.has('member'), user: quotas.find((q) => q.principalId === (modes.has('member') ? 'u2' : 'dev-alex')), groups: [quotas[0]] }));
 r.get('/api/v1/admin/quotas', ({ modes }) => (modes.has('empty') ? quotas.map((q) => ({ ...q, id: null })) : quotas));
 r.put('/api/v1/admin/quotas', ({ body }) => Object.assign(quotas.find((q) => q.principalId === body.principalId) ?? {}, body, { id: `q-${body.principalId}`, updatedAt: iso() }));
 r.delete('/api/v1/admin/quotas/:id', ({ params }) => { const q = quotas.find((x) => x.id === params.id); if (q) q.id = null; });

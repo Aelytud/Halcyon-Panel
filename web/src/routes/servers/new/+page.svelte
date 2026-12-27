@@ -29,9 +29,11 @@
     PageGround, Reveal, Swap
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
+  import Contingent from '$lib/components/Contingent.svelte';
   import DnsNameField from '$lib/components/DnsNameField.svelte';
   import GameArt from '$lib/components/GameArt.svelte';
   import { gameOf } from '$lib/games.js';
+  import { canRunNow, fit, isLimited, quotaOf, roomOf, tooBig, type Size } from '$lib/quota.js';
   import { BLOCKER_TEXT, parseScheduling } from '$lib/scheduling.js';
   import { getAccess, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
   import {
@@ -194,7 +196,9 @@
   let ownerUserId = $state('');
   let ownerGroupId = $state('');
   let ownerTouched = $state(false);
-  let size = $state<'small' | 'recommended' | 'large' | 'custom'>('recommended');
+  let size = $state<'small' | 'recommended' | 'large' | 'fit' | 'custom'>('recommended');
+  /** Chosen by hand: the size then stays, whatever the contingent says. */
+  let sizeTouched = $state(false);
   /** Shown in plain units (cores, GiB); turned into Kubernetes quantities on submit. */
   let cpu = $state('2');
   let memory = $state('4');
@@ -248,6 +252,10 @@
         }
       : { cpu: 2000, mem: 4, disk: 20 }
   );
+  const fitted = $derived.by(() => {
+    const got = fit({ cpu: base.cpu, mem: base.mem * 1024, disk: base.disk }, room);
+    return { cpu: got.cpu, mem: Math.round((got.mem / 1024) * 100) / 100, disk: got.disk };
+  });
   const presets = $derived({
     small: {
       cpu: Math.max(500, Math.round(base.cpu / 2)),
@@ -255,8 +263,16 @@
       disk: Math.max(5, Math.round(base.disk / 2))
     },
     recommended: base,
-    large: { cpu: base.cpu * 2, mem: base.mem * 2, disk: base.disk * 2 }
+    large: { cpu: base.cpu * 2, mem: base.mem * 2, disk: base.disk * 2 },
+    fit: fitted
   });
+
+  const sizeIn = (p: { cpu: number; mem: number; disk: number }): Size => ({ cpu: p.cpu, mem: p.mem * 1024, disk: p.disk });
+  const fits = (p: { cpu: number; mem: number; disk: number }): boolean => {
+    const wanted = sizeIn(p);
+    const got = fit(wanted, room);
+    return got.cpu === wanted.cpu && got.mem === wanted.mem && got.disk === wanted.disk;
+  };
 
   function applySize(next: typeof size): void {
     size = next;
@@ -297,7 +313,7 @@
       value: /PASS|TOKEN|SECRET/.test(v.key) ? '••••' : v.default,
       mono: true
     }));
-    applySize('recommended');
+    sizeTouched = false;
   });
 
   $effect(() => {
@@ -319,24 +335,26 @@
     }
   });
 
-  const activeQuota = $derived.by(() => {
-    if (!myQuotas || isAdmin() || quotaExempt) return null;
-    if (ownerType === 'group') {
-      return myQuotas.groups.find((g) => g.principalId === ownerGroupId) ?? null;
-    }
-    return myQuotas.user;
-  });
+  /** Others create for themselves or their groups; with limits only for groups that have some too. */
+  const ownerGroups = $derived(
+    isAdmin() ? groups : groups.filter((g) => myQuotas?.groups.some((q) => q.principalId === g.id && (q.id || !isLimited(myQuotas?.user))))
+  );
+  const contingent = $derived(quotaExempt ? null : quotaOf(myQuotas, ownerType, ownerType === 'group' ? ownerGroupId : ownerUserId));
+  const room = $derived(contingent ? roomOf(contingent) : null);
+  /** The contingent takes no further server at all. */
+  const full = $derived(room ? (room.servers < 1 ? 'You already have as many servers as your contingent allows.' : room.free.disk < 1 ? 'The disk space of your contingent is used up. Delete a server to make room.' : null) : null);
+  const mustWait = $derived(room !== null && !full && !canRunNow(room));
 
-  /** What is left of the contingent, naming only what is limited. */
-  const quotaText = $derived.by(() => {
-    const q = activeQuota;
-    if (!q) return '';
-    const left = [
-      q.cpuMillicores != null ? cores(Math.max(0, q.cpuMillicores - q.usage.cpuMillicores)) : null,
-      q.memoryMib != null ? `${Math.round((Math.max(0, q.memoryMib - q.usage.memoryMib) / 1024) * 10) / 10} GiB memory` : null,
-      q.storageGi != null ? `${Math.max(0, q.storageGi - q.usage.storageGi)} GiB disk` : null
-    ].filter((x): x is string => x !== null);
-    return left.length ? `Left in the contingent: ${left.join(', ')}. CPU and memory count only while a server runs.` : '';
+  // The size starts with what the game wants, or with as much of it as there is room for.
+  $effect(() => {
+    if (!tpl || sizeTouched) return;
+    void base;
+    void room;
+    const wait = mustWait;
+    untrack(() => {
+      applySize(fits(presets.recommended) ? 'recommended' : 'fit');
+      if (room) startNow = !wait;
+    });
   });
 
   // The address follows the server name until you type your own.
@@ -349,18 +367,31 @@
   const nameProblem = $derived(!name.trim() ? 'Give the server a name.' : name.trim().length > 60 ? 'At most 60 characters.' : null);
   const port = $derived(tpl?.spec.spec.ports[0]);
   const cores = (m: number) => `${cpuText(m)} ${cpuText(m) === '1' ? 'core' : 'cores'}`;
+  const sizeOption = (value: 'small' | 'recommended' | 'large', name: string) => {
+    const p = presets[value];
+    const ok = fits(p);
+    return { value: value as string, label: `${name}: ${cores(p.cpu)}, ${p.mem} GiB${ok ? '' : ', more than you have'}`, disabled: !ok };
+  };
   const sizeOptions = $derived([
-    { value: 'small', label: `Small: ${cores(presets.small.cpu)}, ${presets.small.mem} GiB` },
-    { value: 'recommended', label: `Recommended: ${cores(base.cpu)}, ${base.mem} GiB` },
-    { value: 'large', label: `Large: ${cores(presets.large.cpu)}, ${presets.large.mem} GiB` },
+    ...(fits(base) ? [] : [{ value: 'fit', label: `${mustWait ? 'Your whole contingent' : 'All that is left'}: ${cores(fitted.cpu)}, ${fitted.mem} GiB` }]),
+    sizeOption('small', 'Small'),
+    sizeOption('recommended', 'Recommended'),
+    sizeOption('large', 'Large'),
     { value: 'custom', label: 'Custom' }
   ]);
 
   const num = (text: unknown): number => Number(String(text ?? '').trim().replace(',', '.'));
-  const cpuProblem = $derived(num(cpu) >= 0.1 ? undefined : 'At least 0.1 cores.');
-  const memoryProblem = $derived(num(memory) >= 0.25 ? undefined : 'At least 0.25 GiB.');
-  const diskProblem = $derived(num(disk) >= 1 ? undefined : 'At least 1 GiB.');
-  const sizeProblem = $derived(cpuProblem || memoryProblem || diskProblem ? 'Check the size: CPU, memory and disk need a number.' : null);
+  const entered = $derived<Size>({ cpu: Math.round(num(cpu) * 1000), mem: Math.round(num(memory) * 1024), disk: Math.round(num(disk)) });
+  const over = $derived(tooBig(entered, room, startNow));
+  const cpuProblem = $derived(num(cpu) >= 0.1 ? over.cpu : 'At least 0.1 cores.');
+  const memoryProblem = $derived(num(memory) >= 0.25 ? over.mem : 'At least 0.25 GiB.');
+  const diskProblem = $derived(num(disk) >= 1 ? over.disk : 'At least 1 GiB.');
+  const sizeProblem = $derived(
+    full ?? (Object.keys(over).length ? 'The size does not fit into your contingent.' : cpuProblem || memoryProblem || diskProblem ? 'Check the size: CPU, memory and disk need a number.' : null)
+  );
+  const adds = $derived({ ...entered, cpu: startNow ? entered.cpu : 0, mem: startNow ? entered.mem : 0, servers: 1 });
+  /** The game was made for more than it gets here. */
+  const tight = $derived(num(memory) < base.mem ? `${tpl?.name ?? 'This game'} recommends ${base.mem} GiB of memory. With less it can be slow or stop with many players or mods.` : '');
   /** Only a server behind the load balancer gets a name. */
   const takesName = $derived(Boolean(dnsInfo && exposure === 'loadbalancer' && port));
   const useDns = $derived(Boolean(takesName && dnsInfo?.enabled));
@@ -645,17 +676,23 @@
                 }))}
               />
             </Reveal>
-            <div class="nw-2">
-              <Select value={ownerType} label="Owner" options={[{ value: 'user', label: 'A person' }, { value: 'group', label: 'A group' }]} onchange={(v) => { ownerTouched = true; ownerType = v === 'group' ? 'group' : 'user'; }} />
-              {#if ownerType === 'user'}
-                <Select bind:value={ownerUserId} label="Person" onchange={() => (ownerTouched = true)} options={users.map((u) => ({ value: u.id, label: u.displayName ?? u.username }))} />
-              {:else}
-                <Select bind:value={ownerGroupId} label="Group" onchange={() => (ownerTouched = true)} options={groups.map((g) => ({ value: g.id, label: g.displayName }))} />
-              {/if}
-            </div>
-            <Reveal when={activeQuota && !activeQuota.quotaDisabled && quotaText}>
-              <p class="nw-help">{quotaText}</p>
-            </Reveal>
+            {#if isAdmin()}
+              <div class="nw-2">
+                <Select value={ownerType} label="Owner" options={[{ value: 'user', label: 'A person' }, { value: 'group', label: 'A group' }]} onchange={(v) => { ownerTouched = true; ownerType = v === 'group' ? 'group' : 'user'; }} />
+                {#if ownerType === 'user'}
+                  <Select bind:value={ownerUserId} label="Person" onchange={() => (ownerTouched = true)} options={users.map((u) => ({ value: u.id, label: u.displayName ?? u.username }))} />
+                {:else}
+                  <Select bind:value={ownerGroupId} label="Group" onchange={() => (ownerTouched = true)} options={groups.map((g) => ({ value: g.id, label: g.displayName }))} />
+                {/if}
+              </div>
+            {:else if ownerGroups.length}
+              <Select
+                value={ownerType === 'group' ? ownerGroupId : 'me'}
+                label="Belongs to"
+                options={[{ value: 'me', label: 'You' }, ...ownerGroups.map((g) => ({ value: g.id, label: `Everyone in ${g.displayName}` }))]}
+                onchange={(v) => { ownerTouched = true; sizeTouched = false; ownerType = v === 'me' ? 'user' : 'group'; if (v !== 'me') ownerGroupId = v; }}
+              />
+            {/if}
             {#if isAdmin()}
               <Switch
                 label="Event server"
@@ -668,12 +705,18 @@
 
           <section class="nw-sec">
             <h2>Size</h2>
-            <Select value={size} label="Preset" options={sizeOptions} onchange={(v) => applySize(v as typeof size)} />
+            {#if contingent}
+              <Contingent quota={contingent} {adds} title={ownerType === 'group' ? 'Contingent of the group' : 'Your contingent'} note="With this server" />
+            {/if}
+            <Reveal when={full}><Callout tone="warning" word="Full">{full}</Callout></Reveal>
+            <Reveal when={mustWait}><Callout tone="info" word="Later">Your running servers use all CPU or memory. You can create this one now and start it once another is stopped.</Callout></Reveal>
+            <Select value={size} label="Preset" options={sizeOptions} onchange={(v) => { sizeTouched = true; applySize(v as typeof size); }} />
             <div class="nw-3">
-              <Input bind:value={cpu} label="CPU (cores)" hint="0.5 is half a core" mono inputmode="decimal" error={fieldErrors.cpu || cpuProblem} oninput={() => (size = 'custom')} />
-              <Input bind:value={memory} label="Memory (GiB)" mono inputmode="decimal" error={fieldErrors.memory || memoryProblem} oninput={() => (size = 'custom')} />
-              <Input bind:value={disk} label="Disk (GiB)" inputmode="numeric" mono error={fieldErrors.storageSizeGi || diskProblem} oninput={() => (size = 'custom')} />
+              <Input bind:value={cpu} label="CPU (cores)" hint="0.5 is half a core" mono inputmode="decimal" error={fieldErrors.cpu || cpuProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
+              <Input bind:value={memory} label="Memory (GiB)" mono inputmode="decimal" error={fieldErrors.memory || memoryProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
+              <Input bind:value={disk} label="Disk (GiB)" inputmode="numeric" mono error={fieldErrors.storageSizeGi || diskProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
             </div>
+            <Reveal when={contingent && tight}><p class="nw-help">{tight}</p></Reveal>
           </section>
 
           {#if variables.length || lockedVariables.length}
@@ -714,8 +757,8 @@
           <footer class="u-flow-foot">
             <Button variant="ghost" icon="chevron-left" href="/servers/new">Back</Button>
             <span class="u-flow-foot-spacer"></span>
-            <Checkbox bind:checked={startNow} label="Start it right away" />
-            <Button type="submit" variant="primary" loading={submitting}>{startNow ? 'Create and start' : 'Create'}</Button>
+            <Checkbox bind:checked={startNow} disabled={mustWait} label="Start it right away" />
+            <Button type="submit" variant="primary" loading={submitting} disabled={Boolean(full)}>{startNow ? 'Create and start' : 'Create'}</Button>
           </footer>
         </form>
       {/if}

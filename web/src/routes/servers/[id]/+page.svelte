@@ -61,6 +61,7 @@
   import { getNodes, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
   import ServerBanner from '$lib/components/ServerBanner.svelte';
   import ServerAddress from '$lib/components/ServerAddress.svelte';
+  import { quotaOf, roomOf, tooBig } from '$lib/quota.js';
   import { BLOCKER_TEXT, parseScheduling, schedulingShort } from '$lib/scheduling.js';
   import { principalOptions } from '$lib/principals.js';
   import { STATUS_WORD, type DnsInfo } from '$lib/types/halcyon.js';
@@ -86,6 +87,7 @@
     type LoadBalancer,
     type Server,
     type ServerPort,
+    type MyQuotasResponse,
     type ServerRole,
     type ServerStats,
     type TemplateRecord,
@@ -1364,6 +1366,19 @@
   const resChanged = $derived(
     Boolean(server && (String(resCpu ?? '') !== serverCpuText(server) || String(resMem ?? '') !== serverMemText(server)))
   );
+  // What the owner's contingent leaves for this server.
+  let mine = $state<MyQuotasResponse | null>(null);
+  $effect(() => {
+    if (tab !== 'settings' || !server) return;
+    void server.status;
+    void server.resourceLimits;
+    void api.get<MyQuotasResponse>('/quotas/me').then((q) => (mine = q)).catch(() => {});
+  });
+  const contingent = $derived(server && !server.quotaExempt ? quotaOf(mine, server.ownerType, server.ownerUserId ?? server.ownerGroupId) : null);
+  const room = $derived(contingent && server ? roomOf(contingent, server) : null);
+  const resProblem = $derived(
+    server && resChanged ? tooBig({ cpu: Math.round(Number(resCpu) * 1000), mem: Math.round(Number(resMem) * 1024), disk: 0 }, room, server.status !== 'stopped') : {}
+  );
   const settingsDirty = $derived(nameChanged || resChanged);
 
   function discardServerSettings(): void {
@@ -1395,6 +1410,10 @@
       const memMi = Math.round(Number(resMem) * 1024);
       if (!(cpuM >= 100) || !(memMi >= 256)) {
         pushToast({ title: 'A server needs at least 0.1 cores and 0.25 GiB', tone: 'warning' });
+        return;
+      }
+      if (resProblem.cpu || resProblem.mem) {
+        pushToast({ title: 'That is more than your contingent has left', tone: 'warning' });
         return;
       }
       const rl = server.resourceLimits;
@@ -1893,8 +1912,8 @@
             <Callout tone="info" word="Fixed size">This is an event server. An administrator sets its size.</Callout>
           </Reveal>
           <div class="sd-grid-2">
-            <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
-            <Input bind:value={resMem} label="Memory (GiB)" type="number" step="0.5" min="0.25" mono disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
+            <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono error={resProblem.cpu} hint={room && Number.isFinite(room.total.cpu) ? `Your contingent has ${coresOf(room.total.cpu)}` : undefined} disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
+            <Input bind:value={resMem} label="Memory (GiB)" type="number" step="0.5" min="0.25" mono error={resProblem.mem} hint={room && Number.isFinite(room.total.mem) ? `Your contingent has ${bytesOf(room.total.mem * 1024 ** 2)}` : undefined} disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
           </div>
           <p class="sd-res-note">
             Reserves {coresOf(need.cpu)} and {bytesOf(need.mem)} on its node{#if roomiest}; the roomiest node has {coresOf(roomiest.cpu)} and {bytesOf(roomiest.mem)} free{/if}.

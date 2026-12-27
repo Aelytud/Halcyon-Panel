@@ -27,7 +27,9 @@
     Segmented,
     Skeleton, Reveal
   } from '@aelytud/kronos-ui';
+  import Contingent from '$lib/components/Contingent.svelte';
   import GameArt from '$lib/components/GameArt.svelte';
+  import { quotaOf } from '$lib/quota.js';
   import { BLOCKER_TEXT, parseScheduling } from '$lib/scheduling.js';
   import { gameOf } from '$lib/games.js';
   import { api } from '$lib/api/client.js';
@@ -45,6 +47,7 @@
     parseCpuMillicores,
     parseMemoryBytes,
     type ClusterNode,
+    type MyQuotasResponse,
     type Server,
     type ServerStats
   } from '$lib/types/halcyon.js';
@@ -111,6 +114,17 @@
       await loadServers();
       if (!error) await loadStats();
     }, 5000);
+  });
+
+  // --- What the person may still use ---------------------------------------------------------
+  let mine = $state<MyQuotasResponse | null>(null);
+  const contingent = $derived(quotaOf(mine, 'user', mine?.user.principalId));
+  /** Changes with every start, stop, new and deleted server, so the figures follow at once. */
+  const used = $derived(servers.map((s) => `${s.id}${s.status}`).join());
+  $effect(() => {
+    if (!arrived) return;
+    void used;
+    void api.get<MyQuotasResponse>('/quotas/me').then((q) => (mine = q)).catch(() => {});
   });
 
   const nodes = $derived([...new Set(servers.map((s) => s.activeNode || s.preferredNode).filter((n): n is string => Boolean(n)))]);
@@ -451,6 +465,7 @@
   {/if}
 
   <div class="sv-body">
+    {#if contingent}<Contingent quota={contingent} />{/if}
     {#if showFilters && arrived}
       <FilterBar {fields} bind:filters bind:search searchPlaceholder="Search name, template or owner" summary={`${filtered.length} of ${servers.length}`} />
     {/if}
