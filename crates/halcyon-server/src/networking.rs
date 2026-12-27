@@ -491,6 +491,76 @@ pub async fn allocate_port_in_tx(
     )))
 }
 
+/// Ports closer than this belong together: many games find their second port by counting on from
+/// the first, and expect TCP and UDP under one number.
+const PORT_GAP: i32 = 10;
+
+/// External ports for all ports of a server. Ports that belong together keep their distance; they
+/// keep their numbers when those are free and in the range.
+pub async fn allocate_ports_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    lb_id: Option<Uuid>,
+    ports: &[(PortProtocol, i32)],
+    range_start: i32,
+    range_end: i32,
+) -> Result<Vec<i32>, AppError> {
+    validate_range(range_start, range_end)?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(PORT_ALLOC_LOCK_KEY)
+        .execute(&mut **tx)
+        .await?;
+    let used: HashSet<(String, i32)> = sqlx::query_as::<_, (String, i32)>(
+        r"
+        SELECT protocol, allocated_port
+        FROM server_ports
+        WHERE allocated_port IS NOT NULL
+          AND (($1::uuid IS NULL AND load_balancer_id IS NULL) OR load_balancer_id = $1)
+        ",
+    )
+    .bind(lb_id)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .collect();
+    let wanted: Vec<(&str, i32)> = ports.iter().map(|(p, n)| (p.as_k8s_str(), *n)).collect();
+    place_ports(&wanted, used, range_start, range_end).ok_or_else(|| {
+        AppError::Conflict(format!(
+            "not enough free ports remain in range {range_start}–{range_end}"
+        ))
+    })
+}
+
+fn place_ports(
+    wanted: &[(&str, i32)],
+    mut used: HashSet<(String, i32)>,
+    range_start: i32,
+    range_end: i32,
+) -> Option<Vec<i32>> {
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by_key(|i| wanted[*i].1);
+    let mut placed = vec![0; wanted.len()];
+    for group in order.chunk_by(|a, b| wanted[*b].1 - wanted[*a].1 < PORT_GAP) {
+        let first = wanted[group[0]].1;
+        let last = wanted[group[group.len() - 1]].1;
+        let start = std::iter::once(first)
+            .chain(range_start..=range_end)
+            .find(|start| {
+                *start >= range_start
+                    && start + (last - first) <= range_end
+                    && group.iter().all(|i| {
+                        let (protocol, port) = wanted[*i];
+                        !used.contains(&(protocol.to_string(), start + port - first))
+                    })
+            })?;
+        for i in group {
+            let (protocol, port) = wanted[*i];
+            placed[*i] = start + port - first;
+            used.insert((protocol.to_string(), placed[*i]));
+        }
+    }
+    Some(placed)
+}
+
 pub async fn list_load_balancers(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
@@ -789,4 +859,36 @@ pub async fn admin_update_networking(
     .execute(&state.db)
     .await?;
     Ok(Json(load_networking_settings(&state.db, &state).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ports_that_belong_together_stay_together() {
+        let taken = |list: &[(&str, i32)]| -> HashSet<(String, i32)> {
+            list.iter().map(|(p, n)| ((*p).to_string(), *n)).collect()
+        };
+        let place = |wanted: &[(&str, i32)], used: &[(&str, i32)]| {
+            place_ports(wanted, taken(used), 25500, 25999)
+        };
+        // Free and in the range: as the game likes it.
+        assert_eq!(place(&[("TCP", 25565)], &[]), Some(vec![25565]));
+        assert_eq!(
+            place(&[("TCP", 25565)], &[("TCP", 25565)]),
+            Some(vec![25500])
+        );
+        // Valheim asks on the port after the first one.
+        let valheim = [("UDP", 2456), ("UDP", 2457)];
+        assert_eq!(place(&valheim, &[("UDP", 25501)]), Some(vec![25502, 25503]));
+        // Satisfactory: TCP and UDP under one number, the other port anywhere.
+        let satisfactory = [("TCP", 7777), ("UDP", 7777), ("TCP", 8888)];
+        assert_eq!(
+            place(&satisfactory, &[("UDP", 25500)]),
+            Some(vec![25501, 25501, 25500])
+        );
+        let full = place_ports(&valheim, taken(&[("UDP", 25501)]), 25500, 25502);
+        assert_eq!(full, None);
+    }
 }

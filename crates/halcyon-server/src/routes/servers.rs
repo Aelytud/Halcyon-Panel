@@ -23,7 +23,7 @@ use crate::audit::record_audit;
 use crate::domains::{DnsDomain, allowed_domains_for_actor, resolve_dns_selection};
 use crate::error::AppError;
 use crate::networking::{
-    allocate_port_in_tx, load_networking_settings, resolve_load_balancer_choice,
+    allocate_ports_in_tx, load_networking_settings, resolve_load_balancer_choice,
 };
 use crate::quotas::{check_create_quota, check_resize_quota, check_start_quota};
 use crate::state::AppState;
@@ -1295,29 +1295,36 @@ pub async fn create_server(
     let server_id: Uuid = row.get("id");
     let lb_id = chosen_lb.as_ref().map(|lb| lb.id);
 
-    for port in &tpl.spec.ports {
-        let exposure = if port.exposure == PortExposure::Internal {
-            PortExposure::Internal
-        } else {
-            req.port_exposure
-                .filter(|e| principal.is_admin() || *e == PortExposure::LoadBalancer)
-                .unwrap_or(port.exposure)
-        };
+    let exposures: Vec<PortExposure> = tpl
+        .spec
+        .ports
+        .iter()
+        .map(|port| {
+            if port.exposure == PortExposure::Internal {
+                PortExposure::Internal
+            } else {
+                req.port_exposure
+                    .filter(|e| principal.is_admin() || *e == PortExposure::LoadBalancer)
+                    .unwrap_or(port.exposure)
+            }
+        })
+        .collect();
+    let open: Vec<_> = tpl
+        .spec
+        .ports
+        .iter()
+        .zip(&exposures)
+        .filter(|(_, exposure)| **exposure != PortExposure::Internal)
+        .map(|(port, _)| (port.protocol, port.port))
+        .collect();
+    let mut allocated = allocate_ports_in_tx(&mut tx, lb_id, &open, range_start, range_end)
+        .await?
+        .into_iter();
+    for (port, exposure) in tpl.spec.ports.iter().zip(exposures) {
         let allocated_port = if exposure == PortExposure::Internal {
             None
         } else {
-            Some(
-                allocate_port_in_tx(
-                    &mut tx,
-                    lb_id,
-                    port.protocol,
-                    port.port,
-                    range_start,
-                    range_end,
-                    None,
-                )
-                .await?,
-            )
+            allocated.next()
         };
         sqlx::query(
             r"
@@ -1596,21 +1603,24 @@ pub async fn update_server(
         .or(existing.load_balancer_id);
 
     if let Some(ref lb) = next_lb {
-        for sp in &existing.ports {
-            if sp.exposure == PortExposure::Internal {
-                continue;
-            }
-            let preferred = sp.effective_external_port();
-            let allocated = allocate_port_in_tx(
-                &mut tx,
-                Some(lb.id),
-                sp.protocol,
-                preferred,
-                lb.port_range_start,
-                lb.port_range_end,
-                None,
-            )
-            .await?;
+        let open: Vec<_> = existing
+            .ports
+            .iter()
+            .filter(|sp| sp.exposure != PortExposure::Internal)
+            .collect();
+        let wanted: Vec<_> = open
+            .iter()
+            .map(|sp| (sp.protocol, sp.effective_external_port()))
+            .collect();
+        let placed = allocate_ports_in_tx(
+            &mut tx,
+            Some(lb.id),
+            &wanted,
+            lb.port_range_start,
+            lb.port_range_end,
+        )
+        .await?;
+        for (sp, allocated) in open.into_iter().zip(placed) {
             sqlx::query(
                 "UPDATE server_ports SET load_balancer_id = $2, allocated_port = $3, external_port = $3 WHERE id = $1",
             )
