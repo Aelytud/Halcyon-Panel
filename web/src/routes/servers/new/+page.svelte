@@ -38,6 +38,7 @@
   import { getAccess, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
   import {
     formatMi,
+    isSecretKey,
     parseCpuMillicores,
     parseMemoryBytes,
     primaryAddress,
@@ -305,12 +306,12 @@
       key: v.key,
       value: v.default,
       fixedKey: true,
-      secret: /PASS|TOKEN|SECRET/.test(v.key),
+      secret: isSecretKey(v.key),
       description: `${v.label}. ${v.description}`
     }));
     lockedVariables = lockedVars.map((v) => ({
       label: v.key,
-      value: /PASS|TOKEN|SECRET/.test(v.key) ? '••••' : v.default,
+      value: isSecretKey(v.key) ? '••••' : v.default,
       mono: true
     }));
     sizeTouched = false;

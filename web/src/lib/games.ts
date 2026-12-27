@@ -44,7 +44,9 @@ const GAMES: Record<string, Game> = {
   ark: { name: 'ARK: Survival Evolved', scene: 'fjord', steam: 346110, icon: 'ark' },
   conanexiles: { name: 'Conan Exiles', scene: 'desert', steam: 440900, icon: 'conanexiles' },
   dontstarve: { name: "Don't Starve Together", scene: 'night', steam: 322330, icon: 'dontstarve' },
-  soulmask: { name: 'Soulmask', scene: 'fjord', steam: 2646460, icon: 'soulmask' }
+  soulmask: { name: 'Soulmask', scene: 'fjord', steam: 2646460, icon: 'soulmask' },
+  beammp: { name: 'BeamNG.drive', scene: 'desert', steam: 284160, icon: 'beamng' },
+  beamng: { name: 'BeamNG.drive', scene: 'desert', steam: 284160, icon: 'beamng' }
 };
 
 export function gameOf(templateSlug: string): Game {

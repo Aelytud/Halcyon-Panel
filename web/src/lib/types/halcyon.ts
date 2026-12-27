@@ -524,10 +524,15 @@ export function parseMemoryBytes(qty: string): number {
   return n * (mult[m[2]!] ?? 1);
 }
 
+/** Variables whose value stays hidden until somebody asks to see it. */
+export function isSecretKey(key: string): boolean {
+  return /PASS|TOKEN|SECRET|KEY/.test(key);
+}
+
 export function templateColor(slugOrCategory: string): SemanticColor {
   const s = slugOrCategory.toLowerCase();
   if (s.includes("minecraft") || s.includes("paper") || s.includes("fabric") || s.includes("forge")) return "emerald";
-  if (s.includes("satisfactory") || s.includes("factorio")) return "orange";
+  if (s.includes("satisfactory") || s.includes("factorio") || s.includes("beam")) return "orange";
   if (s.includes("7dtd") || s.includes("rust") || s.includes("ark")) return "rose";
   if (s.includes("valheim") || s.includes("terraria") || s.includes("palworld")) return "amber";
   if (s.includes("vm") || s.includes("ubuntu") || s.includes("debian") || s.includes("linux")) return "sky";

@@ -1,0 +1,133 @@
+# yaml-language-server: $schema=../../docs/game-template.schema.json
+apiVersion: halcyon.io/v1alpha1
+kind: GameTemplate
+metadata:
+  id: beammp
+  name: BeamNG.drive (BeamMP)
+  category: racing
+  source: native
+  description: Official BeamMP server for BeamNG.drive multiplayer. Needs a free key from keymaster.beammp.com. Players join in BeamMP under Direct Connect with the address and port of this server.
+spec:
+  runtime: k8s-pod
+  image:
+    default: ghcr.io/ptero-eggs/yolks:debian
+    alternatives: []
+  startup:
+    # The server ignores signals when it is the first process, so tini has to be that one.
+    command: "tini -g -- env BEAMMP_IP={{SERVER_IP}} BEAMMP_PORT={{SERVER_PORT}} ./BeamMP-Server"
+    stop:
+      method: stdin
+      command: "exit"
+      timeoutSeconds: 30
+    doneMarker: "ALL SYSTEMS STARTED SUCCESSFULLY"
+  ports:
+    - name: game-tcp
+      port: 30814
+      protocol: TCP
+      exposure: loadbalancer
+    - name: game-udp
+      port: 30814
+      protocol: UDP
+      exposure: loadbalancer
+  storage:
+    sizeGi: 10
+    mountPath: /home/container
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "2Gi"
+  scheduling:
+    defaultMode: preferred
+    nodeSelectorLabels: {}
+  variables:
+    - key: BEAMMP_AUTH_KEY
+      label: Server Key
+      description: Sign in at keymaster.beammp.com with Discord, create a key under Keys and paste it here. Keep it private and use one key per server.
+      default: ""
+      rules: "required|string|alpha_dash"
+    - key: BEAMMP_NAME
+      label: Server Name
+      description: Name of the server in BeamMP.
+      default: "Halcyon BeamMP"
+      rules: "required|string"
+    - key: BEAMMP_DESCRIPTION
+      label: Description
+      description: Short text about the server.
+      default: "A BeamMP server"
+      rules: "required|string"
+    - key: BEAMMP_MAP
+      label: Map
+      description: For example /levels/west_coast_usa/info.json or /levels/italy/info.json. For a map mod, put its zip file in Resources/Client and use the folder name from inside the zip.
+      default: "/levels/gridmap_v2/info.json"
+      rules: "required|string"
+    - key: BEAMMP_MAX_PLAYERS
+      label: Max Players
+      description: Maximum players at once.
+      default: "8"
+      rules: "required|integer|min:1"
+    - key: BEAMMP_MAX_CARS
+      label: Cars per Player
+      description: How many cars each player may have at once.
+      default: "2"
+      rules: "required|integer|min:1"
+    - key: BEAMMP_ALLOW_GUESTS
+      label: Allow Guests
+      description: Let people join without a BeamMP account (true or false).
+      default: "true"
+      rules: "required|in:true,false"
+    - key: BEAMMP_PRIVATE
+      label: Private
+      description: Keep true. With false the server is in the public list, but the list shows port 30814 and joining from there only works if the server has exactly that port.
+      default: "true"
+      rules: "required|in:true,false"
+    - key: BEAMMP_VERSION
+      label: Server Version
+      description: latest, or a version such as 3.9.3. Applies after a reinstall.
+      default: "latest"
+      rules: "required|string"
+  configFiles: []
+  install:
+    image: ghcr.io/ptero-eggs/installers:debian
+    entrypoint: bash
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+      cd /mnt/server
+      ASSET="BeamMP-Server.debian.12.x86_64"
+      VER="${BEAMMP_VERSION:-latest}"
+      if [ "${VER}" = "latest" ]; then
+        REL="latest"
+      else
+        REL="tags/v${VER#v}"
+      fi
+      if ! curl -fsSL --retry 3 -o /tmp/release.json "https://api.github.com/repos/BeamMP/BeamMP-Server/releases/${REL}"; then
+        echo "BeamMP version ${VER} was not found, or the download page did not answer."
+        exit 1
+      fi
+      TAG="$(jq -r '.tag_name' /tmp/release.json)"
+      URL="$(jq -r --arg n "${ASSET}" '.assets[] | select(.name == $n) | .browser_download_url' /tmp/release.json)"
+      SUM="$(jq -r --arg n "${ASSET}" '.assets[] | select(.name == $n) | .digest // "" | ltrimstr("sha256:")' /tmp/release.json)"
+      if [ -z "${URL}" ] || [ "${#SUM}" -ne 64 ]; then
+        echo "BeamMP ${TAG} has no download that can be checked. Choose a newer version."
+        exit 1
+      fi
+      if [ -f BeamMP-Server ] && echo "${SUM}  BeamMP-Server" | sha256sum -c --status; then
+        echo "BeamMP ${TAG} is already installed."
+      else
+        echo "Downloading BeamMP ${TAG}"
+        curl -fsSL --retry 3 -o /tmp/BeamMP-Server "${URL}"
+        if ! echo "${SUM}  /tmp/BeamMP-Server" | sha256sum -c --status; then
+          echo "The BeamMP download is damaged. Try again."
+          exit 1
+        fi
+        install -m 755 /tmp/BeamMP-Server BeamMP-Server
+        echo "BeamMP ${TAG} installed."
+      fi
+      mkdir -p Resources/Client Resources/Server
+  query:
+    protocol: none
+  mods:
+    providers: []

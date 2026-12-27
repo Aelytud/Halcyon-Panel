@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { gamePort } from '$lib/types/halcyon.js';
+  import { gamePort, isSecretKey } from '$lib/types/halcyon.js';
   import ServerIcon from '$lib/components/ServerIcon.svelte';
   import { untrack } from 'svelte';
   import { pollVisible } from '$lib/poll.js';
@@ -698,27 +698,27 @@
         key: d.key,
         value: s.envVars[d.key] ?? d.default,
         fixedKey: true,
-        secret: /PASS|TOKEN|SECRET/.test(d.key),
+        secret: isSecretKey(d.key),
         description: `${d.label}. ${d.description}`
       })),
       ...(admin
         ? extraEntries.map(([key, value]) => ({
             key,
             value,
-            secret: /PASS|TOKEN|SECRET/.test(key)
+            secret: isSecretKey(key)
           }))
         : [])
     ];
     lockedVariables = [
       ...lockedDefs.map((d) => ({
         label: d.key,
-        value: /PASS|TOKEN|SECRET/.test(d.key) ? '••••' : (s.envVars[d.key] ?? d.default),
+        value: isSecretKey(d.key) ? '••••' : (s.envVars[d.key] ?? d.default),
         mono: true
       })),
       ...(!admin
         ? extraEntries.map(([key, value]) => ({
             label: key,
-            value: /PASS|TOKEN|SECRET/.test(key) ? '••••' : value,
+            value: isSecretKey(key) ? '••••' : value,
             mono: true
           }))
         : [])
