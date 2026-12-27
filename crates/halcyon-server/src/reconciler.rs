@@ -2,14 +2,16 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{Datelike, Timelike, Utc};
-use halcyon_core::{CronSchedule, GameTemplate, PortProtocol, PowerAction, RuntimeKind};
-use halcyon_runtime::{RuntimeError, RuntimePortStatus, ServerRuntimeState};
+use halcyon_core::{CronSchedule, GameTemplate, PortProtocol, PowerAction, RuntimeKind, Server};
+use halcyon_runtime::{RuntimeError, RuntimePortStatus, ServerRuntimeState, WorkloadDriver};
 use kronos_http::CancellationToken;
 use sqlx::Row;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::audit::record_audit;
+use crate::quotas::check_unattended_start_quota;
+use crate::routes::ops::check_backup_count;
 use crate::routes::servers::{load_server_record, load_template_by_id_or_slug, status_to_str};
 use crate::state::AppState;
 
@@ -197,6 +199,8 @@ pub fn spawn_dns_reconciler(state: AppState, shutdown: CancellationToken) {
     });
 }
 
+const SCHEDULED_BACKUPS_KEPT: usize = 30;
+
 pub fn spawn_schedule_runner(state: AppState, shutdown: CancellationToken) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -302,6 +306,17 @@ async fn execute_scheduled_action(
         .get(server.runtime)
         .map_err(|e| e.to_string())?;
 
+    // The contingent counts for a start by schedule as it does for one by hand.
+    let mut quota_lock = None;
+    if matches!(action, "start" | "restart") {
+        if let Some(owner) = server.owner_user_id.or(server.owner_group_id) {
+            quota_lock = Some(state.quota_lock(owner).await);
+        }
+        check_unattended_start_quota(&state.db, &server)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
     match action {
         "start" => {
             driver
@@ -352,6 +367,9 @@ async fn execute_scheduled_action(
                 .map_err(|e| e.to_string())?;
         }
         "backup" => {
+            check_backup_count(&state.db, server_id)
+                .await
+                .map_err(|e| e.to_string())?;
             let snap_name = format!(
                 "halcyon-{}-{}",
                 &server.id.to_string()[..8],
@@ -360,8 +378,8 @@ async fn execute_scheduled_action(
             let backup_name = format!("Scheduled backup {}", Utc::now().format("%Y-%m-%d %H:%M"));
             let row = sqlx::query(
                 r"
-                INSERT INTO backups (server_id, name, backend, snapshot_name, status)
-                VALUES ($1, $2, 'longhorn-snapshot', $3, 'creating')
+                INSERT INTO backups (server_id, name, backend, snapshot_name, status, scheduled)
+                VALUES ($1, $2, 'longhorn-snapshot', $3, 'creating', TRUE)
                 RETURNING id
                 ",
             )
@@ -374,7 +392,7 @@ async fn execute_scheduled_action(
             let backup_id: Uuid = row.get("id");
             match driver.create_volume_snapshot(&server, &snap_name).await {
                 // `list_backups` marks it completed once the snapshot can be restored.
-                Ok(()) => {}
+                Ok(()) => prune_scheduled_backups(state, &server, driver.as_ref()).await?,
                 Err(err) => {
                     let _ = sqlx::query("UPDATE backups SET status = 'failed' WHERE id = $1")
                         .bind(backup_id)
@@ -386,5 +404,77 @@ async fn execute_scheduled_action(
         }
         other => return Err(format!("unknown schedule action '{other}'")),
     }
+    drop(quota_lock);
     Ok(())
+}
+
+/// Deletes what is older than the newest [`SCHEDULED_BACKUPS_KEPT`] usable backups a schedule made.
+/// Broken ones do not count, so they never push out the last good one.
+async fn prune_scheduled_backups(
+    state: &AppState,
+    server: &Server,
+    driver: &dyn WorkloadDriver,
+) -> Result<(), String> {
+    let snapshots = driver
+        .list_volume_snapshots(server)
+        .await
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT id, snapshot_name FROM backups WHERE server_id = $1 AND scheduled ORDER BY created_at DESC",
+    )
+    .bind(server.id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let usable = |name: &str| snapshots.get(name).is_some_and(|s| s.ready_to_use);
+    for (id, name) in outdated_backups(rows, usable) {
+        if let Some(name) = name {
+            driver
+                .delete_volume_snapshot(server, &name)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        sqlx::query("DELETE FROM backups WHERE id = $1")
+            .bind(id)
+            .execute(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// `rows` start with the newest.
+fn outdated_backups(
+    rows: Vec<(Uuid, Option<String>)>,
+    usable: impl Fn(&str) -> bool,
+) -> Vec<(Uuid, Option<String>)> {
+    let mut kept = 0;
+    rows.into_iter()
+        .filter(|(_, name)| {
+            if kept >= SCHEDULED_BACKUPS_KEPT {
+                return true;
+            }
+            kept += usize::from(name.as_deref().is_some_and(&usable));
+            false
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_backups_never_push_out_good_ones() {
+        let row = |n: usize, kind: &str| (Uuid::new_v4(), Some(format!("{kind}-{n}")));
+        let good = |name: &str| name.starts_with("good");
+
+        let mut rows: Vec<_> = (0..60).map(|n| row(n, "bad")).collect();
+        rows.extend((0..SCHEDULED_BACKUPS_KEPT).map(|n| row(n, "good")));
+        assert_eq!(outdated_backups(rows.clone(), good), []);
+
+        let old = [row(98, "bad"), row(99, "good")];
+        rows.extend(old.clone());
+        assert_eq!(outdated_backups(rows, good), old);
+    }
 }

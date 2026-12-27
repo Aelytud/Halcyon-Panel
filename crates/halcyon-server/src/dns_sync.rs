@@ -219,7 +219,7 @@ impl DnsSyncService {
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|e| format!("Cloudflare request failed: {e}"))?;
+                .map_err(|e| format!("Cloudflare request failed: {}", e.without_url()))?;
             let batch: Vec<CloudflareZone> = cf_result(resp).await?;
             let last = batch.len() < CF_PAGE;
             // Zones for reverse lookups hold no names a player could type.
@@ -459,7 +459,7 @@ impl DnsSyncService {
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|e| format!("Cloudflare request failed: {e}"))?;
+            .map_err(|e| format!("Cloudflare request failed: {}", e.without_url()))?;
         let mut records: Vec<CfRecord> = cf_result(resp).await?;
         records.retain(|r| r.name.eq_ignore_ascii_case(name));
         Ok(records)
@@ -488,7 +488,7 @@ impl DnsSyncService {
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|e| format!("Cloudflare request failed: {e}"))?;
+            .map_err(|e| format!("Cloudflare request failed: {}", e.without_url()))?;
         let status = resp.status();
         if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
             Ok(())
@@ -515,7 +515,7 @@ impl DnsSyncService {
             .json(payload)
             .send()
             .await
-            .map_err(|e| format!("Cloudflare request failed: {e}"))?;
+            .map_err(|e| format!("Cloudflare request failed: {}", e.without_url()))?;
         let status = resp.status();
         if status.is_success() {
             return Ok(());
@@ -589,7 +589,7 @@ impl DnsSyncService {
                     .header("X-API-KEY", key)
                     .send()
                     .await
-                    .map_err(|e| format!("UniFi request failed: {e}"))?;
+                    .map_err(|e| format!("UniFi request failed: {}", e.without_url()))?;
                 if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
                     return Err(format!("UniFi did not delete a record ({})", resp.status()));
                 }
@@ -661,7 +661,12 @@ impl DnsSyncService {
                     .find(|p| p.kind == kind && p.domain.eq_ignore_ascii_case(&rec.name));
                 if let Some(cur) = current {
                     let cur_ip = cur.address();
-                    if cur_ip != Some(val) && cur_ip != home_ip {
+                    // The same address alone does not make it Halcyon's: it would be deleted with
+                    // the server.
+                    let own = home_ip.is_some()
+                        && cur_ip == home_ip
+                        && old_fqdn.is_some_and(|old| old.eq_ignore_ascii_case(&rec.name));
+                    if !own {
                         return Err(format!(
                             "{} already has a record in the home network that Halcyon did not create. Pick another name or delete that record.",
                             rec.name
@@ -693,13 +698,13 @@ impl DnsSyncService {
                 .header("X-API-KEY", key)
                 .send()
                 .await
-                .map_err(|e| format!("UniFi request failed: {e}"))?
+                .map_err(|e| format!("UniFi request failed: {}", e.without_url()))?
                 .error_for_status()
                 .map_err(|e| format!("UniFi refused: {}", e.without_url()))?;
             let batch: UnifiListResponse<T> = resp
                 .json()
                 .await
-                .map_err(|e| format!("invalid UniFi response: {e}"))?;
+                .map_err(|e| format!("invalid UniFi response: {}", e.without_url()))?;
             let last = batch.data.len() < UNIFI_PAGE;
             all.extend(batch.data);
             if last {
@@ -724,7 +729,7 @@ impl DnsSyncService {
             .json(body)
             .send()
             .await
-            .map_err(|e| format!("UniFi policy write failed: {e}"))?;
+            .map_err(|e| format!("UniFi policy write failed: {}", e.without_url()))?;
         if !resp.status().is_success() {
             return Err(format!("UniFi policy write returned {}", resp.status()));
         }

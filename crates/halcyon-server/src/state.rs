@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use halcyon_core::Config;
 use halcyon_runtime::DriverRegistry;
 use sqlx::PgPool;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::actor::ActorCache;
@@ -23,6 +23,7 @@ pub struct AppState {
     /// Why the name of a server is not (fully) published, from the last sync.
     pub dns_problems: Arc<dashmap::DashMap<Uuid, String>>,
     rate_limits: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
+    quota_locks: Arc<dashmap::DashMap<Uuid, Arc<Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -48,7 +49,15 @@ impl AppState {
             dns_sync,
             dns_problems: Arc::default(),
             rate_limits: Arc::new(Mutex::new(HashMap::new())),
+            quota_locks: Arc::default(),
         }
+    }
+
+    /// Held from checking the contingent of an owner until the change is stored, so requests at the
+    /// same time cannot each take the last free part.
+    pub async fn quota_lock(&self, owner_id: Uuid) -> OwnedMutexGuard<()> {
+        let lock = self.quota_locks.entry(owner_id).or_default().clone();
+        lock.lock_owned().await
     }
 
     /// Sliding one-minute window per `key`; `false` when the limit is reached.

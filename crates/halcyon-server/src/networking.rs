@@ -363,6 +363,12 @@ pub async fn allowed_load_balancers_for_actor(
                         OwnerType::Group => actor.group_ids.contains(&p.principal_id),
                     }))
         })
+        // Who else may use it, and the notes, are only for admins.
+        .map(|lb| LoadBalancer {
+            permissions: Vec::new(),
+            notes: None,
+            ..lb
+        })
         .collect())
 }
 

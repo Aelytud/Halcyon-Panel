@@ -1171,6 +1171,7 @@ pub async fn create_server(
     let owner_id = owner_user_id
         .or(owner_group_id)
         .ok_or_else(|| AppError::Internal("missing owner id".to_string()))?;
+    let quota_lock = state.quota_lock(owner_id).await;
     check_create_quota(
         &state.db,
         &principal,
@@ -1335,6 +1336,7 @@ pub async fn create_server(
         .await?;
     }
     tx.commit().await?;
+    drop(quota_lock);
 
     let (mut server, ctx) = load_server_with_ctx(&state.db, server_id).await?;
     let mut cluster_warning = None;
@@ -1473,19 +1475,6 @@ pub async fn update_server(
         existing.status,
         ServerStatus::Running | ServerStatus::Starting | ServerStatus::Degraded
     );
-    check_resize_quota(
-        &state.db,
-        &principal,
-        existing.owner_type,
-        existing.owner_user_id,
-        existing.owner_group_id,
-        existing.id,
-        &resource_limits,
-        existing.storage_size_gi,
-        quota_exempt,
-        currently_running,
-    )
-    .await?;
 
     let image = match req.image {
         Some(ref img) if img.trim().is_empty() => None,
@@ -1524,6 +1513,25 @@ pub async fn update_server(
             existing.owner_group_id,
         ),
     };
+
+    let owner_id = owner_user_id
+        .or(owner_group_id)
+        .ok_or_else(|| AppError::Internal("missing owner id".to_string()))?;
+    let quota_lock = state.quota_lock(owner_id).await;
+    check_resize_quota(
+        &state.db,
+        &principal,
+        owner_type,
+        owner_user_id,
+        owner_group_id,
+        existing.id,
+        &resource_limits,
+        existing.storage_size_gi,
+        quota_exempt,
+        currently_running,
+        existing.owner_user_id.or(existing.owner_group_id) != Some(owner_id),
+    )
+    .await?;
 
     let old_fqdn = existing.dns_fqdn.clone().or_else(|| {
         existing.dns_name.as_deref().and_then(|n| {
@@ -1659,6 +1667,7 @@ pub async fn update_server(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    drop(quota_lock);
 
     let (mut server, ctx) = load_server_with_ctx(&state.db, id).await?;
     let mut cluster_warning = None;
@@ -1789,7 +1798,11 @@ pub async fn power_server(
         ));
     }
 
+    let mut quota_lock = None;
     if matches!(req.action, PowerAction::Start | PowerAction::Restart) {
+        if let Some(owner) = server.owner_user_id.or(server.owner_group_id) {
+            quota_lock = Some(state.quota_lock(owner).await);
+        }
         let already_running = matches!(
             server.status,
             ServerStatus::Running | ServerStatus::Starting | ServerStatus::Degraded
@@ -1828,6 +1841,7 @@ pub async fn power_server(
         .execute(&state.db)
         .await?;
 
+    drop(quota_lock);
     server.status = next_status;
     let _ = enrich_live_status(&state, &mut server).await;
 

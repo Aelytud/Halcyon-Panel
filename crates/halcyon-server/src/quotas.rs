@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Utc};
-use halcyon_core::{Actor, OwnerType, ResourceLimits, memory_to_mib, parse_cpu_millicores};
+use halcyon_core::{Actor, OwnerType, ResourceLimits, Server, memory_to_mib, parse_cpu_millicores};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::actor::CurrentUser;
 use crate::audit::record_audit;
 use crate::error::AppError;
+use crate::routes::servers::status_to_str;
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -170,7 +171,7 @@ fn max_opt(a: Option<i32>, b: Option<i32>) -> Option<i32> {
 /// - User-owned server: user's quota row if present, else highest quota across their groups.
 pub async fn resolve_effective_quota(
     db: &PgPool,
-    principal: &Actor,
+    principal: Option<&Actor>,
     owner_type: OwnerType,
     owner_id: Uuid,
 ) -> Result<QuotaLimits, AppError> {
@@ -196,8 +197,8 @@ pub async fn resolve_effective_quota(
     }
 
     // Inherit from groups when creating for the current actor (or user).
-    let gids: Vec<Uuid> = if owner_id == principal.user_id {
-        principal.group_ids.iter().copied().collect()
+    let gids: Vec<Uuid> = if let Some(actor) = principal.filter(|p| p.user_id == owner_id) {
+        actor.group_ids.iter().copied().collect()
     } else {
         sqlx::query_scalar("SELECT group_id FROM user_groups WHERE user_id = $1")
             .bind(owner_id)
@@ -307,7 +308,7 @@ pub async fn check_create_quota(
     if principal.is_admin() || quota_exempt {
         return Ok(());
     }
-    let effective = resolve_effective_quota(db, principal, owner_type, owner_id).await?;
+    let effective = resolve_effective_quota(db, Some(principal), owner_type, owner_id).await?;
     let usage = compute_owner_usage(db, owner_type, owner_id, None).await?;
     let cpu = i64::try_from(parse_cpu_millicores(&limits.cpu_limit).unwrap_or(0)).unwrap_or(0);
     let mem = i64::try_from(memory_to_mib(&limits.memory_limit).unwrap_or(0)).unwrap_or(0);
@@ -343,13 +344,32 @@ pub async fn check_start_quota(
     }
     .ok_or_else(|| AppError::Internal("server has missing owner id".to_string()))?;
 
-    let effective = resolve_effective_quota(db, principal, owner_type, owner_id).await?;
+    let effective = resolve_effective_quota(db, Some(principal), owner_type, owner_id).await?;
     let usage = compute_owner_usage(db, owner_type, owner_id, Some(server_id)).await?;
     let cpu = i64::try_from(parse_cpu_millicores(&limits.cpu_limit).unwrap_or(0)).unwrap_or(0);
     let mem = i64::try_from(memory_to_mib(&limits.memory_limit).unwrap_or(0)).unwrap_or(0);
     check_limits_against(&effective, &usage, cpu, mem, 0, 0, true)
 }
 
+/// For a start nobody is signed in for, like one from a schedule: the contingent of the owner counts.
+pub async fn check_unattended_start_quota(db: &PgPool, server: &Server) -> Result<(), AppError> {
+    if server.quota_exempt || is_running_status(status_to_str(server.status)) {
+        return Ok(());
+    }
+    let owner_id = match server.owner_type {
+        OwnerType::User => server.owner_user_id,
+        OwnerType::Group => server.owner_group_id,
+    }
+    .ok_or_else(|| AppError::Internal("server has missing owner id".to_string()))?;
+    let limits = &server.resource_limits;
+    let effective = resolve_effective_quota(db, None, server.owner_type, owner_id).await?;
+    let usage = compute_owner_usage(db, server.owner_type, owner_id, Some(server.id)).await?;
+    let cpu = i64::try_from(parse_cpu_millicores(&limits.cpu_limit).unwrap_or(0)).unwrap_or(0);
+    let mem = i64::try_from(memory_to_mib(&limits.memory_limit).unwrap_or(0)).unwrap_or(0);
+    check_limits_against(&effective, &usage, cpu, mem, 0, 0, true)
+}
+
+/// `new_owner`: the server comes to this owner, so it also counts as one more server.
 #[allow(clippy::too_many_arguments)]
 pub async fn check_resize_quota(
     db: &PgPool,
@@ -362,6 +382,7 @@ pub async fn check_resize_quota(
     new_storage_gi: i32,
     quota_exempt: bool,
     currently_running: bool,
+    new_owner: bool,
 ) -> Result<(), AppError> {
     if principal.is_admin() || quota_exempt {
         return Ok(());
@@ -372,7 +393,7 @@ pub async fn check_resize_quota(
     }
     .ok_or_else(|| AppError::Internal("server has missing owner id".to_string()))?;
 
-    let effective = resolve_effective_quota(db, principal, owner_type, owner_id).await?;
+    let effective = resolve_effective_quota(db, Some(principal), owner_type, owner_id).await?;
     let usage = compute_owner_usage(db, owner_type, owner_id, Some(server_id)).await?;
     let cpu = i64::try_from(parse_cpu_millicores(&new_limits.cpu_limit).unwrap_or(0)).unwrap_or(0);
     let mem = i64::try_from(memory_to_mib(&new_limits.memory_limit).unwrap_or(0)).unwrap_or(0);
@@ -382,7 +403,7 @@ pub async fn check_resize_quota(
         cpu,
         mem,
         i64::from(new_storage_gi.max(0)),
-        0,
+        i64::from(new_owner),
         currently_running,
     )
 }
@@ -391,8 +412,13 @@ pub async fn get_my_quotas(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
 ) -> Result<Json<MyQuotasResponse>, AppError> {
-    let eff_user =
-        resolve_effective_quota(&state.db, &principal, OwnerType::User, principal.user_id).await?;
+    let eff_user = resolve_effective_quota(
+        &state.db,
+        Some(&principal),
+        OwnerType::User,
+        principal.user_id,
+    )
+    .await?;
     let user_usage =
         compute_owner_usage(&state.db, OwnerType::User, principal.user_id, None).await?;
     let user = PrincipalQuotaRecord {

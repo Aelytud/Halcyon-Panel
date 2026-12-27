@@ -11,7 +11,7 @@ use halcyon_core::{
 };
 use halcyon_runtime::{RuntimeError, VolumeSnapshotStatus};
 use serde::Deserialize;
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::actor::CurrentUser;
@@ -693,6 +693,23 @@ pub async fn list_backups(
     Ok(Json(records))
 }
 
+const MAX_BACKUPS: i64 = 100;
+const MAX_SCHEDULES: i64 = 50;
+
+/// Every backup stays on the disk of the server and makes it slower.
+pub async fn check_backup_count(db: &PgPool, server_id: Uuid) -> Result<(), AppError> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backups WHERE server_id = $1")
+        .bind(server_id)
+        .fetch_one(db)
+        .await?;
+    if count >= MAX_BACKUPS {
+        return Err(AppError::Conflict(format!(
+            "this server already has {count} backups, delete old ones first"
+        )));
+    }
+    Ok(())
+}
+
 pub async fn create_backup(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
@@ -706,6 +723,7 @@ pub async fn create_backup(
             "missing permission server.backups.manage".to_string(),
         ));
     }
+    check_backup_count(&state.db, id).await?;
     let driver = state.drivers.get(server.runtime)?;
     let snap_name = format!(
         "halcyon-{}-{}",
@@ -881,6 +899,15 @@ pub async fn create_schedule(
     CronSchedule::parse(&req.cron_expr).map_err(AppError::BadRequest)?;
     validate_timezone(&req.timezone).map_err(AppError::BadRequest)?;
     validate_schedule_action(&req.action)?;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schedules WHERE server_id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    if count >= MAX_SCHEDULES {
+        return Err(AppError::Conflict(format!(
+            "this server already has {count} schedules, delete old ones first"
+        )));
+    }
 
     let row = sqlx::query(
         r"

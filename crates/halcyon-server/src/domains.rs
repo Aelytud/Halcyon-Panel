@@ -217,7 +217,18 @@ pub async fn allowed_domains_for_actor(
                     OwnerType::Group => actor.group_ids.contains(&p.principal_id),
                 })
         })
+        .map(DnsDomain::without_admin_details)
         .collect())
+}
+
+impl DnsDomain {
+    /// Who else may use the domain is only for admins.
+    fn without_admin_details(mut self) -> Self {
+        self.permissions.clear();
+        self.directory_group = None;
+        self.cloudflare_zone_id = None;
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -431,11 +442,14 @@ pub async fn resolve_dns_selection(
         .trim()
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    let fqdn = if clean_legacy_zone.is_empty() {
-        sub.clone()
-    } else {
-        format!("{sub}.{clean_legacy_zone}")
-    };
+    // A bare name would end up in the home network as it is, like the one of another machine.
+    if clean_legacy_zone.is_empty() {
+        return Err(AppError::BadRequestField(
+            "dnsName",
+            "there is no domain for this name yet".to_string(),
+        ));
+    }
+    let fqdn = format!("{sub}.{clean_legacy_zone}");
     let taken: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM servers WHERE (dns_fqdn = $1 OR dns_name = $2) AND ($3::uuid IS NULL OR id <> $3)",
     )
@@ -754,7 +768,47 @@ pub async fn admin_delete_domain_permission(
 
 #[cfg(test)]
 mod tests {
-    use super::{belongs_to_zone, clean_reserved, is_reserved};
+    use chrono::Utc;
+    use halcyon_core::OwnerType;
+    use uuid::Uuid;
+
+    use super::{DnsDomain, DnsDomainPermission, belongs_to_zone, clean_reserved, is_reserved};
+
+    #[test]
+    fn users_do_not_see_who_else_may_use_a_domain() {
+        let id = Uuid::new_v4();
+        let domain = DnsDomain {
+            id,
+            zone: "example.com".into(),
+            cloudflare_zone_id: Some("zone".into()),
+            is_default: true,
+            allow_apex: true,
+            allow_all_users: false,
+            public_enabled: true,
+            reserved_names: vec!["www".into()],
+            directory_group: Some("grp-secret".into()),
+            can_use_apex: true,
+            permissions: vec![DnsDomainPermission {
+                id: Uuid::new_v4(),
+                domain_id: id,
+                principal_type: OwnerType::User,
+                principal_id: Uuid::new_v4(),
+                principal_name: "someone".into(),
+                allow_apex: true,
+            }],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let seen = serde_json::to_string(&domain.without_admin_details()).unwrap();
+        for hidden in ["someone", "grp-secret", "\"zone\":\"zone\""] {
+            assert!(!seen.contains(hidden), "{hidden}");
+        }
+        assert!(
+            seen.contains("example.com")
+                && seen.contains("www")
+                && seen.contains("canUseApex\":true")
+        );
+    }
 
     #[test]
     fn reserved_names_cover_what_is_below_them() {

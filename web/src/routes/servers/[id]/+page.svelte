@@ -2026,7 +2026,7 @@
 <Drawer open={scheduleDrawer} title={scheduleId ? 'Edit schedule' : 'New schedule'} description="What Halcyon does, and when." size="md" onclose={() => (scheduleDrawer = false)}>
   <div class="sd-grant">
     <Input bind:value={schedName} label="Name" placeholder="Nightly backup" />
-    <Select value={schedAction} label="What" options={ACTIONS} onchange={(v) => (schedAction = v as ScheduleRecord['action'])} />
+    <Select value={schedAction} label="What" options={ACTIONS} hint={schedAction === 'backup' ? 'The newest 30 are kept, older ones are deleted. Backups you make yourself stay.' : undefined} onchange={(v) => (schedAction = v as ScheduleRecord['action'])} />
     <Reveal when={schedAction === 'command'}><Input bind:value={schedCommand} label="Command" placeholder="say Restarting in 5 minutes" mono /></Reveal>
     <CronInput bind:value={schedCron} label="When" />
     <Switch bind:checked={schedEnabled} label="On" description="Paused schedules stay saved but do not run." />
