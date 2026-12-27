@@ -14,7 +14,8 @@ spec:
     alternatives: []
   startup:
     # The server ignores signals when it is the first process, so tini has to be that one.
-    command: "tini -g -- env BEAMMP_IP={{SERVER_IP}} BEAMMP_PORT={{SERVER_PORT}} ./BeamMP-Server"
+    # BEAMMP_IP has to be the IPv6 wildcard, which takes IPv4 as well: with 0.0.0.0 BeamMP 3.9.3 drops everybody who joins.
+    command: "tini -g -- env BEAMMP_IP=:: BEAMMP_PORT={{SERVER_PORT}} ./BeamMP-Server"
     stop:
       method: stdin
       command: "exit"
