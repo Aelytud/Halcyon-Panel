@@ -703,7 +703,9 @@
               {#if isAdmin()}
                 <Select value={exposure} label="Reachable via" options={[{ value: 'loadbalancer', label: 'Load balancer' }, { value: 'nodeport', label: 'Node port' }, { value: 'hostport', label: 'Host port' }]} onchange={(v) => (exposure = v as typeof exposure)} />
               {/if}
-              <Input bind:value={storageClass} label="Storage class" placeholder="Cluster default" mono />
+              {#if isAdmin()}
+                <Input bind:value={storageClass} label="Storage class" placeholder="Cluster default" mono />
+              {/if}
             </div>
           </SectionDisclosure>
 

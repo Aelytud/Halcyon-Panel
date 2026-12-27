@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use kronos_rbac::{
@@ -272,9 +272,16 @@ pub struct Actor {
     pub group_names: Vec<String>,
     pub role_names: Vec<String>,
     pub permissions: HashSet<String>,
+    /// What the API token of this request is limited to; `None` = no limit.
+    pub token_scopes: Option<BTreeSet<String>>,
 }
 
 impl Actor {
+    /// Owning a server or a grant on it never gives an API token more than its scopes.
+    fn token_allows(&self, perm: &str) -> bool {
+        self.token_scopes.as_ref().is_none_or(|s| s.contains(perm))
+    }
+
     pub fn is_admin(&self) -> bool {
         self.permissions.contains("admin.rbac")
             || self.permissions.contains("admin.cluster")
@@ -311,7 +318,7 @@ pub fn can_manage_server_access(
     extra_grants: &[ServerPermissionGrant],
 ) -> bool {
     principal.is_admin()
-        || is_server_owner(principal, server)
+        || (is_server_owner(principal, server) && principal.token_allows("server.access.manage"))
         || can_access_server(principal, server, "server.access.manage", extra_grants)
 }
 
@@ -333,6 +340,9 @@ pub fn can_access_server(
 ) -> bool {
     if principal.is_admin() {
         return true;
+    }
+    if !principal.token_allows(required_perm) {
+        return false;
     }
 
     if is_server_owner(principal, server) && principal.permissions.contains(required_perm) {
@@ -412,6 +422,7 @@ mod tests {
             group_names: Vec::new(),
             role_names: Vec::new(),
             permissions: perms.into_iter().map(ToString::to_string).collect(),
+            token_scopes: None,
         }
     }
 
@@ -540,5 +551,41 @@ mod tests {
             "server.power",
             &[viewer_grant]
         ));
+    }
+
+    #[test]
+    fn a_limited_token_gets_no_more_from_grants_or_ownership() {
+        let owner_id = Uuid::new_v4();
+        let srv = sample_server(OwnerType::User, owner_id);
+        let grant = |user: Uuid| ServerPermissionGrant {
+            principal_type: OwnerType::User,
+            principal_id: user,
+            permissions: ["server.view", "server.console.write"]
+                .map(ToString::to_string)
+                .into(),
+        };
+        let scopes = Some(BTreeSet::from(["server.view".to_string()]));
+
+        let mut guest = principal_with(Uuid::new_v4(), vec![], vec!["server.view"]);
+        let grants = [grant(guest.user_id)];
+        assert!(can_access_server(
+            &guest,
+            &srv,
+            "server.console.write",
+            &grants
+        ));
+        guest.token_scopes.clone_from(&scopes);
+        assert!(can_access_server(&guest, &srv, "server.view", &grants));
+        assert!(!can_access_server(
+            &guest,
+            &srv,
+            "server.console.write",
+            &grants
+        ));
+
+        let mut owner = principal_with(owner_id, vec![], vec!["server.view"]);
+        assert!(can_manage_server_access(&owner, &srv, &[]));
+        owner.token_scopes = scopes;
+        assert!(!can_manage_server_access(&owner, &srv, &[]));
     }
 }

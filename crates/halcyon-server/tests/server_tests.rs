@@ -285,6 +285,7 @@ fn token_validation_and_scoped_actor_checks() {
         group_names: vec![],
         role_names: vec![],
         permissions: ["server.view".to_string()].into_iter().collect(),
+        token_scopes: None,
     };
     assert!(!scoped_actor.is_admin());
 }

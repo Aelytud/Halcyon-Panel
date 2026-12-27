@@ -30,11 +30,18 @@ pub async fn list_nodes(
     }
     let driver = state.drivers.get(RuntimeKind::K8sPod)?;
     match driver.list_nodes().await {
-        Ok(nodes) => Ok(Json(NodesResponse {
-            cluster_connected: true,
-            message: None,
-            nodes,
-        })),
+        Ok(mut nodes) => {
+            if !principal.is_admin() {
+                for node in &mut nodes {
+                    hide_internals(node);
+                }
+            }
+            Ok(Json(NodesResponse {
+                cluster_connected: true,
+                message: None,
+                nodes,
+            }))
+        }
         Err(RuntimeError::ClusterUnavailable(msg)) => Ok(Json(NodesResponse {
             cluster_connected: false,
             message: Some(msg),
@@ -42,4 +49,10 @@ pub async fn list_nodes(
         })),
         Err(err) => Err(AppError::from(err)),
     }
+}
+
+/// Choosing a node needs its size and load, not the names of everything else that runs there.
+fn hide_internals(node: &mut ClusterNode) {
+    node.internal_ip = None;
+    node.workloads.retain(|w| w.server_id.is_some());
 }

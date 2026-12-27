@@ -65,9 +65,13 @@ impl ActorCache {
         let resolved_perms = principal.permissions.clone();
         let actor = if principal.method == AuthMethod::ApiToken {
             if let Some(existing_id) = find_user_id_by_subject(db, &principal.subject).await? {
-                load_principal_by_user_id(db, existing_id, resolved_perms).await?
+                load_principal_by_user_id(db, existing_id, resolved_perms, Some(principal)).await?
             } else {
-                jit_sync_principal(db, ExternalIdentity::from(principal), resolved_perms).await?
+                Actor {
+                    token_scopes: principal.token_scopes.clone(),
+                    ..jit_sync_principal(db, ExternalIdentity::from(principal), resolved_perms)
+                        .await?
+                }
             }
         } else {
             jit_sync_principal(db, ExternalIdentity::from(principal), resolved_perms).await?
@@ -95,8 +99,9 @@ impl ActorCache {
 fn fingerprint(p: &Principal) -> String {
     let perms: Vec<&str> = p.permissions.iter().map(String::as_str).collect();
     format!(
-        "{:?}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{:?}\u{1f}{:?}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         p.method,
+        p.token_scopes,
         p.username,
         p.email.as_deref().unwrap_or_default(),
         p.display_name.as_deref().unwrap_or_default(),
@@ -157,7 +162,7 @@ pub async fn jit_sync_principal(
         Err(err) => return Err(err),
     };
 
-    load_principal_by_user_id(db, user_id, permissions).await
+    load_principal_by_user_id(db, user_id, permissions, None).await
 }
 
 async fn upsert_user_and_groups(
@@ -239,6 +244,7 @@ pub async fn load_principal_by_user_id(
     db: &PgPool,
     user_id: Uuid,
     permissions: BTreeSet<String>,
+    token: Option<&Principal>,
 ) -> Result<Actor, AppError> {
     let urow = sqlx::query("SELECT id, username, email FROM users WHERE id = $1")
         .bind(user_id)
@@ -265,8 +271,12 @@ pub async fn load_principal_by_user_id(
     let mut group_ids = HashSet::new();
     let mut group_names = Vec::new();
     for r in grows {
-        group_ids.insert(r.get::<Uuid, _>("id"));
-        group_names.push(r.get::<String, _>("authentik_group_name"));
+        let name: String = r.get("authentik_group_name");
+        // The groups in the database are from the last sign-in; a token may know that one is gone.
+        if token.is_none_or(|t| t.groups.contains(&name)) {
+            group_ids.insert(r.get::<Uuid, _>("id"));
+            group_names.push(name);
+        }
     }
 
     let role_names = if permissions.contains("admin.cluster")
@@ -288,5 +298,6 @@ pub async fn load_principal_by_user_id(
         group_names,
         role_names,
         permissions: permissions.into_iter().collect(),
+        token_scopes: token.and_then(|t| t.token_scopes.clone()),
     })
 }

@@ -311,6 +311,22 @@ pub async fn sync_all_dns(state: &AppState, domain_id: Option<Uuid>) {
     }
 }
 
+/// Passwords in the variables are for those who may change them, not for everyone who may look.
+fn hide_secrets(server: &mut Server, principal: &Actor, grants: &[ServerPermissionGrant]) {
+    if can_access_server(principal, server, "server.config.edit", grants) {
+        return;
+    }
+    for (key, value) in &mut server.env_vars {
+        let key = key.to_ascii_uppercase();
+        let secret = ["PASS", "TOKEN", "SECRET", "KEY"]
+            .iter()
+            .any(|w| key.contains(w));
+        if secret && !value.is_empty() {
+            *value = "\u{2022}\u{2022}\u{2022}\u{2022}".to_string();
+        }
+    }
+}
+
 impl ServerResponse {
     pub fn with_ctx(
         state: &AppState,
@@ -320,6 +336,7 @@ impl ServerResponse {
         grants: &[ServerPermissionGrant],
         ctx: &DnsRenderContext,
     ) -> Self {
+        hide_secrets(&mut server, principal, grants);
         let mut dns = build_dns_plan(state, &server, ctx);
         let hide_ips = state.config.networking.hide_internal_ips && !principal.is_admin();
         if hide_ips {
@@ -1179,9 +1196,12 @@ pub async fn create_server(
     let slug = format!("{base_slug}-{unique_suffix}");
 
     let namespace = state.config.kubernetes.namespace.clone();
+    // Kind of storage and ports of the machines themselves are for administrators; for everyone
+    // else the template decides.
     let storage_class = req
         .storage_class
         .as_deref()
+        .filter(|_| principal.is_admin())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
@@ -1278,7 +1298,9 @@ pub async fn create_server(
         let exposure = if port.exposure == PortExposure::Internal {
             PortExposure::Internal
         } else {
-            req.port_exposure.unwrap_or(port.exposure)
+            req.port_exposure
+                .filter(|e| principal.is_admin() || *e == PortExposure::LoadBalancer)
+                .unwrap_or(port.exposure)
         };
         let allocated_port = if exposure == PortExposure::Internal {
             None
@@ -1840,11 +1862,12 @@ pub async fn get_server_yaml(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let server = load_server_record(&state.db, id).await?;
+    let mut server = load_server_record(&state.db, id).await?;
     let grants = load_server_grants(&state.db, id).await?;
     if !can_access_server(&principal, &server, "server.view", &grants) {
         return Err(AppError::Forbidden("cannot view this server".to_string()));
     }
+    hide_secrets(&mut server, &principal, &grants);
     let (_, tpl) = load_template_by_id_or_slug(&state.db, Some(server.template_id), None).await?;
     let driver = state.drivers.get(server.runtime)?;
     let yaml = driver.render_manifests_yaml(&server, &tpl)?;
