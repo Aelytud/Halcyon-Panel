@@ -1173,7 +1173,7 @@ pub async fn create_server(
 
     if req.quota_exempt && !principal.is_admin() {
         return Err(AppError::Forbidden(
-            "only administrators can create quota-exempt event servers".to_string(),
+            "only administrators can create servers outside the contingent".to_string(),
         ));
     }
     let owner_id = owner_user_id
@@ -1436,7 +1436,8 @@ pub async fn update_server(
     }
     if existing.quota_exempt && !principal.is_admin() && req.resource_limits.is_some() {
         return Err(AppError::Forbidden(
-            "specs on admin quota-exempt event servers are locked".to_string(),
+            "only administrators can change the size of a server outside the contingent"
+                .to_string(),
         ));
     }
 

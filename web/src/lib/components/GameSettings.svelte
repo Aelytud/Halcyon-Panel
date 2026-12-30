@@ -64,7 +64,9 @@
     const v = value(f);
     if (f.kind.type === 'number') {
       const n = Number(v);
-      if (!/^\d+$/.test(v.trim()) || n < f.kind.min || n > f.kind.max) return `${f.kind.min} to ${f.kind.max}`;
+      if (!/^\d+$/.test(v.trim())) return 'A whole number, 0 or more';
+      if (n > f.kind.max) return 'Too big for the game';
+      if (n < f.kind.min) return `At least ${f.kind.min}`;
     }
     if (f.kind.type === 'text') {
       if (v.split('\n').length > f.kind.lines) return `At most ${f.kind.lines} lines`;

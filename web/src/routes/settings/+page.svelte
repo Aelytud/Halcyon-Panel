@@ -580,7 +580,7 @@
 
     <div class="st-sections">
     {#if tab === 'quotas'}
-      <p class="st-lede is-intro">A contingent limits how much the servers of a person or group may use. CPU and memory count while a server runs, disk always counts. Event servers never count.</p>
+      <p class="st-lede is-intro">A contingent limits how much the servers of a person or group may use. CPU and memory count while a server runs, disk always counts. Servers an administrator takes out never count.</p>
 
       <Section title="Groups">
         {#snippet aside()}<Button size="sm" icon="plus" onclick={() => openAddQuota('group')}>Add group</Button>{/snippet}

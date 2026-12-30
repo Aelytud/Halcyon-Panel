@@ -1967,7 +1967,7 @@
         <Card title="Resources" description="What the server may use. Kubernetes reserves part of it on a node; a bigger server needs a node with that much free.">
           <div class="sd-card-body">
           <Reveal when={server.quotaExempt && !isAdmin()}>
-            <Callout tone="info" word="Fixed size">This is an event server. An administrator sets its size.</Callout>
+            <Callout tone="info" word="Fixed size">This server does not count towards the contingent, so an administrator sets its size.</Callout>
           </Reveal>
           <div class="sd-grid-2">
             <Input bind:value={resCpu} label="CPU (cores)" type="number" step="0.5" min="0.1" mono error={resProblem.cpu} hint={room && Number.isFinite(room.total.cpu) ? `Your contingent has ${coresOf(room.total.cpu)}` : undefined} disabled={!canEditConfig || (server.quotaExempt && !isAdmin())} />
@@ -1978,8 +1978,8 @@
           </p>
           {#if isAdmin()}
             <Switch
-              label="Event server"
-              description="Does not count towards the contingent of its owner. Only administrators can change its size."
+              label="Outside the contingent"
+              description="What this server uses is not taken from the contingent of its owner. Only administrators can change its size."
               checked={Boolean(server.quotaExempt)}
               onchange={(v) => void toggleQuotaExempt(v)}
             />

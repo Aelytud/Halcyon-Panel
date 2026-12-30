@@ -696,8 +696,8 @@
             {/if}
             {#if isAdmin()}
               <Switch
-                label="Event server"
-                description="Does not count towards the contingent of its owner. Only administrators can change its size."
+                label="Outside the contingent"
+                description="What this server uses is not taken from the contingent of its owner. Only administrators can change its size."
                 checked={quotaExempt}
                 onchange={(v) => (quotaExempt = v)}
               />

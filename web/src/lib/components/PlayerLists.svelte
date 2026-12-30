@@ -114,16 +114,19 @@
 {:else if !data}
   <ListSkeleton rows={4} />
 {:else}
-  <Reveal when={data.pending}>
-    <p class="pl-wait u-muted" role="status"><Icon name={running ? 'spinner' : 'clock'} size={14} />{running ? 'The game gets the changes as soon as it answers.' : 'The server is off. The changes count from the next start.'}</p>
-  </Reveal>
   <div class="pl">
     {#each LISTS as list (list)}
       {@const view = data[list]}
       <section class="pl-list" aria-labelledby={`pl-${list}`}>
         <header>
           <div>
-            <h2 id={`pl-${list}`}>{LIST_LABEL[list]}</h2>
+            <!-- Next to the title, so nothing moves when it comes and goes. -->
+            <div class="pl-title">
+              <h2 id={`pl-${list}`}>{LIST_LABEL[list]}</h2>
+              {#if data.pending}
+                <span class="pl-wait u-muted" role="status" title={running ? 'The game gets the changes as soon as it answers.' : 'The server is off. The changes count from the next start.'}><Icon name={running ? 'spinner' : 'clock'} size={14} />{running ? 'Updating' : 'From the next start'}</span>
+              {/if}
+            </div>
             <p class="u-muted">{about[list]}</p>
           </div>
           {#if list === 'whitelist'}
@@ -204,9 +207,12 @@
   .pl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); align-items: start; gap: var(--space-5); }
   .pl-list { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; padding: var(--space-5); box-shadow: inset 0 0 0 1px var(--line-strong); border-radius: var(--radius-md); background: var(--bg-100); }
   .pl-list header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
-  .pl-list h2 { margin: 0 0 2px; font-size: 16px; font-weight: 600; }
+  .pl-title { display: flex; align-items: center; gap: var(--space-3); margin-bottom: 2px; }
+  .pl-list h2 { margin: 0; font-size: 16px; font-weight: 600; }
   .pl-list header p { margin: 0; font-size: 13px; }
-  .pl-wait { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: 13px; }
+  /* Quick changes finish before it shows. */
+  .pl-wait { display: inline-flex; align-items: center; gap: var(--space-1); font-size: 13px; line-height: 18px; white-space: nowrap; animation: pl-wait 200ms 400ms both; }
+  @keyframes pl-wait { from { opacity: 0; } }
   .pl-add { display: flex; align-items: flex-end; gap: var(--space-2); }
   .pl-add > :global(.u-field) { flex: 1; min-width: 0; }
   .pl-rows { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }

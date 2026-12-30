@@ -78,6 +78,9 @@ const fn number(min: i64, max: i64, unit: &'static str) -> FieldKind {
     FieldKind::Number { min, max, unit }
 }
 
+/// Only the largest number the game can hold, no opinion on what is sensible.
+const ANY: i64 = i32::MAX as i64;
+
 const LIST: &str = "Server list";
 const PLAYERS: &str = "Players";
 const VIEW: &str = "Distance and speed";
@@ -111,7 +114,7 @@ pub const FIELDS: &[Field] = &[
         "max-players",
         "Slots",
         "How many can play at the same time.",
-        number(1, 1000, ""),
+        number(0, ANY, ""),
         "20",
         true,
     ),
@@ -120,7 +123,7 @@ pub const FIELDS: &[Field] = &[
         "player-idle-timeout",
         "Kick when idle",
         "Minutes without a move until a player is kicked. 0 never kicks.",
-        number(0, 1440, "min"),
+        number(0, ANY, "min"),
         "0",
         true,
     ),
@@ -156,7 +159,8 @@ pub const FIELDS: &[Field] = &[
         "pause-when-empty-seconds",
         "Pause when empty",
         "Seconds without players until the world stands still. 0 never pauses.",
-        number(0, 86_400, "s"),
+        // The game counts it in ticks, 20 per second.
+        number(0, ANY / 20, "s"),
         "60",
         false,
     ),
@@ -251,7 +255,7 @@ pub const FIELDS: &[Field] = &[
         "spawn-protection",
         "Protected spawn",
         "Blocks around the spawn only operators can change. 0 protects nothing.",
-        number(0, 1000, "blocks"),
+        number(0, ANY, "blocks"),
         "16",
         true,
     ),
@@ -421,6 +425,9 @@ mod tests {
     fn values_are_checked() {
         let check = |k: &str, v: &str| field_of(k).unwrap().check(v);
         assert_eq!(check("view-distance", " 12 ").unwrap(), "12");
+        assert_eq!(check("max-players", "1337").unwrap(), "1337");
+        assert!(check("max-players", "2147483648").is_err());
+        assert!(check("max-players", "-1").is_err());
         assert!(check("view-distance", "33").is_err());
         assert!(check("view-distance", "ten").is_err());
         assert!(check("motd", "one\ntwo\nthree").is_err());
