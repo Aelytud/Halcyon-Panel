@@ -71,6 +71,8 @@
     formatCores,
     formatMemory,
     formatMi,
+    gameVersion,
+    mapName,
     formatUptime,
     isTransitioning,
     parseCpuMillicores,
@@ -1624,6 +1626,15 @@
             <dl class="sd-facts">
               <div><dt>Status</dt><dd>{sched ? 'Waiting for a node' : server?.status === 'failed' ? 'Down' : server?.status === 'degraded' ? 'Unhealthy' : running && stats?.startedAt ? `Up ${formatUptime(stats.startedAt)}` : server?.status === 'starting' ? 'Starting…' : running ? 'Running' : 'Offline'}</dd></div>
               <div><dt>Node</dt><dd>{server?.activeNode || server?.preferredNode || 'Any node'}</dd></div>
+              {#if server && gameVersion(server, stats)}<div><dt>Version</dt><dd title={gameVersion(server, stats)}>{gameVersion(server, stats)}</dd></div>{/if}
+              {#if running && stats?.game}
+                {@const g = stats.game}
+                {#if g.players != null}<div><dt>Players</dt><dd>{g.players}{g.maxPlayers ? ` of ${g.maxPlayers}` : ''}</dd></div>{/if}
+                {#if g.online.length}<div><dt>Online</dt><dd class="sd-names">{g.online.join(', ')}</dd></div>{/if}
+                {#if g.map}<div><dt>Map</dt><dd title={mapName(g.map)}>{mapName(g.map)}</dd></div>{/if}
+                {#if g.mods}<div><dt>Mods</dt><dd>{g.mods}</dd></div>{/if}
+                {#if g.description}<div><dt>Shown as</dt><dd title={g.description}>{g.description}</dd></div>{/if}
+              {/if}
               {#if stats?.restartCount}<div><dt>Restarts</dt><dd>{stats.restartCount}× by Kubernetes</dd></div>{/if}
             </dl>
           </section>
@@ -2206,6 +2217,7 @@
   .sd-facts div { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 13px; line-height: 18px; }
   .sd-facts dt { color: var(--ink-muted); }
   .sd-facts dd { margin: 0; color: var(--ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sd-facts .sd-names { white-space: normal; }
   .sd-startup { display: flex; flex-direction: column; gap: var(--space-4); max-width: 960px; }
   .sd-cmd { margin: var(--space-3) 0 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--bg-200); white-space: pre-wrap; word-break: break-all; font-size: 13px; }
   .sd-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }

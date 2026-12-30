@@ -12,6 +12,7 @@ pub mod directory;
 pub mod dns_sync;
 pub mod domains;
 pub mod error;
+pub mod game_query;
 pub mod networking;
 pub mod openapi;
 pub mod quotas;

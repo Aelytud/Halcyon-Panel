@@ -350,6 +350,25 @@ pub struct ServerStats {
     pub memory_bytes: Option<u64>,
     pub restart_count: i32,
     pub started_at: Option<DateTime<Utc>>,
+    /// Address inside the cluster to ask the game at; not for clients.
+    #[serde(skip)]
+    pub game_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<GameInfo>,
+}
+
+/// What a running game says about itself, as in its own server list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GameInfo {
+    pub version: Option<String>,
+    pub players: Option<u32>,
+    pub max_players: Option<u32>,
+    pub map: Option<String>,
+    pub description: Option<String>,
+    /// Names of players that are on; games name only some of them, or none.
+    pub online: Vec<String>,
+    pub mods: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

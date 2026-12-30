@@ -114,6 +114,7 @@
       "type": "object",
       "properties": {
         "protocol": {
+          "description": "How the game tells its version and players: `minecraft`, `beammp`, `steam` (or `a2s`), otherwise `none`.",
           "type": "string",
           "default": "none"
         }

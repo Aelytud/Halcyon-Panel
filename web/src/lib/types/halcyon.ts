@@ -213,6 +213,39 @@ export interface ServerStats {
   memoryBytes?: number | null;
   restartCount: number;
   startedAt?: string | null;
+  /** Missing while the game does not answer, and for games that cannot be asked. */
+  game?: GameInfo | null;
+}
+
+/** What a running game says about itself, as in its own server list. */
+export interface GameInfo {
+  version?: string | null;
+  players?: number | null;
+  maxPlayers?: number | null;
+  map?: string | null;
+  description?: string | null;
+  online: string[];
+  mods?: number | null;
+}
+
+/** The version the game reports, otherwise the one chosen for it; "latest" says nothing. */
+export function gameVersion(srv: Server, stats: ServerStats | null | undefined): string | null {
+  if (stats?.game?.version) return stats.game.version;
+  const chosen = Object.entries(srv.envVars ?? {}).find(([key]) => key === 'VERSION' || key.endsWith('_VERSION'))?.[1]?.trim();
+  return chosen && /\d/.test(chosen) ? chosen : null;
+}
+
+/** "2 of 20 players", null while nobody knows. */
+export function playersText(stats: ServerStats | null | undefined): string | null {
+  const g = stats?.game;
+  if (g?.players == null) return null;
+  return g.maxPlayers ? `${g.players} of ${g.maxPlayers} players` : `${g.players} ${g.players === 1 ? 'player' : 'players'}`;
+}
+
+/** "gridmap_v2" -> "Gridmap v2" */
+export function mapName(map: string): string {
+  const words = map.replace(/_/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export interface BackupRecord {

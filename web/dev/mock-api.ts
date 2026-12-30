@@ -542,6 +542,11 @@ r.get('/api/v1/servers/:id/stats', ({ params }) => {
     cpuMillicores: Math.round(300 + Math.random() * 900),
     memoryBytes: Math.round((1.05 + Math.random() * 0.2) * 1024 ** 3),
     restartCount: s.id.endsWith('2') ? 1 : 0,
+    game: s.templateSlug.includes('minecraft')
+      ? { version: 'Paper 1.21.11', players: 3, maxPlayers: 20, map: null, description: 'A quiet world for friends', online: ['Alex', 'Sam', 'maximilian_m'], mods: null }
+      : s.templateSlug === 'beammp'
+        ? { version: '3.9.3', players: 0, maxPlayers: 8, map: 'gridmap_v2', description: null, online: [], mods: 45 }
+        : undefined,
     startedAt: new Date(s.startedAt ?? Date.now()).toISOString()
   };
 });

@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::actor::CurrentUser;
 use crate::audit::record_audit;
 use crate::error::{AppError, is_pg_error_code};
+use crate::game_query::game_info;
 use crate::routes::servers::{
     FilePathQuery, ServerResponse, enrich_live_status, load_server_grants, load_server_ports,
     load_server_record, load_template_by_id_or_slug, status_to_str,
@@ -170,7 +171,12 @@ pub async fn get_server_stats(
     }
     let driver = state.drivers.get(server.runtime)?;
     match driver.get_stats(&server).await {
-        Ok(stats) => Ok(Json(stats)),
+        Ok(mut stats) => {
+            if let Some(ip) = stats.game_ip.take() {
+                stats.game = game_info(&state, id, &ip, &server.ports).await;
+            }
+            Ok(Json(stats))
+        }
         Err(RuntimeError::ClusterUnavailable(msg)) => Ok(Json(ServerStats {
             available: false,
             message: Some(msg),

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use halcyon_core::Config;
+use halcyon_core::{Config, GameInfo};
 use halcyon_runtime::DriverRegistry;
 use sqlx::PgPool;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -22,6 +22,8 @@ pub struct AppState {
     pub dns_sync: DnsSyncService,
     /// Why the name of a server is not (fully) published, from the last sync.
     pub dns_problems: Arc<dashmap::DashMap<Uuid, String>>,
+    /// Last answer of every game, and when it came.
+    pub game_info: Arc<dashmap::DashMap<Uuid, (Instant, Option<GameInfo>)>>,
     rate_limits: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
     quota_locks: Arc<dashmap::DashMap<Uuid, Arc<Mutex<()>>>>,
 }
@@ -48,6 +50,7 @@ impl AppState {
             rbac,
             dns_sync,
             dns_problems: Arc::default(),
+            game_info: Arc::default(),
             rate_limits: Arc::new(Mutex::new(HashMap::new())),
             quota_locks: Arc::default(),
         }

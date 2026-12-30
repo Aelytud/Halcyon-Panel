@@ -266,6 +266,7 @@ fn default_entrypoint() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QuerySpec {
+    /// How the game tells its version and players: `minecraft`, `beammp`, `steam` (or `a2s`), otherwise `none`.
     #[serde(default = "default_query_protocol")]
     pub protocol: String,
 }

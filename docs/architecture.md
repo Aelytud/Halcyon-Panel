@@ -83,7 +83,7 @@ Three-way synchronous Longhorn replication adds write latency for chunk-heavy ga
 ## 7. Roadmap
 
 - **Phase 1 (Current)**: Repo foundation, PostgreSQL + `sqlx` migrations, Authentik OIDC + Outpost auth (Kronos), RBAC & User/Group ownership, `K8sPodDriver`, WebSocket console + files API, YAML templates (Minecraft, Satisfactory, 7DTD, KubeVirt VM stub) + Pterodactyl Egg importer, SvelteKit UI with `@aelytud/kronos-ui`, Helm chart.
-- **Phase 2**: Pterodactyl config-file patcher runner at container boot, SFTP gateway, Longhorn `VolumeSnapshot` + S3 backup orchestration, cron Schedules, live game query (Minecraft Status, A2S, Satisfactory HTTPS), audit logs & webhooks.
+- **Phase 2**: Pterodactyl config-file patcher runner at container boot, SFTP gateway, Longhorn `VolumeSnapshot` + S3 backup orchestration, cron Schedules, live game query of Satisfactory (Minecraft, BeamMP and Steam are asked already), audit logs & webhooks.
 - **Phase 3**: Full `KubeVirtDriver` (CDI + noVNC/Serial console + VM snapshots) & optional `ProxmoxDriver`, Modrinth/Hangar mod manager, Steam Workshop sync, and **DayZ** support (Linux container + Windows VM option, Steam Workshop `.bikey`/lowercase/-mod automation, BattlEye `BERCon` client).
 - **Phase 4**: Auto-Sleep / Scale-to-Zero + Wake-on-Connect, BlueMap/Dynmap auto-Ingress behind Authentik Outpost, shared SteamCMD binary cache, Prometheus metrics.
 

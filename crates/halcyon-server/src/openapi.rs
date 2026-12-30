@@ -215,7 +215,7 @@ pub fn openapi_document(public_url: Option<&str>) -> Value {
                 "post": { "tags": ["Servers"], "operationId": "reinstallServer", "summary": "Re-run server installer", "x-required-permissions": ["server.config.edit", "server.power"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Reinstalling" } } }
             },
             "/api/v1/servers/{id}/stats": {
-                "get": { "tags": ["Servers"], "operationId": "getServerStats", "summary": "Get CPU, memory, and disk stats", "x-required-permissions": ["server.view"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Server stats" } } }
+                "get": { "tags": ["Servers"], "operationId": "getServerStats", "summary": "Get CPU and memory use, and what the game says: version, players, map", "x-required-permissions": ["server.view"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Server stats" } } }
             },
             "/api/v1/servers/{id}/yaml": {
                 "get": { "tags": ["Servers"], "operationId": "getServerYaml", "summary": "Render generated Kubernetes manifests YAML", "x-required-permissions": ["server.view"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Manifest YAML" } } }

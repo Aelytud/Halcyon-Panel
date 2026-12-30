@@ -38,6 +38,8 @@
     STATUS_WORD,
     formatMi,
     formatUptime,
+    gameVersion,
+    playersText,
     isTransitioning,
     statsView,
     primaryAddress,
@@ -399,7 +401,8 @@
             <h1>{featured.name}</h1>
             <p class="hl-hero-facts">
               <span class="hl-state" data-s={featured.status}>{STATUS_WORD[featured.status] ?? featured.status}</span>
-              <span>{fg.name}</span>
+              <span>{[fg.name, gameVersion(featured, fst)].filter(Boolean).join(' ')}</span>
+              {#if playersText(fst)}<span title={fst?.game?.online.join(', ')}>{playersText(fst)}</span>{/if}
               {#if featured.activeNode}<span>on {featured.activeNode}</span>{/if}
               {#if fst?.startedAt}<span>up {formatUptime(fst.startedAt)}</span>{/if}
             </p>
@@ -510,7 +513,7 @@
             <div class="hl-card-body">
               <div class="hl-card-title">
                 <a href={`/servers/${srv.id}`}><strong>{srv.name}</strong></a>
-                <span><span class="hl-state" data-s={srv.status}>{STATUS_WORD[srv.status] ?? srv.status}</span> · {g.name} · {srv.activeNode || srv.preferredNode || 'any node'}</span>
+                <span><span class="hl-state" data-s={srv.status}>{STATUS_WORD[srv.status] ?? srv.status}</span> · {[g.name, gameVersion(srv, stats[srv.id])].filter(Boolean).join(' ')} · {srv.activeNode || srv.preferredNode || 'any node'}</span>
               </div>
               <div class="hl-card-actions">
                 {#if canPowerServer(srv) && (srv.status === 'running' || srv.status === 'degraded')}
@@ -527,7 +530,7 @@
             <div class="hl-card-foot">
               {#if addr}<CopyValue value={addr} label="Copy address" />{:else}<span class="u-muted">No public address</span>{/if}
               {#if v.cpuPct !== null && v.memoryMi !== null}
-                <span class="hl-mini">{v.cpuPct} % CPU · {pair(v.memoryMi, v.memoryLimitMi)}</span>
+                <span class="hl-mini" title={stats[srv.id]?.game?.online.join(', ')}>{playersText(stats[srv.id]) ? `${playersText(stats[srv.id])} · ` : ''}{v.cpuPct} % CPU · {pair(v.memoryMi, v.memoryLimitMi)}</span>
               {:else if srv.status !== 'stopped' && (srv.statusMessage || srv.clusterWarning)}
                 <span class="hl-mini hl-note">{said(srv.statusMessage) || srv.clusterWarning}</span>
               {:else}
@@ -547,7 +550,7 @@
               <span class="sv-glyph"><ServerIcon server={srv} /></span>
               <span class="sv-title">
                 <strong>{srv.name}</strong>
-                <span class="u-muted">{gameOf(srv.templateSlug).name} · {srv.activeNode || srv.preferredNode || 'auto'}{srv.ownerName ? ` · ${srv.ownerName}` : ''}</span>
+                <span class="u-muted">{[gameOf(srv.templateSlug).name, gameVersion(srv, stats[srv.id])].filter(Boolean).join(' ')} · {srv.activeNode || srv.preferredNode || 'auto'}{srv.ownerName ? ` · ${srv.ownerName}` : ''}</span>
               </span>
             </a>
             <div class="sv-addr">
@@ -563,6 +566,7 @@
             </div>
             <div class="sv-state">
               <Status tone={statusTone(srv.status)} busy={isTransitioning(srv.status)}>{STATUS_WORD[srv.status] ?? srv.status}</Status>
+              {#if playersText(stats[srv.id])}<span class="u-muted sv-players" title={stats[srv.id]?.game?.online.join(', ')}>{playersText(stats[srv.id])}</span>{/if}
             </div>
             <div class="sv-actions">
               {#if canPowerServer(srv)}
@@ -730,6 +734,7 @@
   .sv-res-num { font-family: var(--font-figure); font-variant-numeric: tabular-nums; color: var(--ink); }
   .sv-res-head { display: flex; justify-content: space-between; gap: var(--space-2); font-size: 12px; color: var(--ink); white-space: nowrap; }
   .sv-state { display: flex; flex-direction: column; gap: 2px; }
+  .sv-players { display: block; font-size: 12px; white-space: nowrap; }
   .sv-actions { display: flex; gap: var(--space-1); justify-content: flex-end; }
   .sv-addr { justify-self: start; min-width: 0; max-width: 100%; }
   .sv-addr :global(.u-copy) { max-width: 100%; }

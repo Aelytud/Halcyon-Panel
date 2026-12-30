@@ -1496,6 +1496,10 @@ impl WorkloadDriver for K8sPodDriver {
             .and_then(|r| r.started_at.as_ref())
             .and_then(|t| DateTime::parse_from_rfc3339(&t.0.to_string()).ok())
             .map(|dt| dt.with_timezone(&chrono::Utc));
+        // Asked only while the game runs, not during the installation
+        let game_ip = started_at
+            .and(pod.status.as_ref())
+            .and_then(|s| s.pod_ip.clone());
 
         let ar = ApiResource {
             group: "metrics.k8s.io".to_string(),
@@ -1532,6 +1536,8 @@ impl WorkloadDriver for K8sPodDriver {
                     memory_bytes,
                     restart_count,
                     started_at,
+                    game_ip,
+                    game: None,
                 })
             }
             Ok(None) | Err(kube::Error::Api(_)) => Ok(ServerStats {
@@ -1541,6 +1547,8 @@ impl WorkloadDriver for K8sPodDriver {
                 memory_bytes: None,
                 restart_count,
                 started_at,
+                game_ip,
+                game: None,
             }),
             Err(err) => Err(RuntimeError::Kube(err)),
         }

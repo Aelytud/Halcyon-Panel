@@ -129,6 +129,6 @@ spec:
       fi
       mkdir -p Resources/Client Resources/Server
   query:
-    protocol: none
+    protocol: beammp
   mods:
     providers: []
