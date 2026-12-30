@@ -59,6 +59,8 @@
   import { api } from '$lib/api/client.js';
   import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
   import { getNodes, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
+  import AutoBackup from '$lib/components/AutoBackup.svelte';
+  import { DEFAULT_KEEP, keepOf, keepOptions } from '$lib/autobackup.js';
   import ServerBanner from '$lib/components/ServerBanner.svelte';
   import ServerAddress from '$lib/components/ServerAddress.svelte';
   import { quotaOf, roomOf, tooBig } from '$lib/quota.js';
@@ -1058,6 +1060,7 @@
   let schedCron = $state('0 4 * * *');
   let schedAction = $state<ScheduleRecord['action']>('backup');
   let schedCommand = $state('');
+  let schedKeep = $state(String(DEFAULT_KEEP));
   let schedEnabled = $state(true);
   let savingSchedule = $state(false);
   let deleteSchedule = $state<ScheduleRecord | null>(null);
@@ -1076,6 +1079,7 @@
     schedCron = sc?.cronExpr ?? '0 4 * * *';
     schedAction = sc?.action ?? 'backup';
     schedCommand = typeof sc?.payload?.command === 'string' ? sc.payload.command : '';
+    schedKeep = String(sc?.action === 'backup' ? keepOf(sc.payload) : DEFAULT_KEEP);
     schedEnabled = sc?.enabled ?? true;
     scheduleDrawer = true;
   }
@@ -1083,7 +1087,7 @@
   async function saveSchedule(): Promise<void> {
     if (!schedName.trim()) return;
     savingSchedule = true;
-    const body = { name: schedName.trim(), cronExpr: schedCron.trim(), timezone: HERE, action: schedAction, payload: schedAction === 'command' ? { command: schedCommand.trim() } : {}, enabled: schedEnabled };
+    const body = { name: schedName.trim(), cronExpr: schedCron.trim(), timezone: HERE, action: schedAction, payload: schedAction === 'command' ? { command: schedCommand.trim() } : schedAction === 'backup' ? { keep: Number(schedKeep) } : {}, enabled: schedEnabled };
     try {
       if (scheduleId) {
         const u = await api.patch<ScheduleRecord>(`/servers/${serverId}/schedules/${scheduleId}`, body);
@@ -1714,13 +1718,18 @@
         <p class="u-muted">A backup is a copy of the whole volume. Make one before an update or a big change to the world.</p>
         {#if canBackups}<Button size="sm" variant="primary" icon="plus" onclick={() => ((backupName = ''), (backupOpen = true))}>Make a backup</Button>{/if}
       </div>
+      {#if canSchedules && arrived.schedules}
+        <AutoBackup {serverId} {schedules} here={HERE} onsaved={(u) => (schedules = schedules.some((x) => x.id === u.id) ? schedules.map((x) => (x.id === u.id ? u : x)) : [...schedules, u])} onedit={editSchedule} onshowall={() => setTab('schedules')} />
+      {:else if canSchedules && loadErrors.schedules}
+        {@render notLoaded('schedules', 'Automatic backups could not be loaded', loadSchedules)}
+      {/if}
       {#if loadErrors.backups && !backups.length}{@render notLoaded('backups', 'Backups could not be loaded', loadBackups)}{:else}
       <Table columns={backupColumns} rows={backups} loading={!arrived.backups} skeletonRows={3} rowKey={(b) => b.id}>
         {#snippet rowActions(b)}
           {#if canBackups}<Button size="sm" variant="ghost" disabled={backupBusy(b)} onclick={() => (deleteBackup = b)}>Delete</Button>{/if}
         {/snippet}
         {#snippet empty()}
-          <EmptyState title="No backups yet" description="Make one now, or let a schedule make one every night." />
+          <EmptyState title="No backups yet" description={canSchedules ? 'Make one now, or turn on automatic backups.' : 'Make one before an update or a big change.'} />
         {/snippet}
       </Table>
       {/if}
@@ -2056,8 +2065,9 @@
 <Drawer open={scheduleDrawer} title={scheduleId ? 'Edit schedule' : 'New schedule'} description="What Halcyon does, and when." size="md" onclose={() => (scheduleDrawer = false)}>
   <div class="sd-grant">
     <Input bind:value={schedName} label="Name" placeholder="Nightly backup" />
-    <Select value={schedAction} label="What" options={ACTIONS} hint={schedAction === 'backup' ? 'The newest 30 are kept, older ones are deleted. Backups you make yourself stay.' : undefined} onchange={(v) => (schedAction = v as ScheduleRecord['action'])} />
+    <Select value={schedAction} label="What" options={ACTIONS} onchange={(v) => (schedAction = v as ScheduleRecord['action'])} />
     <Reveal when={schedAction === 'command'}><Input bind:value={schedCommand} label="Command" placeholder="say Restarting in 5 minutes" mono /></Reveal>
+    <Reveal when={schedAction === 'backup'}><Select bind:value={schedKeep} label="Keep" options={keepOptions(Number(schedKeep))} hint="Older automatic backups are deleted. Backups you make yourself stay." /></Reveal>
     <CronInput bind:value={schedCron} label="When" />
     <Switch bind:checked={schedEnabled} label="On" description="Paused schedules stay saved but do not run." />
   </div>

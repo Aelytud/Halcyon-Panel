@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::audit::record_audit;
 use crate::quotas::check_unattended_start_quota;
-use crate::routes::ops::check_backup_count;
+use crate::routes::ops::{backups_kept, check_backup_count};
 use crate::routes::servers::{load_server_record, load_template_by_id_or_slug, status_to_str};
 use crate::state::AppState;
 
@@ -198,8 +198,6 @@ pub fn spawn_dns_reconciler(state: AppState, shutdown: CancellationToken) {
         }
     });
 }
-
-const SCHEDULED_BACKUPS_KEPT: usize = 30;
 
 pub fn spawn_schedule_runner(state: AppState, shutdown: CancellationToken) {
     tokio::spawn(async move {
@@ -408,7 +406,8 @@ async fn execute_scheduled_action(
     Ok(())
 }
 
-/// Deletes what is older than the newest [`SCHEDULED_BACKUPS_KEPT`] usable backups a schedule made.
+/// Deletes what is older than the newest usable backups the schedules of the server want kept. They
+/// share one pile, so the schedule that keeps the most decides.
 /// Broken ones do not count, so they never push out the last good one.
 async fn prune_scheduled_backups(
     state: &AppState,
@@ -426,8 +425,19 @@ async fn prune_scheduled_backups(
     .fetch_all(&state.db)
     .await
     .map_err(|e| e.to_string())?;
+    let payloads: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT payload FROM schedules WHERE server_id = $1 AND action = 'backup' AND enabled",
+    )
+    .bind(server.id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    // None left means it was paused or deleted while the backup was made: nothing is cleaned up.
+    let Some(keep) = payloads.iter().map(backups_kept).max() else {
+        return Ok(());
+    };
     let usable = |name: &str| snapshots.get(name).is_some_and(|s| s.ready_to_use);
-    for (id, name) in outdated_backups(rows, usable) {
+    for (id, name) in outdated_backups(rows, keep, usable) {
         if let Some(name) = name {
             driver
                 .delete_volume_snapshot(server, &name)
@@ -446,12 +456,13 @@ async fn prune_scheduled_backups(
 /// `rows` start with the newest.
 fn outdated_backups(
     rows: Vec<(Uuid, Option<String>)>,
+    keep: usize,
     usable: impl Fn(&str) -> bool,
 ) -> Vec<(Uuid, Option<String>)> {
     let mut kept = 0;
     rows.into_iter()
         .filter(|(_, name)| {
-            if kept >= SCHEDULED_BACKUPS_KEPT {
+            if kept >= keep {
                 return true;
             }
             kept += usize::from(name.as_deref().is_some_and(&usable));
@@ -470,11 +481,11 @@ mod tests {
         let good = |name: &str| name.starts_with("good");
 
         let mut rows: Vec<_> = (0..60).map(|n| row(n, "bad")).collect();
-        rows.extend((0..SCHEDULED_BACKUPS_KEPT).map(|n| row(n, "good")));
-        assert_eq!(outdated_backups(rows.clone(), good), []);
+        rows.extend((0..14).map(|n| row(n, "good")));
+        assert_eq!(outdated_backups(rows.clone(), 14, good), []);
 
         let old = [row(98, "bad"), row(99, "good")];
         rows.extend(old.clone());
-        assert_eq!(outdated_backups(rows, good), old);
+        assert_eq!(outdated_backups(rows, 14, good), old);
     }
 }

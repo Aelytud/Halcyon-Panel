@@ -852,6 +852,36 @@ fn validate_schedule_action(action: &str) -> Result<(), AppError> {
     }
 }
 
+const DEFAULT_BACKUPS_KEPT: usize = 30;
+/// Leaves room below [`MAX_BACKUPS`] for the backups people make themselves.
+const MAX_BACKUPS_KEPT: u64 = 60;
+
+/// How many of its backups a schedule keeps, from `payload.keep`.
+pub fn backups_kept(payload: &serde_json::Value) -> usize {
+    payload
+        .get("keep")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|n| (1..=MAX_BACKUPS_KEPT).contains(n))
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(DEFAULT_BACKUPS_KEPT)
+}
+
+fn validate_schedule_payload(action: &str, payload: &serde_json::Value) -> Result<(), AppError> {
+    let valid = match payload.get("keep") {
+        Some(keep) if action == "backup" => keep
+            .as_u64()
+            .is_some_and(|n| (1..=MAX_BACKUPS_KEPT).contains(&n)),
+        _ => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(AppError::BadRequest(format!(
+            "payload.keep must be a whole number from 1 to {MAX_BACKUPS_KEPT}"
+        )))
+    }
+}
+
 pub async fn list_schedules(
     CurrentUser(principal): CurrentUser,
     State(state): State<AppState>,
@@ -905,6 +935,7 @@ pub async fn create_schedule(
     CronSchedule::parse(&req.cron_expr).map_err(AppError::BadRequest)?;
     validate_timezone(&req.timezone).map_err(AppError::BadRequest)?;
     validate_schedule_action(&req.action)?;
+    validate_schedule_payload(&req.action, &req.payload)?;
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schedules WHERE server_id = $1")
         .bind(id)
         .fetch_one(&state.db)
@@ -1006,6 +1037,7 @@ pub async fn update_schedule(
         None => existing.get("action"),
     };
     let payload = req.payload.unwrap_or_else(|| existing.get("payload"));
+    validate_schedule_payload(&action, &payload)?;
     let enabled = req.enabled.unwrap_or_else(|| existing.get("enabled"));
 
     let row = sqlx::query(
@@ -1144,6 +1176,20 @@ mod tests {
     use chrono::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_schedule_keeps_what_it_says() {
+        use serde_json::json;
+        assert_eq!(backups_kept(&json!({ "keep": 7 })), 7);
+        for old in [json!({}), json!(null), json!({ "keep": 0 })] {
+            assert_eq!(backups_kept(&old), DEFAULT_BACKUPS_KEPT);
+        }
+        assert!(validate_schedule_payload("backup", &json!({ "keep": 60 })).is_ok());
+        assert!(validate_schedule_payload("backup", &json!({})).is_ok());
+        for bad in [json!(0), json!(61), json!(-1), json!("7"), json!(1.5)] {
+            assert!(validate_schedule_payload("backup", &json!({ "keep": bad })).is_err());
+        }
+    }
 
     #[test]
     fn a_backup_is_done_only_when_its_snapshot_is_usable() {
