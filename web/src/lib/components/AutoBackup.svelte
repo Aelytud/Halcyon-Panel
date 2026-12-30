@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Button, Input, Reveal, Select, Switch, describeCron, errorMessage, nextRuns, pushToast } from '@aelytud/kronos-ui';
+  import { Button, Reveal, Select, Switch, TimePicker, describeCron, errorMessage, nextRuns, pushToast } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { DEFAULT_KEEP, EVERY_DAY, cronOf, keepOf, keepOptions, planOf } from '$lib/autobackup.js';
   import type { ScheduleRecord } from '$lib/types/halcyon.js';
@@ -83,15 +83,15 @@
   <Reveal when={on}>
     {#if saved}
       <form class="ab-form" onsubmit={(e) => (e.preventDefault(), void save())}>
-        <div class="ab-field" role="group" aria-label="Days">
-          <span class="ab-label">Days</span>
+        <div class="u-field" role="group" aria-label="Days">
+          <span class="u-field-label">Days</span>
           <div class="ab-days">
             {#each DAYS as [day, short, name] (day)}
               <button type="button" aria-pressed={days.includes(day)} aria-label={name} onclick={() => toggleDay(day)}>{short}</button>
             {/each}
           </div>
         </div>
-        <div class="ab-time"><Input type="time" required bind:value={time} label="Time" /></div>
+        <div class="ab-time"><TimePicker bind:value={time} label="Time" step={5} zone="" /></div>
         <div class="ab-keep"><Select bind:value={keep} label="Keep" options={keepOptions(savedKeep)} /></div>
         {#if dirty}
           <div class="ab-actions">
@@ -116,8 +116,6 @@
 <style>
   .ab { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--space-5); box-shadow: inset 0 0 0 1px var(--line-strong); border-radius: var(--radius-md); background: var(--bg-100); }
   .ab-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-4); padding-top: var(--space-2); }
-  .ab-field { display: flex; flex-direction: column; gap: 6px; }
-  .ab-label { font-size: 13px; line-height: 18px; font-weight: 500; }
   .ab-days { display: flex; flex-wrap: wrap; gap: var(--space-1); }
   .ab-days button { min-width: 44px; height: var(--control-md); padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: none; color: var(--ink-muted); font: inherit; font-size: 13px; cursor: pointer; }
   .ab-days button:hover { border-color: var(--control-border-hover); }
