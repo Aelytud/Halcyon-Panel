@@ -105,4 +105,7 @@ RFC 9457 problem+json.
 | GET | `/api/v1/servers/{id}/yaml` | Rendered Kubernetes manifests |
 | GET (WebSocket) | `/api/v1/servers/{id}/console` | Interactive console |
 | GET, PUT, DELETE | `/api/v1/servers/{id}/files` | File manager (`?path=`) |
+| GET, PATCH | `/api/v1/servers/{id}/players` | Whitelist and blacklist of a Minecraft server, whitelist on or off |
+| POST, PUT, DELETE | `/api/v1/servers/{id}/players/{list}/*` | Players and player groups of one list |
+| GET, POST, PUT, DELETE | `/api/v1/player-groups` | Groups of players used on several servers |
 | GET, POST, DELETE | `/api/v1/rbac/*` | Permissions, roles, groups, users, group → role mappings |

@@ -330,6 +330,8 @@ export interface GameTemplateSpec {
     variables: TemplateVariable[];
     /** SRV lookup the game client does, e.g. Minecraft `_minecraft._tcp`. */
     dns?: { srv?: { service: string; port: string } | null };
+    /** How the game answers questions about itself. */
+    query?: { protocol: string };
   };
 }
 
@@ -617,3 +619,35 @@ export const STATUS_WORD: Record<string, string> = {
   failed: 'Down',
   unknown: 'Unknown'
 };
+
+export type PlayerListName = "whitelist" | "blacklist";
+
+/** `GET /api/v1/player-groups`: Minecraft players used together on several servers. */
+export interface PlayerGroup {
+  id: string;
+  name: string;
+  ownerName?: string | null;
+  players: string[];
+  servers: { serverId: string; serverName: string; list: PlayerListName }[];
+}
+
+export interface PlayerListView {
+  /** Added one by one, without those of the groups. */
+  players: string[];
+  groups: { id: string; name: string; ownerName?: string | null; canEdit: boolean; players: string[] }[];
+  /** The game did not take these names, or did not let go of them. */
+  notAdded: string[];
+  notRemoved: string[];
+}
+
+/** `GET /api/v1/servers/{id}/players` */
+export interface ServerPlayers {
+  supported: boolean;
+  /** `null`: the game was not looked at yet. */
+  whitelistOn: boolean | null;
+  /** Changes the game does not have yet. */
+  pending: boolean;
+  checkedAt?: string | null;
+  whitelist: PlayerListView;
+  blacklist: PlayerListView;
+}

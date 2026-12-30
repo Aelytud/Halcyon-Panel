@@ -129,6 +129,15 @@
         shortcut: 'g n'
       });
     }
+    if (hasPerm('server.console.write')) {
+      gameItems.push({
+        label: 'Player groups',
+        icon: 'users',
+        href: '/players',
+        active: currentPath.startsWith('/players'),
+        shortcut: 'g p'
+      });
+    }
     if (hasAnyPerm('server.view', 'server.create', 'template.manage', 'egg.import')) {
       gameItems.push({
         label: 'Templates & eggs',

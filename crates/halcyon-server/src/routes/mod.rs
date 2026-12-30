@@ -1,6 +1,7 @@
 pub mod access;
 pub mod nodes;
 pub mod ops;
+pub mod players;
 pub mod rbac;
 pub mod servers;
 pub mod templates;
@@ -163,6 +164,34 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/servers/{id}/config/apply",
             post(ops::apply_config_files),
+        )
+        .route(
+            "/api/v1/player-groups",
+            get(players::list_groups).post(players::create_group),
+        )
+        .route(
+            "/api/v1/player-groups/{id}",
+            axum::routing::put(players::update_group).delete(players::delete_group),
+        )
+        .route(
+            "/api/v1/servers/{id}/players",
+            get(players::get_players).patch(players::update_players),
+        )
+        .route(
+            "/api/v1/servers/{id}/players/retry",
+            post(players::retry_players),
+        )
+        .route(
+            "/api/v1/servers/{id}/players/{list}",
+            post(players::add_players),
+        )
+        .route(
+            "/api/v1/servers/{id}/players/{list}/{name}",
+            delete(players::remove_player),
+        )
+        .route(
+            "/api/v1/servers/{id}/players/{list}/groups/{group_id}",
+            axum::routing::put(players::add_list_group).delete(players::remove_list_group),
         )
         .route("/api/v1/servers/{id}/mods", get(ops::list_mods))
         .route("/api/v1/servers/{id}/mods/{name}", delete(ops::delete_mod))

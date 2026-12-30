@@ -15,6 +15,7 @@ pub mod error;
 pub mod game_query;
 pub mod networking;
 pub mod openapi;
+pub mod players;
 pub mod quotas;
 pub mod rbac_store;
 pub mod reconciler;

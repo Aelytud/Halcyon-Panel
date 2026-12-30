@@ -59,6 +59,7 @@
   import { api } from '$lib/api/client.js';
   import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
   import { getNodes, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
+  import PlayerLists from '$lib/components/PlayerLists.svelte';
   import AutoBackup from '$lib/components/AutoBackup.svelte';
   import { DEFAULT_KEEP, keepOf, keepOptions } from '$lib/autobackup.js';
   import ServerBanner from '$lib/components/ServerBanner.svelte';
@@ -1299,6 +1300,16 @@
     'server.port.add': 'Added a port',
     'server.port.delete': 'Removed a port',
     'server.mod.delete': 'Removed a mod',
+    'server.whitelist.on': 'Turned the whitelist on',
+    'server.whitelist.off': 'Turned the whitelist off',
+    'server.whitelist.add': 'Added to the whitelist',
+    'server.whitelist.remove': 'Removed from the whitelist',
+    'server.whitelist.group.add': 'Added a group to the whitelist',
+    'server.whitelist.group.remove': 'Removed a group from the whitelist',
+    'server.blacklist.add': 'Added to the blacklist',
+    'server.blacklist.remove': 'Removed from the blacklist',
+    'server.blacklist.group.add': 'Added a group to the blacklist',
+    'server.blacklist.group.remove': 'Removed a group from the blacklist',
     'server.permission.upsert': 'Shared the server',
     'server.permission.delete': 'Removed access'
   };
@@ -1333,10 +1344,13 @@
     if (tab === 'activity') void loadAudit();
   });
 
+  /** Only Minecraft has a whitelist and blacklist Halcyon can change. */
+  const hasPlayers = $derived(template?.spec.spec.query?.protocol === 'minecraft');
   // Tabs somebody may not use at all are left out, instead of showing an empty list.
   const tabs = $derived<TabItem[]>([
     { value: 'console', label: 'Console' },
     ...(canReadFiles || !server ? [{ value: 'files', label: 'Files' }] : []),
+    ...(hasPlayers ? [{ value: 'players', label: 'Players' }] : []),
     ...(canBackups || !server ? [{ value: 'backups', label: 'Backups', count: backups.length || undefined }] : []),
     ...(canSchedules || !server ? [{ value: 'schedules', label: 'Schedules', count: schedules.length || undefined }] : []),
     { value: 'mods', label: 'Mods', count: mods.length || undefined },
@@ -1713,6 +1727,8 @@
         </FileBrowser>
         {#if canWriteFiles}<p class="u-muted sd-hint sd-drop">Drop files onto the list to upload them here.</p>{/if}
       {/if}
+    {:else if tab === 'players'}
+      <PlayerLists {serverId} {running} canEdit={canConsole} />
     {:else if tab === 'backups'}
       <div class="sd-users-head">
         <p class="u-muted">A backup is a copy of the whole volume. Make one before an update or a big change to the world.</p>

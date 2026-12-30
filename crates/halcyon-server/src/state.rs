@@ -26,6 +26,7 @@ pub struct AppState {
     pub game_info: Arc<dashmap::DashMap<Uuid, (Instant, Option<GameInfo>)>>,
     rate_limits: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
     quota_locks: Arc<dashmap::DashMap<Uuid, Arc<Mutex<()>>>>,
+    player_locks: Arc<dashmap::DashMap<Uuid, Arc<Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -53,6 +54,7 @@ impl AppState {
             game_info: Arc::default(),
             rate_limits: Arc::new(Mutex::new(HashMap::new())),
             quota_locks: Arc::default(),
+            player_locks: Arc::default(),
         }
     }
 
@@ -61,6 +63,18 @@ impl AppState {
     pub async fn quota_lock(&self, owner_id: Uuid) -> OwnedMutexGuard<()> {
         let lock = self.quota_locks.entry(owner_id).or_default().clone();
         lock.lock_owned().await
+    }
+
+    /// Held while the player lists of a server are brought into its game.
+    pub async fn player_lock(&self, server_id: Uuid) -> OwnedMutexGuard<()> {
+        let lock = self.player_locks.entry(server_id).or_default().clone();
+        lock.lock_owned().await
+    }
+
+    pub fn player_sync_busy(&self, server_id: Uuid) -> bool {
+        self.player_locks
+            .get(&server_id)
+            .is_some_and(|lock| lock.try_lock().is_err())
     }
 
     /// Sliding one-minute window per `key`; `false` when the limit is reached.

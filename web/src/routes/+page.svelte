@@ -361,8 +361,6 @@
       breadcrumbs={[{ label: 'Game servers' }]}
       title="Servers"
       description="Create, start, and monitor game servers on the cluster."
-      loading={loading}
-      meta={arrived ? [{ value: servers.length, label: servers.length === 1 ? 'server' : 'servers' }] : []}
     >
       {#snippet actions()}
         <Segmented items={[{ value: 'cards', label: 'Covers' }, { value: 'list', label: 'List' }]} value={view} onchange={setView} />
@@ -604,7 +602,8 @@
 
   /* Featured server */
   .hl-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: 1fr; align-items: end; row-gap: var(--space-6); column-gap: var(--space-6); min-height: 300px; padding: var(--space-6) var(--space-8) var(--space-8); border-radius: 18px; overflow: hidden; color: white; isolation: isolate; background: black; }
-  .hl-hero-art { position: absolute; inset: 0; z-index: -2; }
+  /* One pixel inside: at the rounded edge the picture would shine through the shade above it. */
+  .hl-hero-art { position: absolute; inset: 1px; z-index: -2; border-radius: 17px; }
   .hl-hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(0 0 0 / 0.36), transparent 34%), linear-gradient(90deg, rgb(0 0 0 / 0.78), rgb(0 0 0 / 0.3) 62%, rgb(0 0 0 / 0.52)), linear-gradient(0deg, rgb(0 0 0 / 0.68), transparent 58%); }
   .hl-hero h1 { margin: 0; font-size: 44px; font-weight: 650; line-height: 1.05; letter-spacing: -0.03em; overflow-wrap: anywhere; }
   .hl-hero-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); margin: var(--space-2) 0 0; font-size: 14px; color: rgb(255 255 255 / 0.8); }
@@ -704,7 +703,7 @@
   }
   /* One grid for the whole list: every row uses the same fixed columns, so addresses, numbers,
      states and buttons line up from row to row. */
-  .sv-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(200px, 1fr) 210px minmax(200px, 320px) 110px 216px; position: relative; border-radius: var(--radius-md); background: var(--bg-100); overflow: hidden; }
+  .sv-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(200px, 1fr) minmax(210px, max-content) minmax(200px, 320px) 110px 216px; position: relative; border-radius: var(--radius-md); background: var(--bg-100); overflow: hidden; }
   .sv-list::after { content: ''; position: absolute; inset: 0; z-index: 2; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line-strong); pointer-events: none; }
   .sv-row {
     position: relative;
@@ -736,12 +735,13 @@
   .sv-state { display: flex; flex-direction: column; gap: 2px; }
   .sv-players { display: block; font-size: 12px; white-space: nowrap; }
   .sv-actions { display: flex; gap: var(--space-1); justify-content: flex-end; }
-  .sv-addr { justify-self: start; min-width: 0; max-width: 100%; }
+  .sv-addr { justify-self: end; min-width: 0; max-width: 440px; }
   .sv-addr :global(.u-copy) { max-width: 100%; }
   @media (max-width: 1100px) {
     .sv-list { grid-template-columns: 1fr auto; }
     .sv-row { grid-template-columns: 1fr auto; }
     .sv-addr, .sv-stats { grid-column: 1 / -1; }
+    .sv-addr { justify-self: start; max-width: 100%; }
     .sv-state { grid-row: 1; grid-column: 2; }
     .sv-actions { grid-column: 1 / -1; justify-content: flex-start; }
   }

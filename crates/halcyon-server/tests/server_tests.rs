@@ -99,6 +99,8 @@ async fn every_domain_route_requires_authentication() {
         "/api/v1/nodes",
         "/api/v1/templates",
         "/api/v1/servers",
+        "/api/v1/player-groups",
+        "/api/v1/servers/00000000-0000-0000-0000-000000000001/players",
         "/api/v1/servers/00000000-0000-0000-0000-000000000001/share-targets",
         "/api/v1/rbac/groups",
         "/api/v1/rbac/permissions",

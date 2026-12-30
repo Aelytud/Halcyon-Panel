@@ -132,6 +132,7 @@ async fn serve(source: Source) -> anyhow::Result<()> {
     halcyon_server::reconciler::spawn_status_reconciler(state.clone(), shutdown.clone());
     halcyon_server::reconciler::spawn_dns_reconciler(state.clone(), shutdown.clone());
     halcyon_server::reconciler::spawn_schedule_runner(state.clone(), shutdown.clone());
+    halcyon_server::players::spawn_player_sync(state.clone(), shutdown.clone());
 
     server.serve(auth.install(router(state)), shutdown).await
 }
