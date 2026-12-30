@@ -66,6 +66,28 @@ pub struct VolumeSnapshotStatus {
     pub error: Option<String>,
 }
 
+/// What a game takes over from Halcyon right before it starts. `None` leaves that part alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GameFiles {
+    pub settings: Option<GameSettingsFile>,
+    pub icon: Option<GameIcon>,
+}
+
+/// Lines for the settings file of the game, written once per revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameSettingsFile {
+    pub revision: Uuid,
+    pub content: String,
+}
+
+/// Picture for the server list of the game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameIcon {
+    /// `None` is the default picture, which never replaces one somebody put there.
+    pub revision: Option<Uuid>,
+    pub png: Vec<u8>,
+}
+
 pub type LogByteStream = Pin<Box<dyn Stream<Item = Result<String, RuntimeError>> + Send>>;
 
 /// Where a console log stream starts.
@@ -93,6 +115,15 @@ pub trait WorkloadDriver: Send + Sync {
     ) -> Result<(), RuntimeError>;
 
     async fn delete_server(&self, server: &Server) -> Result<(), RuntimeError>;
+
+    /// Puts these files ready for the next start of the game; a running game does not notice.
+    async fn put_game_files(
+        &self,
+        _server: &Server,
+        _files: &GameFiles,
+    ) -> Result<(), RuntimeError> {
+        Ok(())
+    }
 
     async fn power_action(
         &self,

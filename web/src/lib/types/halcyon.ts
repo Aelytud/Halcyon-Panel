@@ -651,3 +651,31 @@ export interface ServerPlayers {
   whitelist: PlayerListView;
   blacklist: PlayerListView;
 }
+
+export type GameFieldKind =
+  | { type: 'number'; min: number; max: number; unit: string }
+  | { type: 'text'; maxLength: number; lines: number }
+  | { type: 'switch' }
+  | { type: 'choice'; options: [value: string, label: string][] };
+
+export interface GameField {
+  key: string;
+  label: string;
+  description: string;
+  group: string;
+  kind: GameFieldKind;
+  default: string;
+  value: string;
+  /** What the next start takes over. */
+  wanted?: string;
+}
+
+/** `GET /api/v1/servers/{id}/game-settings` */
+export interface GameSettings {
+  supported: boolean;
+  /** Read from the running game just now. */
+  live: boolean;
+  /** `null`: never read, the values are the defaults of the game. */
+  seenAt: string | null;
+  fields: GameField[];
+}

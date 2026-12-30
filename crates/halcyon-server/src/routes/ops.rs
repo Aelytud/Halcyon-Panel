@@ -126,6 +126,7 @@ pub async fn reinstall_server(
     }
     let (_, tpl) = load_template_by_id_or_slug(&state.db, Some(server.template_id), None).await?;
     let driver = state.drivers.get(server.runtime)?;
+    crate::game_settings::prepare(&state, driver.as_ref(), &server, &tpl).await;
     let cluster_warning = match driver.reinstall_server(&server, &tpl).await {
         Ok(()) => None,
         Err(RuntimeError::ClusterUnavailable(msg)) => Some(msg),

@@ -105,6 +105,7 @@ RFC 9457 problem+json.
 | GET | `/api/v1/servers/{id}/yaml` | Rendered Kubernetes manifests |
 | GET (WebSocket) | `/api/v1/servers/{id}/console` | Interactive console |
 | GET, PUT, DELETE | `/api/v1/servers/{id}/files` | File manager (`?path=`) |
+| GET, PATCH | `/api/v1/servers/{id}/game-settings` | Settings of the game itself (`server.properties`), taken over at the next start |
 | GET, PATCH | `/api/v1/servers/{id}/players` | Whitelist and blacklist of a Minecraft server, whitelist on or off |
 | POST, PUT, DELETE | `/api/v1/servers/{id}/players/{list}/*` | Players and player groups of one list |
 | GET, POST, PUT, DELETE | `/api/v1/player-groups` | Groups of players used on several servers |

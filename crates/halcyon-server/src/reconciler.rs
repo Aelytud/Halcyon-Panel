@@ -313,6 +313,7 @@ async fn execute_scheduled_action(
         check_unattended_start_quota(&state.db, &server)
             .await
             .map_err(|e| e.to_string())?;
+        crate::game_settings::prepare(state, driver.as_ref(), &server, &tpl).await;
     }
 
     match action {

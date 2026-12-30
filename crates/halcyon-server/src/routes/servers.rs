@@ -22,6 +22,7 @@ use crate::actor::CurrentUser;
 use crate::audit::record_audit;
 use crate::domains::{DnsDomain, allowed_domains_for_actor, resolve_dns_selection};
 use crate::error::AppError;
+use crate::game_settings::{follow_rename, name_new_server, prepare};
 use crate::networking::{
     allocate_ports_in_tx, load_networking_settings, resolve_load_balancer_choice,
 };
@@ -977,6 +978,13 @@ Picture::Icon => "INSERT INTO server_icons (server_id, revision, image) VALUES (
         .await?;
         Some(revision)
     };
+    if matches!(picture, Picture::Icon)
+        && let Ok(driver) = state.drivers.get(server.runtime)
+    {
+        let (_, tpl) =
+            load_template_by_id_or_slug(&state.db, Some(server.template_id), None).await?;
+        prepare(state, driver.as_ref(), &server, &tpl).await;
+    }
     record_audit(
         &state.db,
         Some(principal.user_id),
@@ -1347,6 +1355,8 @@ pub async fn create_server(
 
     let (mut server, ctx) = load_server_with_ctx(&state.db, server_id).await?;
     let mut cluster_warning = None;
+    name_new_server(&state, &server, &tpl).await;
+    prepare(&state, driver.as_ref(), &server, &tpl).await;
     match driver.ensure_server(&server, &tpl).await {
         Ok(()) => {
             let _ = enrich_live_status(&state, &mut server).await;
@@ -1682,6 +1692,7 @@ pub async fn update_server(
     let (mut server, ctx) = load_server_with_ctx(&state.db, id).await?;
     let mut cluster_warning = None;
     if let Ok(driver) = state.drivers.get(server.runtime) {
+        follow_rename(&state, driver.as_ref(), &server, &tpl, &existing.name).await;
         match driver.ensure_server(&server, &tpl).await {
             Ok(()) => {
                 let _ = enrich_live_status(&state, &mut server).await;
@@ -1839,6 +1850,9 @@ pub async fn power_server(
         PowerAction::Stop | PowerAction::Kill => ServerStatus::Stopping,
     };
 
+    if matches!(req.action, PowerAction::Start | PowerAction::Restart) {
+        prepare(&state, driver.as_ref(), &server, &tpl).await;
+    }
     let cluster_warning = match driver.power_action(&server, &tpl, req.action).await {
         Ok(()) => None,
         Err(RuntimeError::ClusterUnavailable(msg)) => Some(msg),

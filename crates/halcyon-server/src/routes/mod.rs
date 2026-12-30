@@ -1,4 +1,5 @@
 pub mod access;
+pub mod game_settings;
 pub mod nodes;
 pub mod ops;
 pub mod players;
@@ -172,6 +173,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/player-groups/{id}",
             axum::routing::put(players::update_group).delete(players::delete_group),
+        )
+        .route(
+            "/api/v1/servers/{id}/game-settings",
+            get(game_settings::get_game_settings).patch(game_settings::update_game_settings),
         )
         .route(
             "/api/v1/servers/{id}/players",

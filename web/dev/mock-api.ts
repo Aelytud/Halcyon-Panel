@@ -626,6 +626,24 @@ r.post('/api/v1/servers/:id/players/:list', changePlayers((l, p, body) => (l[p.l
 r.put('/api/v1/servers/:id/players/:list/groups/:g', changePlayers((l, p) => l[p.list].groups.push(p.g)));
 r.delete('/api/v1/servers/:id/players/:list/groups/:g', changePlayers((l, p) => (l[p.list].groups = l[p.list].groups.filter((g: string) => g !== p.g))));
 r.delete('/api/v1/servers/:id/players/:list/:name', changePlayers((l, p) => (l[p.list].players = l[p.list].players.filter((n: string) => n !== p.name))));
+// Game settings: a change waits until the server is started again.
+const gameFields: any[] = [
+  ['Server list', 'motd', 'Description', 'The text under the name of the server, up to two lines.', { type: 'text', maxLength: 200, lines: 2 }, 'A quiet world for §6friends§r\n§aNew season since May'],
+  ['Server list', 'hide-online-players', 'Hide who is playing', 'The list shows how many play, but no names.', { type: 'switch' }, 'false'],
+  ['Players', 'max-players', 'Slots', 'How many can play at the same time.', { type: 'number', min: 1, max: 1000, unit: '' }, '20'],
+  ['Players', 'player-idle-timeout', 'Kick when idle', 'Minutes without a move until a player is kicked. 0 never kicks.', { type: 'number', min: 0, max: 1440, unit: 'min' }, '0'],
+  ['Players', 'online-mode', 'Check accounts', 'Only real Minecraft accounts can join. Without it anybody can join under any name.', { type: 'switch' }, 'true'],
+  ['Distance and speed', 'view-distance', 'Render distance', 'How far players see. Every step needs clearly more memory and CPU.', { type: 'number', min: 3, max: 32, unit: 'chunks' }, '10'],
+  ['Distance and speed', 'simulation-distance', 'Simulation distance', 'How far around players animals, plants and machines keep going.', { type: 'number', min: 3, max: 32, unit: 'chunks' }, '8'],
+  ['World and rules', 'difficulty', 'Difficulty', 'How strong monsters are and how much hunger hurts.', { type: 'choice', options: [['peaceful', 'Peaceful'], ['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']] }, 'normal'],
+  ['World and rules', 'pvp', 'Players can hurt each other', '', { type: 'switch' }, 'true'],
+  ['World and rules', 'spawn-protection', 'Protected spawn', 'Blocks around the spawn only operators can change. 0 protects nothing.', { type: 'number', min: 0, max: 1000, unit: 'blocks' }, '16'],
+  ['Resource pack', 'resource-pack', 'Address', 'Link to a resource pack players are offered when they join.', { type: 'text', maxLength: 500, lines: 1 }, '']
+].map(([group, key, label, description, kind, value]) => ({ group, key, label, description, kind, default: value, value }));
+const gameWanted = new Map<string, Record<string, string>>();
+const gameDto = (id: string, modes: Set<string>) => ({ supported: find(id).templateSlug.includes('minecraft'), live: find(id).status === 'running', seenAt: modes.has('empty') ? null : iso(), fields: gameFields.map((f) => { const wanted = gameWanted.get(id)?.[f.key]; return wanted === undefined || wanted === f.value ? f : { ...f, wanted }; }) });
+r.get('/api/v1/servers/:id/game-settings', ({ params, modes }) => gameDto(params.id!, modes));
+r.patch('/api/v1/servers/:id/game-settings', ({ params, body, modes }) => { gameWanted.set(params.id!, { ...gameWanted.get(params.id!), ...body.values }); return gameDto(params.id!, modes); });
 r.get('/api/v1/servers/:id/mods', ({ modes }) => modes.has('empty') ? [] : [
   { name: 'LuckPerms-Bukkit-5.4.150.jar', path: 'plugins/LuckPerms-Bukkit-5.4.150.jar', size: 1_420_331, modified: iso(5 * DAY) },
   { name: 'a-mod-with-a-really-long-file-name-that-somebody-exported-from-a-modpack-1.21.11+build.42-SNAPSHOT.jar', path: 'mods/a-mod.jar', size: 88_420_331, modified: iso(50 * DAY) }

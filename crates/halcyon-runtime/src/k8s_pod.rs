@@ -6,26 +6,29 @@ use chrono::DateTime;
 use futures::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 use futures::stream;
 use halcyon_core::dns::{DnsConfig, DnsScope};
+use halcyon_core::game_settings::has_game_settings;
 use halcyon_core::{
     ClusterNode, FileEntry, GameTemplate, NodeCondition, NodeWorkload, PortExposure, PortProtocol,
     PowerAction, RuntimeKind, SchedulingMode, Server, ServerStats, ServerStatus, memory_to_mib,
     parse_memory_bytes, port_env_key,
 };
+use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
-    Affinity, Container, ContainerPort, ContainerStateTerminated, EnvVar, Event, Node,
-    NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, PersistentVolumeClaim,
-    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec,
-    PodTemplateSpec, PreferredSchedulingTerm, Probe, ResourceRequirements, Service, ServicePort,
-    ServiceSpec, TCPSocketAction, Volume, VolumeMount, VolumeResourceRequirements,
+    Affinity, ConfigMap, ConfigMapVolumeSource, Container, ContainerPort, ContainerStateTerminated,
+    EnvVar, Event, Node, NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
+    PodSecurityContext, PodSpec, PodTemplateSpec, PreferredSchedulingTerm, Probe,
+    ResourceRequirements, Service, ServicePort, ServiceSpec, TCPSocketAction, Volume, VolumeMount,
+    VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::api::{
     ApiResource, AttachParams, DeleteParams, DynamicObject, ListParams, LogParams, Patch,
-    PatchParams, PostParams,
+    PatchParams, PostParams, Preconditions,
 };
 use kube::{Api, Client};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -34,7 +37,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::driver::{
-    LogByteStream, LogStart, RuntimeError, RuntimePortStatus, ServerRuntimeState,
+    GameFiles, LogByteStream, LogStart, RuntimeError, RuntimePortStatus, ServerRuntimeState,
     VolumeSnapshotStatus, WorkloadDriver,
 };
 
@@ -513,7 +516,130 @@ pub fn build_services_with_lb(
     services
 }
 
-pub fn build_statefulset(
+pub const GAME_FILES_VOLUME: &str = "halcyon-game";
+
+/// Runs in the container of the game before the game itself, so it also counts when only the game
+/// restarts. Settings are written once per revision: later changes in the file stay. A picture
+/// somebody put there is only replaced by one chosen in Halcyon, and kept as `server-icon.old.png`.
+/// `exec` keeps the game the first process, which gets the signal to stop.
+const TAKE_GAME_FILES: &str = r#"(
+src=/halcyon-game
+mark=.halcyon
+[ -d "$src" ] || exit 0
+mkdir -p "$mark" || exit 0
+nl='
+'
+if [ -f "$src/server.properties" ]; then
+  want=$(cat "$src/settings-revision")
+  if [ -n "$want" ] && [ "$want" != "$(cat "$mark/settings-revision")" ]; then
+    keys=$nl
+    while IFS= read -r l || [ -n "$l" ]; do keys="$keys${l%%=*}$nl"; done < "$src/server.properties"
+    [ -f server.properties ] || : > server.properties
+    {
+      while IFS= read -r l || [ -n "$l" ]; do
+        case "$keys" in *"$nl${l%%=*}$nl"*) ;; *) printf '%s\n' "$l" ;; esac
+      done < server.properties && cat "$src/server.properties"
+    } > "$mark/server.properties.new" &&
+      mv -f "$mark/server.properties.new" server.properties &&
+      printf '%s' "$want" > "$mark/settings-revision"
+  fi
+fi
+if [ -f "$src/server-icon.png" ]; then
+  want=$(cat "$src/icon-revision")
+  if [ -f server-icon.png ]; then
+    now=$(cksum < server-icon.png)
+    if [ -n "$now" ] && [ -f "$mark/server-icon.png" ] && [ "$now" = "$(cksum < "$mark/server-icon.png")" ]; then
+      :
+    elif [ "$want" = default ] || [ "$want" = "$(cat "$mark/icon-revision")" ]; then
+      exit 0
+    else
+      mv -f server-icon.png server-icon.old.png || exit 0
+    fi
+  fi
+  cp "$src/server-icon.png" "$mark/server-icon.png" &&
+    cp "$mark/server-icon.png" server-icon.png &&
+    printf '%s' "$want" > "$mark/icon-revision"
+fi
+) < /dev/null > /dev/null 2>&1
+exec /bin/sh -c "$1"
+"#;
+
+fn build_game_files(server: &Server, files: &GameFiles) -> ConfigMap {
+    let mut data = BTreeMap::new();
+    let mut binary_data = BTreeMap::new();
+    if let Some(settings) = &files.settings {
+        data.insert(
+            "settings-revision".to_string(),
+            settings.revision.to_string(),
+        );
+        data.insert("server.properties".to_string(), settings.content.clone());
+    }
+    if let Some(icon) = &files.icon {
+        let revision = icon
+            .revision
+            .map_or_else(|| "default".to_string(), |r| r.to_string());
+        data.insert("icon-revision".to_string(), revision);
+        binary_data.insert("server-icon.png".to_string(), ByteString(icon.png.clone()));
+    }
+    ConfigMap {
+        metadata: ObjectMeta {
+            name: Some(game_files_name(server)),
+            labels: Some(K8sPodDriver::base_labels(server)),
+            ..Default::default()
+        },
+        data: Some(data),
+        binary_data: Some(binary_data),
+        ..Default::default()
+    }
+}
+
+fn game_files_name(server: &Server) -> String {
+    format!("{}-game", K8sPodDriver::resource_name(server))
+}
+
+fn takes_game_files(sts: &StatefulSet) -> bool {
+    sts.spec
+        .template
+        .spec
+        .as_ref()
+        .and_then(|p| p.volumes.as_ref())
+        .is_some_and(|v| v.iter().any(|v| v.name == GAME_FILES_VOLUME))
+}
+
+fn add_game_files(sts: &mut StatefulSet, server: &Server) {
+    let Some(pod) = sts.spec.template.spec.as_mut() else {
+        return;
+    };
+    let Some(game) = pod.containers.first_mut() else {
+        return;
+    };
+    let startup = game.args.take().unwrap_or_default();
+    game.args = Some(
+        [TAKE_GAME_FILES.to_string(), "halcyon".to_string()]
+            .into_iter()
+            .chain(startup)
+            .collect(),
+    );
+    game.volume_mounts
+        .get_or_insert_with(Vec::new)
+        .push(VolumeMount {
+            name: GAME_FILES_VOLUME.to_string(),
+            mount_path: "/halcyon-game".to_string(),
+            read_only: Some(true),
+            ..Default::default()
+        });
+    pod.volumes.get_or_insert_with(Vec::new).push(Volume {
+        name: GAME_FILES_VOLUME.to_string(),
+        config_map: Some(ConfigMapVolumeSource {
+            name: game_files_name(server),
+            optional: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+}
+
+fn build_statefulset(
     server: &Server,
     template: &GameTemplate,
     desired_replicas: i32,
@@ -977,16 +1103,13 @@ fn require_non_empty_rel_path(rel_path: &str) -> Result<String, RuntimeError> {
     Ok(clean)
 }
 
-#[async_trait]
-impl WorkloadDriver for K8sPodDriver {
-    fn kind(&self) -> RuntimeKind {
-        RuntimeKind::K8sPod
-    }
-
-    async fn ensure_server(
+impl K8sPodDriver {
+    /// `starting`: the game starts anew anyway, so everything may change.
+    async fn apply_server(
         &self,
         server: &Server,
         template: &GameTemplate,
+        starting: bool,
     ) -> Result<(), RuntimeError> {
         let client = self.try_client().await?;
         let ns = self.namespace(server);
@@ -1065,9 +1188,21 @@ impl WorkloadDriver for K8sPodDriver {
             ServerStatus::Running | ServerStatus::Starting | ServerStatus::Degraded => 1,
             _ => 0,
         };
-        let sts = build_statefulset(server, template, desired_replicas);
+        let mut sts = build_statefulset(server, template, desired_replicas);
         let sts_name = sts.metadata.name.clone().unwrap_or_default();
         let stss: Api<StatefulSet> = Api::namespaced(client, &ns);
+        if has_game_settings(template) {
+            // A game that runs since before Halcyon 0.9.40 would restart only to get the files.
+            let runs_without = !starting
+                && desired_replicas > 0
+                && stss
+                    .get_opt(&sts_name)
+                    .await?
+                    .is_some_and(|old| old.spec.replicas != Some(0) && !takes_game_files(&old));
+            if !runs_without {
+                add_game_files(&mut sts, server);
+            }
+        }
         stss.patch(&sts_name, &apply, &Patch::Apply(&sts)).await?;
 
         if self.use_external_dns_crds
@@ -1077,6 +1212,34 @@ impl WorkloadDriver for K8sPodDriver {
         }
 
         info!(server = %server.name, namespace = %ns, "reconciled k8s-pod workload");
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl WorkloadDriver for K8sPodDriver {
+    fn kind(&self) -> RuntimeKind {
+        RuntimeKind::K8sPod
+    }
+
+    async fn ensure_server(
+        &self,
+        server: &Server,
+        template: &GameTemplate,
+    ) -> Result<(), RuntimeError> {
+        self.apply_server(server, template, false).await
+    }
+
+    async fn put_game_files(&self, server: &Server, files: &GameFiles) -> Result<(), RuntimeError> {
+        let client = self.try_client().await?;
+        let maps: Api<ConfigMap> = Api::namespaced(client, &self.namespace(server));
+        let map = build_game_files(server, files);
+        maps.patch(
+            &game_files_name(server),
+            &PatchParams::apply("halcyon-controller").force(),
+            &Patch::Apply(&map),
+        )
+        .await?;
         Ok(())
     }
 
@@ -1107,6 +1270,11 @@ impl WorkloadDriver for K8sPodDriver {
             }
         }
 
+        let maps: Api<ConfigMap> = Api::namespaced(client.clone(), &ns);
+        if let Err(err) = ignore_not_found(maps.delete(&game_files_name(server), &dp).await) {
+            warn!(server = %server.name, error = %err, "could not remove the game settings");
+        }
+
         let pvcs: Api<PersistentVolumeClaim> = Api::namespaced(client, &ns);
         ignore_not_found(pvcs.delete(&format!("{base_name}-data"), &dp).await)?;
 
@@ -1129,7 +1297,7 @@ impl WorkloadDriver for K8sPodDriver {
             PowerAction::Start => {
                 let mut srv = server.clone();
                 srv.status = ServerStatus::Starting;
-                self.ensure_server(&srv, template).await?;
+                self.apply_server(&srv, template, true).await?;
             }
             PowerAction::Stop => {
                 if template.spec.startup.stop.method == "stdin"
@@ -1165,9 +1333,11 @@ impl WorkloadDriver for K8sPodDriver {
                 if stss.get_opt(&sts_name).await?.is_none() {
                     let mut srv = server.clone();
                     srv.status = ServerStatus::Starting;
-                    self.ensure_server(&srv, template).await?;
+                    self.apply_server(&srv, template, true).await?;
                     return Ok(());
                 }
+                let pod_name = Self::pod_name(server);
+                let old = pods.get_opt(&pod_name).await?.and_then(|p| p.metadata.uid);
                 if template.spec.startup.stop.method == "stdin"
                     && !template.spec.startup.stop.command.is_empty()
                     && self
@@ -1177,13 +1347,23 @@ impl WorkloadDriver for K8sPodDriver {
                 {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                ignore_not_found(
-                    pods.delete(&Self::pod_name(server), &DeleteParams::default())
-                        .await,
-                )?;
-                let patch = serde_json::json!({ "spec": { "replicas": 1 } });
-                stss.patch(&sts_name, &PatchParams::default(), &Patch::Merge(&patch))
-                    .await?;
+                let mut srv = server.clone();
+                srv.status = ServerStatus::Starting;
+                self.apply_server(&srv, template, true).await?;
+                // A changed pod is replaced by Kubernetes already; the new one must stay.
+                if let Some(uid) = old {
+                    let only_old = DeleteParams {
+                        preconditions: Some(Preconditions {
+                            uid: Some(uid),
+                            resource_version: None,
+                        }),
+                        ..DeleteParams::default()
+                    };
+                    match pods.delete(&pod_name, &only_old).await {
+                        Err(kube::Error::Api(e)) if e.code == 409 => {}
+                        other => ignore_not_found(other)?,
+                    }
+                }
             }
         }
         Ok(())
@@ -1223,7 +1403,7 @@ impl WorkloadDriver for K8sPodDriver {
             ignore_not_found(pods.delete(&pod_name, &DeleteParams::default()).await)?;
             let mut srv = server.clone();
             srv.status = ServerStatus::Starting;
-            return self.ensure_server(&srv, template).await;
+            return self.apply_server(&srv, template, true).await;
         }
 
         // Pod is not running: scale down to release RWO PVC, run a quick marker-cleanup Job,
@@ -1368,7 +1548,7 @@ impl WorkloadDriver for K8sPodDriver {
 
         let mut srv = server.clone();
         srv.status = ServerStatus::Starting;
-        self.ensure_server(&srv, template).await
+        self.apply_server(&srv, template, true).await
     }
 
     async fn get_status(&self, server: &Server) -> Result<ServerRuntimeState, RuntimeError> {
@@ -2438,7 +2618,11 @@ esac
                 .map_err(|e| RuntimeError::InvalidState(e.to_string()))?;
             docs.push(s);
         }
-        let sts = serde_yaml_ng::to_string(&build_statefulset(server, template, 1))
+        let mut sts = build_statefulset(server, template, 1);
+        if has_game_settings(template) {
+            add_game_files(&mut sts, server);
+        }
+        let sts = serde_yaml_ng::to_string(&sts)
             .map_err(|e| RuntimeError::InvalidState(e.to_string()))?;
         docs.push(sts);
         Ok(docs.join("---\n"))
@@ -2694,6 +2878,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::driver::{GameIcon, GameSettingsFile};
 
     #[test]
     fn cloudflare_leaves_the_home_names_to_external_dns() {
@@ -2924,6 +3109,160 @@ mod tests {
         assert_eq!(init.len(), 1);
         assert_eq!(init[0].name, "halcyon-install");
         assert!(pod_spec.containers[0].args.as_ref().unwrap()[0].contains("exec java"));
+    }
+
+    #[test]
+    fn game_files_leave_the_start_command_alone() {
+        let tpl = GameTemplate::from_yaml(include_str!(
+            "../../../examples/templates/minecraft-paper.yaml"
+        ))
+        .unwrap();
+        let (srv, _) = test_server(SchedulingMode::Preferred, None);
+        let mut sts = build_statefulset(&srv, &tpl, 1);
+        let before = game_args(&sts);
+        assert!(!takes_game_files(&sts));
+        add_game_files(&mut sts, &srv);
+        assert!(takes_game_files(&sts));
+        assert_eq!(game_args(&sts)[2..], before);
+
+        let map = build_game_files(&srv, &GameFiles::default());
+        assert_eq!(map.metadata.name, Some(game_files_name(&srv)));
+        assert_eq!(map.data, Some(BTreeMap::new()));
+    }
+
+    fn game_args(sts: &StatefulSet) -> Vec<String> {
+        let pod = sts.spec.template.spec.as_ref().unwrap();
+        pod.containers[0].args.clone().unwrap()
+    }
+
+    /// A volume and the files of Halcyon in a temporary folder, started with the real script.
+    struct TestVolume {
+        root: std::path::PathBuf,
+    }
+
+    impl TestVolume {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("halcyon-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(root.join("data")).unwrap();
+            Self { root }
+        }
+        fn put(&self, files: &GameFiles) {
+            let (srv, _) = test_server(SchedulingMode::Preferred, None);
+            let src = self.root.join("src");
+            let _ = std::fs::remove_dir_all(&src);
+            std::fs::create_dir_all(&src).unwrap();
+            let map = build_game_files(&srv, files);
+            for (k, v) in map.data.unwrap() {
+                std::fs::write(src.join(k), v).unwrap();
+            }
+            for (k, v) in map.binary_data.unwrap() {
+                std::fs::write(src.join(k), v.0).unwrap();
+            }
+        }
+        fn start(&self) -> String {
+            let src = self.root.join("src");
+            let out = std::process::Command::new("/bin/sh")
+                .current_dir(self.root.join("data"))
+                .arg("-c")
+                .arg(TAKE_GAME_FILES.replace("/halcyon-game", src.to_str().unwrap()))
+                .args(["halcyon", "exec echo \"started $WORLD\""])
+                .env("WORLD", "one two")
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+            String::from_utf8(out.stdout).unwrap()
+        }
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.root.join("data").join(name), text).unwrap();
+        }
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.root.join("data").join(name)).unwrap_or_default()
+        }
+    }
+
+    impl Drop for TestVolume {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn settings(content: &str) -> GameFiles {
+        GameFiles {
+            settings: Some(GameSettingsFile {
+                revision: Uuid::new_v4(),
+                content: content.to_string(),
+            }),
+            icon: None,
+        }
+    }
+
+    fn icon(revision: Option<Uuid>, png: &str) -> GameFiles {
+        GameFiles {
+            settings: None,
+            icon: Some(GameIcon {
+                revision,
+                png: png.as_bytes().to_vec(),
+            }),
+        }
+    }
+
+    #[test]
+    fn settings_are_taken_over_once_per_change() {
+        let v = TestVolume::new();
+        // Nothing prepared: the game starts all the same and nothing is touched.
+        assert_eq!(v.start(), "started one two\n");
+        assert_eq!(v.read("server.properties"), "");
+
+        v.write(
+            "server.properties",
+            "#Minecraft\nview-distance=10\nlevel-type=minecraft\\:normal\nmotd=A $HOME `x` \\u00A7a\nview-distance-x=1",
+        );
+        v.put(&settings("max-players=5\nview-distance=12\n"));
+        assert_eq!(v.start(), "started one two\n");
+        assert_eq!(
+            v.read("server.properties"),
+            "#Minecraft\nlevel-type=minecraft\\:normal\nmotd=A $HOME `x` \\u00A7a\nview-distance-x=1\nmax-players=5\nview-distance=12\n"
+        );
+
+        // Somebody edits the file: the same change does not come back.
+        v.write("server.properties", "view-distance=20\n");
+        v.start();
+        assert_eq!(v.read("server.properties"), "view-distance=20\n");
+
+        // The next change does, also without a file.
+        std::fs::remove_file(v.root.join("data/server.properties")).unwrap();
+        v.put(&settings("view-distance=7\n"));
+        v.start();
+        assert_eq!(v.read("server.properties"), "view-distance=7\n");
+    }
+
+    #[test]
+    fn own_pictures_are_never_lost() {
+        let v = TestVolume::new();
+        v.put(&icon(None, "logo"));
+        v.start();
+        assert_eq!(v.read("server-icon.png"), "logo");
+        // Ours is replaced by a chosen one and comes back when that is removed.
+        v.put(&icon(Some(Uuid::new_v4()), "chosen"));
+        v.start();
+        assert_eq!(v.read("server-icon.png"), "chosen");
+        v.put(&icon(None, "logo"));
+        v.start();
+        assert_eq!(v.read("server-icon.png"), "logo");
+        assert_eq!(v.read("server-icon.old.png"), "");
+
+        // One put into the files stays, until another one is chosen in Halcyon.
+        v.write("server-icon.png", "by hand");
+        v.start();
+        assert_eq!(v.read("server-icon.png"), "by hand");
+        let chosen = icon(Some(Uuid::new_v4()), "chosen");
+        v.put(&chosen);
+        v.start();
+        assert_eq!(v.read("server-icon.png"), "chosen");
+        assert_eq!(v.read("server-icon.old.png"), "by hand");
+        v.write("server-icon.png", "by hand again");
+        v.start();
+        assert_eq!(v.read("server-icon.png"), "by hand again");
     }
 
     #[test]

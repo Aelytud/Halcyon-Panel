@@ -2,6 +2,7 @@ pub mod config;
 pub mod config_patch;
 pub mod cron;
 pub mod dns;
+pub mod game_settings;
 pub mod models;
 pub mod pterodactyl;
 pub mod quantity;

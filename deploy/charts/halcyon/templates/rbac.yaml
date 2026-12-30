@@ -43,7 +43,7 @@ metadata:
     {{- include "app.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: ["pods", "pods/log", "pods/exec", "pods/attach", "services", "persistentvolumeclaims", "events"]
+    resources: ["pods", "pods/log", "pods/exec", "pods/attach", "services", "persistentvolumeclaims", "configmaps", "events"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["apps"]
     resources: ["statefulsets"]

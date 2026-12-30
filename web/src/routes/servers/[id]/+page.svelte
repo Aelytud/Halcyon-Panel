@@ -2,6 +2,7 @@
   import { gamePort, isSecretKey } from '$lib/types/halcyon.js';
   import ServerIcon from '$lib/components/ServerIcon.svelte';
   import { untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import { pollVisible } from '$lib/poll.js';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -39,6 +40,7 @@
     Sparkline,
     Status,
     StickySaveBar,
+    SubNav,
     Switch,
     Table,
     Tabs,
@@ -52,6 +54,7 @@
     type KeyValueRow,
     type MenuItem,
     type PermissionDef,
+    type SubNavItem,
     type TabItem,
     type TableColumn,
     Icon, Reveal, reveal
@@ -59,6 +62,7 @@
   import { api } from '$lib/api/client.js';
   import { downloadServerFileUrl, openConsole, uploadServerFile } from '$lib/api/halcyon.js';
   import { getNodes, hasPerm, isAdmin } from '$lib/state/session.svelte.js';
+  import GameSettings from '$lib/components/GameSettings.svelte';
   import PlayerLists from '$lib/components/PlayerLists.svelte';
   import AutoBackup from '$lib/components/AutoBackup.svelte';
   import { DEFAULT_KEEP, keepOf, keepOptions } from '$lib/autobackup.js';
@@ -176,7 +180,7 @@
       const revision = await api.put<string | null>('/servers/' + id + '/' + kind, { image });
       if (server?.id === id) server[kind === 'icon' ? 'iconRevision' : 'bannerRevision'] = revision;
       try { if (kind === 'banner') localStorage.removeItem('halcyon:banner:' + id); } catch { /* Storage disabled */ }
-      pushToast({ title: file ? `Server ${kind} saved` : `Default ${kind} restored`, tone: 'success' });
+      pushToast({ title: file ? `Server ${kind} saved` : `Default ${kind} restored`, description: kind === 'icon' && hasPlayers ? 'Players see it in the game after the next start.' : undefined, tone: 'success' });
     } catch (err) {
       pushToast({ title: `Could not update ${kind}`, description: errorMessage(err), tone: 'danger' });
     } finally { savingBanner = false; }
@@ -206,7 +210,14 @@
   // --- Tabs: ?tab= keeps the place on reload and makes tabs linkable ---------------
   const wantedTab = $derived(page.url.searchParams.get('tab') ?? 'console');
   // A link to a tab this person may not open leads to the console.
-  const tab = $derived.by(() => (tabs.some((t) => t.value === wantedTab) ? wantedTab : 'console'));
+  const tab = $derived.by(() => {
+    const known = tabs.some((t) => t.value === wantedTab) || sections.some((x) => x.id === wantedTab);
+    // Whether this is Minecraft is known only once the template is here.
+    return known || (!template && (wantedTab === 'players' || wantedTab === 'game')) ? wantedTab : 'console';
+  });
+  /** The settings are one tab with sections; every section keeps its own ?tab=. */
+  const inSettings = $derived.by(() => sections.some((x) => x.id === tab) || tab === 'game');
+  const wide = new MediaQuery('min-width: 961px');
   function setTab(v: string): void {
     const url = new URL(page.url);
     if (v === 'console') url.searchParams.delete('tab');
@@ -1291,6 +1302,7 @@
     'server.power.restart': 'Restarted the server',
     'server.power.kill': 'Killed the server',
     'server.console.command': 'Sent a command',
+    'server.game.update': 'Changed the game settings',
     'server.config.apply': 'Wrote the config files',
     'server.backup.create': 'Made a backup',
     'server.backup.delete': 'Deleted a backup',
@@ -1349,16 +1361,20 @@
   // Tabs somebody may not use at all are left out, instead of showing an empty list.
   const tabs = $derived<TabItem[]>([
     { value: 'console', label: 'Console' },
-    ...(canReadFiles || !server ? [{ value: 'files', label: 'Files' }] : []),
     ...(hasPlayers ? [{ value: 'players', label: 'Players' }] : []),
-    ...(canBackups || !server ? [{ value: 'backups', label: 'Backups', count: backups.length || undefined }] : []),
-    ...(canSchedules || !server ? [{ value: 'schedules', label: 'Schedules', count: schedules.length || undefined }] : []),
     { value: 'mods', label: 'Mods', count: mods.length || undefined },
-    { value: 'startup', label: 'Startup' },
-    { value: 'network', label: 'Network', count: server?.ports.filter((p) => p.exposure !== 'internal').length },
-    { value: 'users', label: 'Users', count: grants.length || undefined },
-    { value: 'activity', label: 'Activity' },
+    ...(canReadFiles || !server ? [{ value: 'files', label: 'Files' }] : []),
+    ...(canBackups || !server ? [{ value: 'backups', label: 'Backups', count: backups.length || undefined }] : []),
     { value: 'settings', label: 'Settings' }
+  ]);
+  const sections = $derived<SubNavItem[]>([
+    ...(hasPlayers ? [{ id: 'game', label: 'Game' }] : []),
+    { id: 'settings', label: 'General' },
+    { id: 'startup', label: 'Startup' },
+    { id: 'network', label: 'Network' },
+    ...(canSchedules || !server ? [{ id: 'schedules', label: 'Schedules', count: schedules.length || undefined }] : []),
+    { id: 'users', label: 'Access', count: grants.length || undefined },
+    { id: 'activity', label: 'Activity' }
   ]);
 
   // --- Settings --------------------------------------------------------------------------
@@ -1548,7 +1564,7 @@
 {/snippet}
 
 <PageGround variant="wind" strength={0.3}>
-<PageLayout variant={tab === 'settings' ? 'settings' : 'default'} class={tab === 'console' ? 'sd-page sd-console-page' : 'sd-page'}>
+<PageLayout class={tab === 'console' ? 'sd-page sd-console-page' : 'sd-page'}>
   {#snippet header()}
     <header class="sd-head">
       <div class="sd-crumbs"><Breadcrumbs items={[{ label: 'Servers', href: '/' }, { label: server?.name ?? (error ? 'Server' : 'Loading') }]} /></div>
@@ -1569,7 +1585,7 @@
       {:else if !error}
         <div class="sd-loading" aria-busy="true"><Skeleton shape="block" height={232} /></div>
       {/if}
-      {#if server || !error}<div class="sd-tabs"><Tabs items={tabs} value={tab} onchange={setTab} /></div>{/if}
+      {#if server || !error}<div class="sd-tabs"><Tabs items={tabs} value={inSettings ? 'settings' : tab} onchange={(v) => setTab(v === 'settings' ? sections[0]!.id : v)} /></div>{/if}
     </header>
   {/snippet}
     {#if error && !server}
@@ -1749,6 +1765,35 @@
         {/snippet}
       </Table>
       {/if}
+    {:else if tab === 'mods'}
+      {#if server && !running}
+        {@render offline('Mods are inside the running container', 'Start the server to see, add or remove mods and plugins.')}
+      {:else}
+        <input bind:this={modInput} type="file" accept=".jar,.zip" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; if (el.files?.length) void uploadMods([...el.files]); el.value = ''; }} />
+        <div class="sd-users-head">
+          <p class="u-muted">Mods and plugins in <span class="u-mono">/mods</span> and <span class="u-mono">/plugins</span>. New ones load on the next restart.</p>
+          <div class="sd-row">
+            <RefreshButton size="sm" onrefresh={loadMods}>Refresh</RefreshButton>
+            {#if canMods}<Button size="sm" variant="primary" icon="upload" loading={Boolean(uploading)} disabled={!running} onclick={() => modInput?.click()}>{uploading ?? 'Add mod or plugin'}</Button>{/if}
+          </div>
+        </div>
+        {#if loadErrors.mods && !mods.length}{@render notLoaded('mods', 'Mods could not be loaded', loadMods)}{:else}
+        <Table columns={modColumns} rows={mods} loading={!arrived.mods} skeletonRows={3} rowKey={(m) => m.path}>
+          {#snippet rowActions(m)}
+            {#if canMods}<Button size="sm" variant="ghost" disabled={!running} onclick={() => (deleteMod = m)}>Remove</Button>{/if}
+          {/snippet}
+          {#snippet empty()}
+            <EmptyState title="No mods or plugins" description="Add .jar or .zip files here, or drop them into the folder under Files." />
+          {/snippet}
+        </Table>
+        {/if}
+      {/if}
+    {:else if inSettings}
+      <div class="sd-settings">
+        <SubNav items={sections} active={tab} orientation={wide.current ? 'vertical' : 'horizontal'} onchange={setTab} />
+        <div class="sd-section">
+    {#if tab === 'game' && server}
+      <GameSettings {server} {running} canEdit={canEditConfig} canRestart={canPower} restarting={acting === 'restart'} savingPicture={savingBanner} onrestart={() => void power('restart')} onpicture={(f) => void savePicture(f, 'icon')} />
     {:else if tab === 'schedules'}
       <div class="sd-users-head">
         <p class="u-muted">Let Halcyon restart, back up or run a command on its own, for example every night at 4.</p>
@@ -1773,29 +1818,6 @@
         </ul>
       {:else}
         <EmptyState title="Nothing planned" description="A nightly backup is a good first schedule." />
-      {/if}
-    {:else if tab === 'mods'}
-      {#if server && !running}
-        {@render offline('Mods are inside the running container', 'Start the server to see, add or remove mods and plugins.')}
-      {:else}
-        <input bind:this={modInput} type="file" accept=".jar,.zip" multiple hidden onchange={(ev) => { const el = ev.currentTarget as HTMLInputElement; if (el.files?.length) void uploadMods([...el.files]); el.value = ''; }} />
-        <div class="sd-users-head">
-          <p class="u-muted">Mods and plugins in <span class="u-mono">/mods</span> and <span class="u-mono">/plugins</span>. New ones load on the next restart.</p>
-          <div class="sd-row">
-            <RefreshButton size="sm" onrefresh={loadMods}>Refresh</RefreshButton>
-            {#if canMods}<Button size="sm" variant="primary" icon="upload" loading={Boolean(uploading)} disabled={!running} onclick={() => modInput?.click()}>{uploading ?? 'Add mod or plugin'}</Button>{/if}
-          </div>
-        </div>
-        {#if loadErrors.mods && !mods.length}{@render notLoaded('mods', 'Mods could not be loaded', loadMods)}{:else}
-        <Table columns={modColumns} rows={mods} loading={!arrived.mods} skeletonRows={3} rowKey={(m) => m.path}>
-          {#snippet rowActions(m)}
-            {#if canMods}<Button size="sm" variant="ghost" disabled={!running} onclick={() => (deleteMod = m)}>Remove</Button>{/if}
-          {/snippet}
-          {#snippet empty()}
-            <EmptyState title="No mods or plugins" description="Add .jar or .zip files here, or drop them into the folder under Files." />
-          {/snippet}
-        </Table>
-        {/if}
       {/if}
     {:else if tab === 'startup' && server}
       <div class="sd-startup">
@@ -1983,6 +2005,9 @@
         <Card title="Delete server" description="Removes the pod, its volume with all files, and the ports. This cannot be undone.">
           <div class="sd-card-body"><Button variant="danger" disabled={!canDelete} aria-keyshortcuts="X" title="Delete (X)" onclick={() => (confirm = 'delete')}>Delete {server.name}</Button></div>
         </Card>
+      </div>
+    {/if}
+        </div>
       </div>
     {/if}
     {/if}
@@ -2211,7 +2236,7 @@
 <style>
   .sd-head { display: flex; flex-direction: column; }
   /* Empty and failed lists sit on the same surface as the lists themselves. */
-  :global(.sd-page > .u-main-body > .u-empty) { border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  :global(.sd-page > .u-main-body > .u-empty), .sd-section > :global(.u-empty) { border-radius: var(--radius-md); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); }
   .sd-crumbs { padding: var(--space-6) var(--s-gutter) var(--space-3); }
   .sd-tabs { margin: var(--space-5) var(--s-gutter) var(--space-6); }
   .sd-loading { margin: 0 var(--s-gutter); }
@@ -2244,7 +2269,10 @@
   .sd-facts dt { color: var(--ink-muted); }
   .sd-facts dd { margin: 0; color: var(--ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sd-facts .sd-names { white-space: normal; }
-  .sd-startup { display: flex; flex-direction: column; gap: var(--space-4); max-width: 960px; }
+  .sd-settings { display: grid; grid-template-columns: 184px minmax(0, 1fr); align-items: start; gap: var(--space-6); max-width: 1180px; }
+  .sd-settings > :global(.u-subnav.is-vertical) { position: sticky; top: var(--space-4); }
+  .sd-section { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+  .sd-startup { display: flex; flex-direction: column; gap: var(--space-4); }
   .sd-cmd { margin: var(--space-3) 0 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--bg-200); white-space: pre-wrap; word-break: break-all; font-size: 13px; }
   .sd-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
   .sd-users-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
@@ -2265,6 +2293,7 @@
   .sd-grant { display: flex; flex-direction: column; gap: var(--space-4); }
   .sd-compress { display: flex; flex-direction: column; gap: var(--space-3); }
   @media (max-width: 960px) {
+    .sd-settings { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
     .sd-console { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: 420px auto; }
     .sd-side { align-self: stretch; }
     .sd-grid-2 { grid-template-columns: 1fr; }
