@@ -713,9 +713,9 @@
             <Reveal when={mustWait}><Callout tone="info" word="Later">Your running servers use all CPU or memory. You can create this one now and start it once another is stopped.</Callout></Reveal>
             <Select value={size} label="Preset" options={sizeOptions} onchange={(v) => { sizeTouched = true; applySize(v as typeof size); }} />
             <div class="nw-3">
-              <Input bind:value={cpu} label="CPU (cores)" hint="0.5 is half a core" mono inputmode="decimal" error={fieldErrors.cpu || cpuProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
-              <Input bind:value={memory} label="Memory (GiB)" mono inputmode="decimal" error={fieldErrors.memory || memoryProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
-              <Input bind:value={disk} label="Disk (GiB)" inputmode="numeric" mono error={fieldErrors.storageSizeGi || diskProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
+              <Input bind:value={cpu} label="CPU (cores)" hint="0.5 is half a core" type="number" step="0.5" min="0.1" mono error={fieldErrors.cpu || cpuProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
+              <Input bind:value={memory} label="Memory (GiB)" type="number" step="0.5" min="0.25" mono error={fieldErrors.memory || memoryProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
+              <Input bind:value={disk} label="Disk (GiB)" type="number" min="1" mono error={fieldErrors.storageSizeGi || diskProblem} oninput={() => { size = 'custom'; sizeTouched = true; }} />
             </div>
             <Reveal when={contingent && tight}><p class="nw-help">{tight}</p></Reveal>
           </section>
